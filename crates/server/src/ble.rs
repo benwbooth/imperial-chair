@@ -37,13 +37,19 @@ struct ActiveConnection {
 pub struct ChairController {
     pub snapshot: Arc<RwLock<AppSnapshot>>,
     pub tx: broadcast::Sender<AppSnapshot>,
+    pub telemetry_tx: broadcast::Sender<(ChairStatus, Vec<u8>)>,
     seq: Arc<AtomicU8>,
     active: Arc<Mutex<Option<ActiveConnection>>>,
     write_lock: Arc<Mutex<()>>,
 }
 
 impl ChairController {
-    pub fn new(demo_mode: bool, read_only: bool, routines: Vec<imperial_protocol::Routine>) -> Arc<Self> {
+    pub fn new(
+        demo_mode: bool,
+        read_only: bool,
+        routines: Vec<imperial_protocol::Routine>,
+        captures: Vec<imperial_protocol::CaptureSummary>,
+    ) -> Arc<Self> {
         let mut initial = AppSnapshot {
             connection: if demo_mode {
                 BleConnectionState::Demo
@@ -53,6 +59,7 @@ impl ChairController {
             demo_mode,
             read_only,
             routines,
+            captures,
             ..Default::default()
         };
         if demo_mode {
@@ -73,9 +80,11 @@ impl ChairController {
             initial.status.timer_setting_code = 2;
         }
         let (tx, _) = broadcast::channel(64);
+        let (telemetry_tx, _) = broadcast::channel(256);
         Arc::new(Self {
             snapshot: Arc::new(RwLock::new(initial)),
             tx,
+            telemetry_tx,
             seq: Arc::new(AtomicU8::new(1)),
             active: Arc::new(Mutex::new(None)),
             write_lock: Arc::new(Mutex::new(())),
@@ -388,6 +397,9 @@ impl ChairController {
                     match frame.cmd {
                         CMD_STANDARD => {
                             if let Some(status) = ChairStatus::decode_standard_payload(&frame.payload) {
+                                let _ = ctrl_notify
+                                    .telemetry_tx
+                                    .send((status.clone(), frame.payload.clone()));
                                 let tx_ts = notify_tx_ms.load(Ordering::Relaxed);
                                 let rtt = if tx_ts > 0 && rx_now >= tx_ts && rx_now - tx_ts < 5000 {
                                     Some((rx_now - tx_ts) as u32)

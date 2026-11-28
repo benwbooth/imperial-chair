@@ -1,11 +1,12 @@
 use crate::auth::{build_session_cookie, is_https_request, AuthManager, SESSION_TTL_SECS};
 use crate::ble::ChairController;
+use crate::capture::CaptureEngine;
 use crate::sequencer::RoutineSequencer;
 use crate::storage;
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        Request, State,
+        Path, Request, State,
     },
     http::{header, HeaderMap, HeaderValue, StatusCode},
     middleware::{self, Next},
@@ -26,6 +27,7 @@ use tracing::{debug, info, warn};
 pub struct AppState {
     pub ctrl: Arc<ChairController>,
     pub seq: Arc<RoutineSequencer>,
+    pub cap: Arc<CaptureEngine>,
     pub auth: Arc<AuthManager>,
 }
 
@@ -37,6 +39,7 @@ pub fn build_router(state: AppState, static_dir: PathBuf) -> Router {
         .route("/ws", get(ws_handler))
         .route("/api/snapshot", get(get_snapshot))
         .route("/api/action", post(post_action))
+        .route("/api/captures/{id}", get(get_capture_detail))
         .route("/api/auth/credentials", post(post_update_credentials))
         .layer(middleware::from_fn_with_state(state.clone(), require_auth));
 
@@ -195,6 +198,17 @@ async fn get_snapshot(State(state): State<AppState>) -> Json<AppSnapshot> {
     Json(state.ctrl.snapshot.read().await.clone())
 }
 
+async fn get_capture_detail(Path(id): Path<String>) -> impl IntoResponse {
+    match storage::load_capture(&id) {
+        Ok(rec) => (StatusCode::OK, Json(serde_json::json!(rec))).into_response(),
+        Err(e) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
 async fn post_action(
     State(state): State<AppState>,
     Json(action): Json<ClientAction>,
@@ -275,6 +289,7 @@ pub async fn handle_action(state: &AppState, action: ClientAction) -> Result<(),
         }
         ClientAction::EmergencyStop => {
             state.seq.stop().await;
+            state.cap.stop().await;
             if !state.ctrl.snapshot.read().await.read_only {
                 let _ = state
                     .ctrl
@@ -336,6 +351,31 @@ pub async fn handle_action(state: &AppState, action: ClientAction) -> Result<(),
             };
             storage::save_routines(&updated)?;
             state.ctrl.broadcast().await;
+        }
+        ClientAction::SetAutoCapture { enabled } => {
+            state.cap.set_auto_passive(enabled).await;
+        }
+        ClientAction::StartPassiveCapture => {
+            state.cap.start_passive().await?;
+        }
+        ClientAction::StopCapture => {
+            state.cap.stop().await;
+        }
+        ClientAction::StartBatchCapture {
+            program_ids,
+            per_program_mins,
+            cooldown_mins,
+        } => {
+            state
+                .cap
+                .start_batch(program_ids, per_program_mins, cooldown_mins)
+                .await?;
+        }
+        ClientAction::TransformCapture { capture_id } => {
+            state.cap.retransform_capture(&capture_id).await?;
+        }
+        ClientAction::DeleteCapture { capture_id } => {
+            state.cap.delete_capture(&capture_id).await?;
         }
     }
     Ok(())

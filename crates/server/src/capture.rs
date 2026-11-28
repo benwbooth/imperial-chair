@@ -1,0 +1,604 @@
+use crate::ble::ChairController;
+use crate::sequencer::RoutineSequencer;
+use crate::storage;
+use imperial_protocol::{
+    auto_program_display_name, bytes_to_hex, capture_to_routine, count_detected_phases,
+    finalize_unmapped_map, is_builtin_routine_id, record_unmapped_bytes, CaptureRecord,
+    CaptureRunState, CapturedFrame, ChairCommand, ChairStatus, PhaseSignature,
+};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::sync::Mutex;
+use tokio::task::JoinHandle;
+use tracing::{info, warn};
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+struct LiveAccumulator {
+    program_id: u8,
+    program_name: String,
+    started_at_ms: u64,
+    sample_count: u32,
+    exposed_manual_telemetry: bool,
+    min_walk: u8,
+    max_walk: u8,
+    seen_walk: bool,
+    unmapped: BTreeMap<usize, Vec<u8>>,
+    frames: Vec<CapturedFrame>,
+    last_sig: Option<PhaseSignature>,
+    last_walk: u8,
+    last_saved_t_ms: u64,
+    last_unmapped_count: usize,
+}
+
+impl LiveAccumulator {
+    fn new(program_id: u8) -> Self {
+        Self {
+            program_id,
+            program_name: auto_program_display_name(program_id),
+            started_at_ms: now_ms(),
+            sample_count: 0,
+            exposed_manual_telemetry: false,
+            min_walk: 100,
+            max_walk: 0,
+            seen_walk: false,
+            unmapped: BTreeMap::new(),
+            frames: Vec::new(),
+            last_sig: None,
+            last_walk: 0,
+            last_saved_t_ms: 0,
+            last_unmapped_count: 0,
+        }
+    }
+
+    fn push(&mut self, status: ChairStatus, payload: &[u8]) {
+        let now = now_ms();
+        let t_ms = now.saturating_sub(self.started_at_ms);
+        self.sample_count += 1;
+
+        if status.upper_manual_mode > 0 || status.lower_manual_mode > 0 {
+            self.exposed_manual_telemetry = true;
+        }
+        if status.walk_percent > 0 {
+            if !self.seen_walk {
+                self.min_walk = status.walk_percent;
+                self.max_walk = status.walk_percent;
+                self.seen_walk = true;
+            } else {
+                self.min_walk = self.min_walk.min(status.walk_percent);
+                self.max_walk = self.max_walk.max(status.walk_percent);
+            }
+        }
+        record_unmapped_bytes(&mut self.unmapped, payload);
+        let unmapped_events: usize = self.unmapped.values().map(|v| v.len()).sum();
+
+        let sig = PhaseSignature::from_status(&status);
+        let sig_changed = self.last_sig.map(|prev| prev != sig).unwrap_or(true);
+        let walk_moved = status.walk_percent.abs_diff(self.last_walk) >= 5;
+        let unmapped_changed = unmapped_events != self.last_unmapped_count;
+        let heartbeat_due = t_ms.saturating_sub(self.last_saved_t_ms) >= 5_000;
+
+        if sig_changed || walk_moved || unmapped_changed || heartbeat_due {
+            self.frames.push(CapturedFrame {
+                t_ms,
+                status: status.clone(),
+                raw_hex: bytes_to_hex(payload),
+            });
+            self.last_sig = Some(sig);
+            self.last_walk = status.walk_percent;
+            self.last_saved_t_ms = t_ms;
+            self.last_unmapped_count = unmapped_events;
+        }
+    }
+
+    fn elapsed_secs(&self) -> u32 {
+        (now_ms().saturating_sub(self.started_at_ms) / 1000) as u32
+    }
+
+    fn into_record(self) -> CaptureRecord {
+        let duration_secs = self.elapsed_secs().max(1);
+        let id = format!("auto-{}-{}", self.program_id, self.started_at_ms / 1000);
+        let unmapped_byte_changes = finalize_unmapped_map(self.unmapped);
+        CaptureRecord {
+            id,
+            program_id: self.program_id,
+            program_name: self.program_name,
+            started_at_ms: self.started_at_ms,
+            duration_secs,
+            sample_count: self.sample_count,
+            exposed_manual_telemetry: self.exposed_manual_telemetry,
+            min_walk_pct: if self.seen_walk { self.min_walk } else { 0 },
+            max_walk_pct: if self.seen_walk { self.max_walk } else { 0 },
+            unmapped_byte_changes,
+            frames: self.frames,
+            generated_routine_id: None,
+        }
+    }
+}
+
+pub struct CaptureEngine {
+    ctrl: Arc<ChairController>,
+    seq: Arc<RoutineSequencer>,
+    task: Mutex<Option<JoinHandle<()>>>,
+    stop_flag: Arc<AtomicBool>,
+    auto_passive: Arc<AtomicBool>,
+}
+
+impl CaptureEngine {
+    pub fn new(ctrl: Arc<ChairController>, seq: Arc<RoutineSequencer>) -> Arc<Self> {
+        let engine = Arc::new(Self {
+            ctrl,
+            seq,
+            task: Mutex::new(None),
+            stop_flag: Arc::new(AtomicBool::new(false)),
+            auto_passive: Arc::new(AtomicBool::new(false)),
+        });
+
+        // Background passive listener: when `auto_passive` is enabled, automatically
+        // records any built-in Auto Program whenever the chair starts running one.
+        let bg = Arc::clone(&engine);
+        tokio::spawn(async move {
+            bg.auto_passive_loop().await;
+        });
+
+        engine
+    }
+
+    async fn auto_passive_loop(self: Arc<Self>) {
+        let mut rx = self.ctrl.telemetry_tx.subscribe();
+        let mut active_acc: Option<LiveAccumulator> = None;
+
+        loop {
+            match rx.recv().await {
+                Ok((status, payload)) => {
+                    if !self.auto_passive.load(Ordering::SeqCst) {
+                        if let Some(acc) = active_acc.take() {
+                            if acc.sample_count >= 5 {
+                                let _ = Self::finalize_and_save(&self.ctrl, acc).await;
+                            }
+                            self.update_idle_state().await;
+                        }
+                        continue;
+                    }
+
+                    // Do not interfere if an explicit passive or batch capture task is running.
+                    if self.task.lock().await.is_some() {
+                        continue;
+                    }
+
+                    let running_auto =
+                        status.powered_on && status.running_state == 2 && status.auto_program_id > 0;
+
+                    match (active_acc.as_mut(), running_auto) {
+                        (None, true) => {
+                            let pid = status.auto_program_id;
+                            info!("Auto-capture started for built-in Auto Program #{pid}");
+                            let mut acc = LiveAccumulator::new(pid);
+                            acc.push(status, &payload);
+                            self.publish_live_state("passive", &acc, 0, 1, 0, false, 0)
+                                .await;
+                            active_acc = Some(acc);
+                        }
+                        (Some(acc), true) => {
+                            if status.auto_program_id != acc.program_id {
+                                let finished = active_acc.take().unwrap();
+                                if finished.sample_count >= 5 {
+                                    let _ = Self::finalize_and_save(&self.ctrl, finished).await;
+                                }
+                                let pid = status.auto_program_id;
+                                let mut next = LiveAccumulator::new(pid);
+                                next.push(status, &payload);
+                                self.publish_live_state("passive", &next, 0, 1, 0, false, 0)
+                                    .await;
+                                active_acc = Some(next);
+                            } else {
+                                acc.push(status, &payload);
+                                if acc.sample_count % 3 == 0 {
+                                    self.publish_live_state("passive", acc, 0, 1, 0, false, 0)
+                                        .await;
+                                }
+                            }
+                        }
+                        (Some(_), false) => {
+                            let finished = active_acc.take().unwrap();
+                            if finished.sample_count >= 5 {
+                                let _ = Self::finalize_and_save(&self.ctrl, finished).await;
+                            }
+                            self.update_idle_state().await;
+                        }
+                        (None, false) => {}
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    }
+
+    pub async fn set_auto_passive(&self, enabled: bool) {
+        self.auto_passive.store(enabled, Ordering::SeqCst);
+        {
+            let mut snap = self.ctrl.snapshot.write().await;
+            snap.capture_run.auto_passive = enabled;
+        }
+        self.ctrl.broadcast().await;
+    }
+
+    /// Starts passive recording of whatever program is currently running on the chair (Read-Only safe).
+    pub async fn start_passive(self: &Arc<Self>) -> Result<(), String> {
+        self.stop().await;
+        self.stop_flag.store(false, Ordering::SeqCst);
+
+        let initial_pid = self.ctrl.snapshot.read().await.status.auto_program_id;
+        let engine = Arc::clone(self);
+        let stop = Arc::clone(&self.stop_flag);
+
+        let handle = tokio::spawn(async move {
+            let mut rx = engine.ctrl.telemetry_tx.subscribe();
+            let mut acc = LiveAccumulator::new(initial_pid);
+            engine
+                .publish_live_state("passive", &acc, 0, 1, 0, false, 0)
+                .await;
+
+            let mut ticker = tokio::time::interval(Duration::from_secs(1));
+            loop {
+                tokio::select! {
+                    _ = ticker.tick() => {
+                        if stop.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        engine.publish_live_state("passive", &acc, 0, 1, 0, false, 0).await;
+                    }
+                    msg = rx.recv() => {
+                        if stop.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        if let Ok((status, payload)) = msg {
+                            if acc.program_id == 0 && status.auto_program_id > 0 {
+                                acc.program_id = status.auto_program_id;
+                                acc.program_name = auto_program_display_name(status.auto_program_id);
+                            }
+                            acc.push(status, &payload);
+                        }
+                    }
+                }
+            }
+
+            if acc.sample_count > 0 {
+                let _ = Self::finalize_and_save(&engine.ctrl, acc).await;
+            }
+            engine.update_idle_state().await;
+            *engine.task.lock().await = None;
+        });
+
+        *self.task.lock().await = Some(handle);
+        Ok(())
+    }
+
+    /// Runs a guided batch capture across the selected built-in Auto Programs with motor cool-down breaks.
+    pub async fn start_batch(
+        self: &Arc<Self>,
+        program_ids: Vec<u8>,
+        per_program_mins: u8,
+        cooldown_mins: u8,
+    ) -> Result<(), String> {
+        if self.ctrl.snapshot.read().await.read_only {
+            return Err(
+                "Unlock Control Mode before starting an automated batch capture (or use Passive Record in Read-Only mode)."
+                    .into(),
+            );
+        }
+        if program_ids.is_empty() {
+            return Err("Select at least one Auto Program to capture.".into());
+        }
+
+        self.seq.stop().await;
+        self.stop().await;
+        self.stop_flag.store(false, Ordering::SeqCst);
+
+        let per_mins = per_program_mins.clamp(2, 30);
+        let cool_mins = cooldown_mins.min(30);
+        let engine = Arc::clone(self);
+        let stop = Arc::clone(&self.stop_flag);
+
+        let handle = tokio::spawn(async move {
+            let total = program_ids.len();
+            info!(
+                "Starting batch telemetry capture for {} programs ({}m each, {}m cool-down)",
+                total, per_mins, cool_mins
+            );
+
+            for (idx, &pid) in program_ids.iter().enumerate() {
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+
+                // Target duration: Demo (#199) is 8 min on the chair, otherwise per_mins.
+                let prog_mins = if pid == 199 { per_mins.min(8) } else { per_mins };
+                let target_secs = (prog_mins as u32) * 60;
+
+                // Power on chair if currently in standby.
+                if !engine.ctrl.snapshot.read().await.status.powered_on {
+                    if let Err(e) = engine
+                        .ctrl
+                        .send_command(ChairCommand::Power { on: true })
+                        .await
+                    {
+                        warn!("Batch capture power-on failed: {e}");
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(2500)).await;
+                }
+
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+
+                // Launch the built-in Auto Program.
+                if let Err(e) = engine
+                    .ctrl
+                    .send_command(ChairCommand::AutoProgram { program_id: pid })
+                    .await
+                {
+                    warn!("Batch capture AutoProgram #{pid} failed: {e}");
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(600)).await;
+
+                // Align hardware session timer ceiling (10 / 15 / 20 / 25 / 30).
+                if pid != 199 {
+                    let hw_timer = match prog_mins {
+                        0..=10 => 10,
+                        11..=15 => 15,
+                        16..=20 => 20,
+                        21..=25 => 25,
+                        _ => 30,
+                    };
+                    let _ = engine
+                        .ctrl
+                        .send_command(ChairCommand::SessionTimer { minutes: hw_timer })
+                        .await;
+                }
+
+                let mut rx = engine.ctrl.telemetry_tx.subscribe();
+                let mut acc = LiveAccumulator::new(pid);
+                engine
+                    .publish_live_state("batch", &acc, idx, total, target_secs, false, 0)
+                    .await;
+
+                let mut ticker = tokio::time::interval(Duration::from_secs(1));
+                let mut pinch_aborted = false;
+                let mut seen_running = false;
+                let mut idle_after_run_secs: u32 = 0;
+
+                loop {
+                    tokio::select! {
+                        _ = ticker.tick() => {
+                            if stop.load(Ordering::SeqCst) {
+                                break;
+                            }
+                            let elapsed = acc.elapsed_secs();
+                            engine
+                                .publish_live_state("batch", &acc, idx, total, target_secs, false, 0)
+                                .await;
+                            if elapsed >= target_secs {
+                                break;
+                            }
+                            let st = engine.ctrl.snapshot.read().await.status.clone();
+                            if st.pinch.any_triggered() {
+                                warn!("Pinch sensor triggered during batch capture — pausing & aborting!");
+                                let _ = engine.ctrl.send_command(ChairCommand::Pause { paused: true }).await;
+                                pinch_aborted = true;
+                                break;
+                            }
+                            if st.running_state == 2 {
+                                seen_running = true;
+                                idle_after_run_secs = 0;
+                            } else if seen_running && elapsed >= 60 {
+                                idle_after_run_secs += 1;
+                                if idle_after_run_secs >= 6 {
+                                    info!("Auto Program #{pid} completed early at {elapsed}s");
+                                    break;
+                                }
+                            }
+                        }
+                        msg = rx.recv() => {
+                            if stop.load(Ordering::SeqCst) {
+                                break;
+                            }
+                            if let Ok((status, payload)) = msg {
+                                if status.pinch.any_triggered() {
+                                    warn!("Pinch sensor triggered during batch capture — pausing & aborting!");
+                                    let _ = engine.ctrl.send_command(ChairCommand::Pause { paused: true }).await;
+                                    pinch_aborted = true;
+                                    break;
+                                }
+                                acc.push(status, &payload);
+                            }
+                        }
+                    }
+                }
+
+                if acc.sample_count > 0 {
+                    let _ = Self::finalize_and_save(&engine.ctrl, acc).await;
+                }
+
+                if pinch_aborted || stop.load(Ordering::SeqCst) {
+                    break;
+                }
+
+                // Rest motors & heaters between programs.
+                if idx + 1 < total {
+                    let _ = engine
+                        .ctrl
+                        .send_command(ChairCommand::Power { on: false })
+                        .await;
+                    let mut cool_left = (cool_mins as u32) * 60;
+                    if cool_left > 0 {
+                        let next_pid = program_ids[idx + 1];
+                        let dummy = LiveAccumulator::new(next_pid);
+                        let mut cool_tick = tokio::time::interval(Duration::from_secs(1));
+                        while cool_left > 0 && !stop.load(Ordering::SeqCst) {
+                            engine
+                                .publish_live_state(
+                                    "batch",
+                                    &dummy,
+                                    idx + 1,
+                                    total,
+                                    0,
+                                    true,
+                                    cool_left,
+                                )
+                                .await;
+                            cool_tick.tick().await;
+                            cool_left = cool_left.saturating_sub(1);
+                        }
+                    } else {
+                        tokio::time::sleep(Duration::from_secs(3)).await;
+                    }
+                }
+            }
+
+            // Return chair upright and power off cleanly at end of batch.
+            if !engine.ctrl.snapshot.read().await.read_only {
+                let _ = engine
+                    .ctrl
+                    .send_command(ChairCommand::Power { on: false })
+                    .await;
+            }
+            info!("Batch telemetry capture finished");
+            engine.update_idle_state().await;
+            *engine.task.lock().await = None;
+        });
+
+        *self.task.lock().await = Some(handle);
+        Ok(())
+    }
+
+    pub async fn stop(&self) {
+        self.stop_flag.store(true, Ordering::SeqCst);
+        let handle = self.task.lock().await.take();
+        if let Some(h) = handle {
+            // Give the capture loop up to 2s to flush and save what it captured so far.
+            let _ = tokio::time::timeout(Duration::from_secs(2), h).await;
+        }
+        self.update_idle_state().await;
+    }
+
+    pub async fn retransform_capture(&self, capture_id: &str) -> Result<(), String> {
+        let mut rec = storage::load_capture(capture_id)?;
+        let routine = capture_to_routine(&rec);
+        rec.generated_routine_id = Some(routine.id.clone());
+        storage::save_capture(&rec)?;
+        Self::upsert_generated_routine(&self.ctrl, routine).await?;
+        self.refresh_summaries().await;
+        Ok(())
+    }
+
+    pub async fn delete_capture(&self, capture_id: &str) -> Result<(), String> {
+        storage::delete_capture(capture_id)?;
+        self.refresh_summaries().await;
+        Ok(())
+    }
+
+    async fn refresh_summaries(&self) {
+        let summaries = storage::load_capture_summaries();
+        {
+            let mut snap = self.ctrl.snapshot.write().await;
+            snap.captures = summaries;
+        }
+        self.ctrl.broadcast().await;
+    }
+
+    async fn publish_live_state(
+        &self,
+        mode: &str,
+        acc: &LiveAccumulator,
+        queue_index: usize,
+        queue_total: usize,
+        target_secs: u32,
+        cooling_down: bool,
+        cooldown_remaining_secs: u32,
+    ) {
+        let phases = count_detected_phases(&acc.frames);
+        let auto_passive = self.auto_passive.load(Ordering::SeqCst);
+        {
+            let mut snap = self.ctrl.snapshot.write().await;
+            snap.capture_run = CaptureRunState {
+                active: true,
+                mode: mode.into(),
+                auto_passive,
+                current_program_id: Some(acc.program_id),
+                current_program_name: Some(acc.program_name.clone()),
+                queue_index,
+                queue_total,
+                cooling_down,
+                cooldown_remaining_secs,
+                elapsed_secs: if cooling_down { 0 } else { acc.elapsed_secs() },
+                target_secs,
+                frames_recorded: acc.sample_count,
+                phases_detected: phases,
+            };
+        }
+        self.ctrl.broadcast().await;
+    }
+
+    async fn update_idle_state(&self) {
+        let auto_passive = self.auto_passive.load(Ordering::SeqCst);
+        {
+            let mut snap = self.ctrl.snapshot.write().await;
+            snap.capture_run = CaptureRunState {
+                active: false,
+                mode: "idle".into(),
+                auto_passive,
+                ..Default::default()
+            };
+        }
+        self.ctrl.broadcast().await;
+    }
+
+    async fn finalize_and_save(
+        ctrl: &Arc<ChairController>,
+        acc: LiveAccumulator,
+    ) -> Result<(), String> {
+        let mut rec = acc.into_record();
+        let routine = capture_to_routine(&rec);
+        rec.generated_routine_id = Some(routine.id.clone());
+        storage::save_capture(&rec)?;
+        Self::upsert_generated_routine(ctrl, routine).await?;
+        let summaries = storage::load_capture_summaries();
+        {
+            let mut snap = ctrl.snapshot.write().await;
+            snap.captures = summaries;
+        }
+        ctrl.broadcast().await;
+        Ok(())
+    }
+
+    async fn upsert_generated_routine(
+        ctrl: &Arc<ChairController>,
+        routine: imperial_protocol::Routine,
+    ) -> Result<(), String> {
+        if is_builtin_routine_id(&routine.id) {
+            return Err("Refusing to overwrite built-in routine ID".into());
+        }
+        let updated = {
+            let mut snap = ctrl.snapshot.write().await;
+            if let Some(pos) = snap.routines.iter().position(|r| r.id == routine.id) {
+                snap.routines[pos] = routine;
+            } else {
+                snap.routines.push(routine);
+            }
+            snap.routines.clone()
+        };
+        storage::save_routines(&updated)?;
+        Ok(())
+    }
+}

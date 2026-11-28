@@ -1,0 +1,608 @@
+//! Full 128-byte BLE telemetry capture & automatic transformation into editable Custom Routines.
+//! Also tracks which unmapped bytes in the chair's `0x2001` status frame change during built-in
+//! Auto Programs so you can inspect whether onboard firmware uses internal behaviors beyond BLE manual controls.
+
+use crate::commands::{
+    FocusZone, LowerMechTechnique, MassageTechnique, MassageWidth, ULTRA_IMPERIAL_AUTO_PROGRAMS,
+};
+use crate::routine::{Routine, RoutineStep, StepMode};
+use crate::status::ChairStatus;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// Known mapped byte indices in the 128-byte `0x2001` status payload (`ChairStatus::decode_standard_payload`).
+const MAPPED_OFFSETS: &[usize] = &[
+    2, 3, 4, 5, 6, 8, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 27, 28, 32, 33, 34, 35, 37,
+    40, 41, 42, 44, 100, 101, 108, 109, 114, 115, 116, 117, 118, 119,
+];
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CapturedFrame {
+    /// Milliseconds elapsed since capture started.
+    pub t_ms: u64,
+    pub status: ChairStatus,
+    /// Raw 128-byte `0x2001` payload hex for deep offline inspection.
+    pub raw_hex: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnmappedByteDelta {
+    pub offset: usize,
+    pub values: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaptureRecord {
+    pub id: String,
+    pub program_id: u8,
+    pub program_name: String,
+    pub started_at_ms: u64,
+    pub duration_secs: u32,
+    pub sample_count: u32,
+    pub exposed_manual_telemetry: bool,
+    pub min_walk_pct: u8,
+    pub max_walk_pct: u8,
+    pub unmapped_byte_changes: Vec<UnmappedByteDelta>,
+    pub frames: Vec<CapturedFrame>,
+    pub generated_routine_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaptureSummary {
+    pub id: String,
+    pub program_id: u8,
+    pub program_name: String,
+    pub started_at_ms: u64,
+    pub duration_secs: u32,
+    pub sample_count: u32,
+    pub stage_count: usize,
+    pub exposed_manual_telemetry: bool,
+    pub min_walk_pct: u8,
+    pub max_walk_pct: u8,
+    pub unmapped_bytes_changed: usize,
+    pub unmapped_offsets: Vec<usize>,
+    pub generated_routine_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaptureRunState {
+    pub active: bool,
+    /// "idle", "passive", or "batch"
+    pub mode: String,
+    /// When true, passively records any built-in Auto Program whenever it runs on the chair.
+    pub auto_passive: bool,
+    pub current_program_id: Option<u8>,
+    pub current_program_name: Option<String>,
+    pub queue_index: usize,
+    pub queue_total: usize,
+    pub cooling_down: bool,
+    pub cooldown_remaining_secs: u32,
+    pub elapsed_secs: u32,
+    pub target_secs: u32,
+    pub frames_recorded: u32,
+    pub phases_detected: usize,
+}
+
+impl CaptureRecord {
+    pub fn to_summary(&self) -> CaptureSummary {
+        let routine = capture_to_routine(self);
+        CaptureSummary {
+            id: self.id.clone(),
+            program_id: self.program_id,
+            program_name: self.program_name.clone(),
+            started_at_ms: self.started_at_ms,
+            duration_secs: self.duration_secs,
+            sample_count: self.sample_count,
+            stage_count: routine.steps.len(),
+            exposed_manual_telemetry: self.exposed_manual_telemetry,
+            min_walk_pct: self.min_walk_pct,
+            max_walk_pct: self.max_walk_pct,
+            unmapped_bytes_changed: self.unmapped_byte_changes.len(),
+            unmapped_offsets: self
+                .unmapped_byte_changes
+                .iter()
+                .take(12)
+                .map(|d| d.offset)
+                .collect(),
+            generated_routine_id: self.generated_routine_id.clone(),
+        }
+    }
+}
+
+pub fn auto_program_display_name(program_id: u8) -> String {
+    ULTRA_IMPERIAL_AUTO_PROGRAMS
+        .iter()
+        .find(|p| p.id == program_id)
+        .map(|p| p.name.to_string())
+        .unwrap_or_else(|| {
+            if program_id == 0 {
+                "Manual / Live Session".into()
+            } else {
+                format!("Auto Program #{program_id}")
+            }
+        })
+}
+
+/// Computes which unmapped byte offsets in the 128-byte payload changed across captured payloads.
+pub fn compute_unmapped_byte_deltas(payloads: &[Vec<u8>]) -> Vec<UnmappedByteDelta> {
+    if payloads.len() < 2 {
+        return Vec::new();
+    }
+    let max_len = payloads.iter().map(|p| p.len()).min().unwrap_or(0).min(128);
+    let mut out = Vec::new();
+    for offset in 0..max_len {
+        if MAPPED_OFFSETS.contains(&offset) {
+            continue;
+        }
+        let first = payloads[0][offset];
+        let mut distinct = vec![first];
+        for p in &payloads[1..] {
+            let v = p[offset];
+            if !distinct.contains(&v) {
+                if distinct.len() < 16 {
+                    distinct.push(v);
+                }
+            }
+        }
+        if distinct.len() > 1 {
+            out.push(UnmappedByteDelta {
+                offset,
+                values: distinct,
+            });
+        }
+    }
+    out
+}
+
+pub fn decode_upper_mode(code: u8) -> Option<MassageTechnique> {
+    match code {
+        1 => Some(MassageTechnique::Knead),
+        2 => Some(MassageTechnique::Tap),
+        3 => Some(MassageTechnique::Knock),
+        4 => Some(MassageTechnique::Shiatsu),
+        5 => Some(MassageTechnique::Sync),
+        6 => Some(MassageTechnique::Shiatsu4D),
+        7 => Some(MassageTechnique::KneadReverse),
+        8 => Some(MassageTechnique::KneadRub),
+        9 => Some(MassageTechnique::TappingRhythm),
+        10 => Some(MassageTechnique::TappingVariable),
+        11 => Some(MassageTechnique::Tuina),
+        12 => Some(MassageTechnique::BoneRelax),
+        _ => None,
+    }
+}
+
+pub fn decode_lower_mode(code: u8) -> Option<LowerMechTechnique> {
+    match code {
+        1 => Some(LowerMechTechnique::Knead),
+        2 => Some(LowerMechTechnique::Tap),
+        3 => Some(LowerMechTechnique::Knock),
+        4 => Some(LowerMechTechnique::Sync),
+        _ => None,
+    }
+}
+
+fn decode_focus_zone(code: u8) -> FocusZone {
+    match code {
+        2 => FocusZone::Partial,
+        3 => FocusZone::Point,
+        _ => FocusZone::Whole,
+    }
+}
+
+fn decode_width(code: u8) -> MassageWidth {
+    match code {
+        1 => MassageWidth::Narrow,
+        3 => MassageWidth::Wide,
+        _ => MassageWidth::Medium,
+    }
+}
+
+fn effective_air_level(st: &ChairStatus) -> u8 {
+    if st.air_all_level > 0 {
+        st.air_all_level.min(5)
+    } else {
+        st.air_shoulder_level
+            .max(st.air_arm_level)
+            .max(st.air_back_level)
+            .max(st.air_hip_level)
+            .max(st.air_leg_level)
+            .max(st.air_foot_level)
+            .min(5)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PhaseSignature {
+    pub upper_mode: u8,
+    pub lower_mode: u8,
+    pub focus_zone: u8,
+    pub width: u8,
+    pub speed: u8,
+    pub strength_4d: u8,
+    pub zero_gravity: u8,
+    pub heat_back: u8,
+    pub heat_foot: u8,
+    pub air_all: u8,
+    pub foot_rollers: u8,
+    pub calf_rollers: u8,
+}
+
+impl PhaseSignature {
+    pub fn from_status(st: &ChairStatus) -> Self {
+        Self {
+            upper_mode: st.upper_manual_mode,
+            lower_mode: st.lower_manual_mode,
+            focus_zone: st.upper_focus_zone,
+            width: st.width_level,
+            speed: st.upper_speed.max(st.lower_speed),
+            strength_4d: st.strength_4d.max(st.strength_3d),
+            zero_gravity: st.zero_gravity.min(2),
+            heat_back: st.heat_back.max(st.heat_all).min(3),
+            heat_foot: st.heat_foot.min(3),
+            air_all: effective_air_level(st),
+            foot_rollers: st.foot_roller_speed.min(3),
+            calf_rollers: st.calf_roller_speed.min(3),
+        }
+    }
+}
+
+/// Counts distinct debounced phases currently observed in a list of frames.
+pub fn count_detected_phases(frames: &[CapturedFrame]) -> usize {
+    build_raw_phases(frames).len()
+}
+
+struct RawPhase {
+    sig: PhaseSignature,
+    duration_ms: u64,
+    min_walk: u8,
+    max_walk: u8,
+}
+
+fn build_raw_phases(frames: &[CapturedFrame]) -> Vec<RawPhase> {
+    if frames.is_empty() {
+        return Vec::new();
+    }
+
+    let mut spans: Vec<RawPhase> = Vec::new();
+    for i in 0..frames.len() {
+        let st = &frames[i].status;
+        if !st.powered_on || st.paused {
+            continue;
+        }
+        let sig = PhaseSignature::from_status(st);
+        let dt = if i + 1 < frames.len() {
+            frames[i + 1].t_ms.saturating_sub(frames[i].t_ms).clamp(600, 15_000)
+        } else {
+            600
+        };
+        if let Some(last) = spans.last_mut() {
+            if last.sig == sig {
+                last.duration_ms += dt;
+                last.min_walk = last.min_walk.min(st.walk_percent);
+                last.max_walk = last.max_walk.max(st.walk_percent);
+                continue;
+            }
+        }
+        spans.push(RawPhase {
+            sig,
+            duration_ms: dt,
+            min_walk: st.walk_percent,
+            max_walk: st.walk_percent,
+        });
+    }
+
+    // Merge brief transient spikes (< 12s) into their neighbor when multiple phases exist.
+    let mut merged: Vec<RawPhase> = Vec::new();
+    for phase in spans {
+        if phase.duration_ms < 12_000 {
+            if let Some(prev) = merged.last_mut() {
+                prev.duration_ms += phase.duration_ms;
+                prev.min_walk = prev.min_walk.min(phase.min_walk);
+                prev.max_walk = prev.max_walk.max(phase.max_walk);
+                continue;
+            }
+        }
+        if let Some(prev) = merged.last_mut() {
+            if prev.sig == phase.sig {
+                prev.duration_ms += phase.duration_ms;
+                prev.min_walk = prev.min_walk.min(phase.min_walk);
+                prev.max_walk = prev.max_walk.max(phase.max_walk);
+                continue;
+            }
+        }
+        merged.push(phase);
+    }
+
+    // Cap at 16 cleanest stages by merging shortest adjacent pairs if noisy.
+    while merged.len() > 16 {
+        let mut min_idx = 0;
+        for i in 1..merged.len() {
+            if merged[i].duration_ms < merged[min_idx].duration_ms {
+                min_idx = i;
+            }
+        }
+        let removed = merged.remove(min_idx);
+        let target = if min_idx > 0 { min_idx - 1 } else { 0 };
+        merged[target].duration_ms += removed.duration_ms;
+        merged[target].min_walk = merged[target].min_walk.min(removed.min_walk);
+        merged[target].max_walk = merged[target].max_walk.max(removed.max_walk);
+    }
+
+    merged
+}
+
+fn tech_short_name(t: MassageTechnique) -> &'static str {
+    match t {
+        MassageTechnique::Knead => "Knead",
+        MassageTechnique::Tap => "Tap",
+        MassageTechnique::Knock => "Knock",
+        MassageTechnique::Shiatsu => "Shiatsu",
+        MassageTechnique::Sync => "Sync",
+        MassageTechnique::Shiatsu4D => "4D Shiatsu",
+        MassageTechnique::KneadReverse => "Rev Knead",
+        MassageTechnique::KneadRub => "Knead & Rub",
+        MassageTechnique::TappingRhythm => "Rhythm Tap",
+        MassageTechnique::TappingVariable => "Var Tap",
+        MassageTechnique::Tuina => "Tuina",
+        MassageTechnique::BoneRelax => "Bone Relax",
+    }
+}
+
+/// Transforms a captured telemetry log into an editable Custom Routine.
+pub fn capture_to_routine(rec: &CaptureRecord) -> Routine {
+    let phases = build_raw_phases(&rec.frames);
+    let routine_id = if rec.program_id > 0 {
+        format!("captured-auto-{}", rec.program_id)
+    } else {
+        format!("captured-{}", rec.id)
+    };
+
+    let mut steps = Vec::new();
+    for (idx, p) in phases.iter().enumerate() {
+        let mins = ((p.duration_ms + 30_000) / 60_000).max(1) as u32;
+        let walk_suffix = if p.max_walk > 0 {
+            format!(" · Track {}–{}%", p.min_walk, p.max_walk)
+        } else {
+            String::new()
+        };
+
+        let (mode, title) = if let Some(upper_tech) = decode_upper_mode(p.sig.upper_mode) {
+            let lower_tech = decode_lower_mode(p.sig.lower_mode);
+            let zone = decode_focus_zone(p.sig.focus_zone);
+            let width = decode_width(p.sig.width);
+            let speed = p.sig.speed.clamp(1, 5);
+            let strength_4d = p.sig.strength_4d.min(5);
+            (
+                StepMode::Manual {
+                    upper_technique: upper_tech,
+                    lower_technique: lower_tech,
+                    focus_zone: zone,
+                    width,
+                    speed,
+                    strength_4d,
+                },
+                format!("{} (4D {}{walk_suffix})", tech_short_name(upper_tech), strength_4d),
+            )
+        } else if rec.program_id > 0 {
+            (
+                StepMode::Auto {
+                    program_id: rec.program_id,
+                },
+                format!(
+                    "{} Phase {} (ZG {} · Air {}{walk_suffix})",
+                    rec.program_name,
+                    idx + 1,
+                    p.sig.zero_gravity,
+                    p.sig.air_all
+                ),
+            )
+        } else {
+            (
+                StepMode::Manual {
+                    upper_technique: MassageTechnique::Knead,
+                    lower_technique: Some(LowerMechTechnique::Knead),
+                    focus_zone: FocusZone::Whole,
+                    width: MassageWidth::Medium,
+                    speed: p.sig.speed.clamp(1, 5),
+                    strength_4d: p.sig.strength_4d.clamp(1, 5),
+                },
+                format!("Captured Phase {}{walk_suffix}", idx + 1),
+            )
+        };
+
+        steps.push(RoutineStep {
+            title,
+            duration_secs: mins * 60,
+            mode,
+            zero_gravity: p.sig.zero_gravity,
+            heat_back: p.sig.heat_back,
+            heat_foot: p.sig.heat_foot,
+            air_all: p.sig.air_all,
+            foot_rollers: p.sig.foot_rollers,
+            calf_rollers: p.sig.calf_rollers,
+        });
+    }
+
+    if steps.is_empty() {
+        let fallback_mins = ((rec.duration_secs + 59) / 60).max(1);
+        steps.push(RoutineStep {
+            title: rec.program_name.clone(),
+            duration_secs: fallback_mins * 60,
+            mode: if rec.program_id > 0 {
+                StepMode::Auto {
+                    program_id: rec.program_id,
+                }
+            } else {
+                StepMode::Manual {
+                    upper_technique: MassageTechnique::Knead,
+                    lower_technique: Some(LowerMechTechnique::Knead),
+                    focus_zone: FocusZone::Whole,
+                    width: MassageWidth::Medium,
+                    speed: 3,
+                    strength_4d: 3,
+                }
+            },
+            zero_gravity: 1,
+            heat_back: 2,
+            heat_foot: 1,
+            air_all: 3,
+            foot_rollers: 2,
+            calf_rollers: 2,
+        });
+    }
+
+    let desc = format!(
+        "Captured from {} ({} samples, track {}–{}%, {} hidden firmware bytes changed{}).",
+        rec.program_name,
+        rec.sample_count,
+        rec.min_walk_pct,
+        rec.max_walk_pct,
+        rec.unmapped_byte_changes.len(),
+        if rec.exposed_manual_telemetry {
+            ", manual techniques exposed"
+        } else {
+            ", firmware-internal techniques"
+        }
+    );
+
+    Routine {
+        id: routine_id,
+        name: format!("Captured: {}", rec.program_name),
+        description: desc,
+        power_off_at_end: false,
+        steps,
+    }
+}
+
+/// Helper to summarize distinct unmapped byte values from an accumulated map.
+pub fn finalize_unmapped_map(map: BTreeMap<usize, Vec<u8>>) -> Vec<UnmappedByteDelta> {
+    map.into_iter()
+        .filter(|(_, vals)| vals.len() > 1)
+        .map(|(offset, values)| UnmappedByteDelta { offset, values })
+        .collect()
+}
+
+pub fn record_unmapped_bytes(map: &mut BTreeMap<usize, Vec<u8>>, payload: &[u8]) {
+    let limit = payload.len().min(128);
+    for (offset, &byte) in payload.iter().take(limit).enumerate() {
+        if MAPPED_OFFSETS.contains(&offset) {
+            continue;
+        }
+        let entry = map.entry(offset).or_default();
+        if !entry.contains(&byte) && entry.len() < 16 {
+            entry.push(byte);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_status(mode: u8, zg: u8, air: u8, walk: u8) -> ChairStatus {
+        ChairStatus {
+            running_state: 2,
+            powered_on: true,
+            paused: false,
+            auto_program_id: 3,
+            upper_manual_mode: mode,
+            lower_manual_mode: if mode > 0 { 1 } else { 0 },
+            upper_focus_zone: 2,
+            width_level: 1,
+            upper_speed: 4,
+            strength_4d: 5,
+            zero_gravity: zg,
+            heat_back: 3,
+            air_all_level: air,
+            walk_percent: walk,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn transforms_multi_phase_capture_and_debounces_glitches() {
+        let mut frames = Vec::new();
+        // Phase 1: 3 minutes of Knead (mode=1)
+        for s in 0..180 {
+            frames.push(CapturedFrame {
+                t_ms: s * 1000,
+                status: mk_status(1, 1, 3, 25),
+                raw_hex: String::new(),
+            });
+        }
+        // Brief 3-second transient glitch (should merge into phase 1)
+        for s in 180..183 {
+            frames.push(CapturedFrame {
+                t_ms: s * 1000,
+                status: mk_status(3, 1, 3, 50),
+                raw_hex: String::new(),
+            });
+        }
+        // Phase 2: 4 minutes of 4D Shiatsu (mode=6)
+        for s in 183..423 {
+            frames.push(CapturedFrame {
+                t_ms: s * 1000,
+                status: mk_status(6, 2, 5, 70),
+                raw_hex: String::new(),
+            });
+        }
+
+        let rec = CaptureRecord {
+            id: "test-cap".into(),
+            program_id: 3,
+            program_name: "Neck & Shoulder".into(),
+            started_at_ms: 0,
+            duration_secs: 423,
+            sample_count: frames.len() as u32,
+            exposed_manual_telemetry: true,
+            min_walk_pct: 25,
+            max_walk_pct: 70,
+            unmapped_byte_changes: vec![UnmappedByteDelta {
+                offset: 50,
+                values: vec![0, 1, 2],
+            }],
+            frames,
+            generated_routine_id: None,
+        };
+
+        let routine = capture_to_routine(&rec);
+        assert_eq!(routine.id, "captured-auto-3");
+        assert_eq!(routine.steps.len(), 2);
+        assert_eq!(routine.steps[0].duration_secs, 3 * 60);
+        assert_eq!(routine.steps[1].duration_secs, 4 * 60);
+        assert!(matches!(
+            routine.steps[0].mode,
+            StepMode::Manual {
+                upper_technique: MassageTechnique::Knead,
+                ..
+            }
+        ));
+        assert!(matches!(
+            routine.steps[1].mode,
+            StepMode::Manual {
+                upper_technique: MassageTechnique::Shiatsu4D,
+                strength_4d: 5,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn detects_unmapped_byte_changes() {
+        let mut a = vec![0u8; 128];
+        let mut b = vec![0u8; 128];
+        a[2] = 10; // mapped (remain_seconds) -> ignored
+        b[2] = 20;
+        a[55] = 0x01; // unmapped -> detected!
+        b[55] = 0x09;
+
+        let mut map = BTreeMap::new();
+        record_unmapped_bytes(&mut map, &a);
+        record_unmapped_bytes(&mut map, &b);
+        let deltas = finalize_unmapped_map(map);
+        assert_eq!(deltas.len(), 1);
+        assert_eq!(deltas[0].offset, 55);
+        assert_eq!(deltas[0].values, vec![0x01, 0x09]);
+    }
+}

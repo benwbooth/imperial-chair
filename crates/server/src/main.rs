@@ -1,5 +1,6 @@
 mod auth;
 mod ble;
+mod capture;
 mod demo;
 mod routes;
 mod sequencer;
@@ -7,6 +8,7 @@ mod storage;
 
 use auth::AuthManager;
 use ble::ChairController;
+use capture::CaptureEngine;
 use clap::Parser;
 use routes::{build_router, AppState};
 use sequencer::RoutineSequencer;
@@ -79,9 +81,11 @@ async fn main() {
     let read_only = if args.control { false } else { args.read_only };
     storage::init_data_dir(args.data_dir.clone());
     let routines = storage::load_routines();
+    let captures = storage::load_capture_summaries();
 
-    let ctrl = ChairController::new(args.demo, read_only, routines);
+    let ctrl = ChairController::new(args.demo, read_only, routines, captures);
     let seq = RoutineSequencer::new(ctrl.clone());
+    let cap = CaptureEngine::new(ctrl.clone(), seq.clone());
 
     if let Some(mac) = args.mac.clone() {
         let mac = mac.trim().to_string();
@@ -104,7 +108,12 @@ async fn main() {
         },
     ));
 
-    let state = AppState { ctrl, seq, auth: auth.clone() };
+    let state = AppState {
+        ctrl,
+        seq,
+        cap,
+        auth: auth.clone(),
+    };
     let app = build_router(state, args.static_dir.clone());
 
     let addr: SocketAddr = format!("{}:{}", args.bind, args.port)

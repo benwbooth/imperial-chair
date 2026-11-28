@@ -1,5 +1,6 @@
 //! Shared REST / WebSocket payloads between `imperial-server` and `imperial-web` (Leptos WASM).
 
+use crate::capture::{CaptureRunState, CaptureSummary};
 use crate::commands::ChairCommand;
 use crate::routine::{Routine, RoutineRunState};
 use crate::status::{BoardVersion, ChairHardwareInfo, ChairStatus};
@@ -130,6 +131,8 @@ pub struct AppSnapshot {
     pub discovered_devices: Vec<BleDeviceInfo>,
     pub routines: Vec<Routine>,
     pub routine_run: RoutineRunState,
+    pub capture_run: CaptureRunState,
+    pub captures: Vec<CaptureSummary>,
     pub recent_packets: Vec<RawPacketEntry>,
 }
 
@@ -149,4 +152,20 @@ pub enum ClientAction {
     NextRoutineStep,
     SaveRoutine { routine: Routine },
     DeleteRoutine { routine_id: String },
+    /// Toggle passive auto-capture whenever any built-in Auto Program runs on the chair (Read-Only safe).
+    SetAutoCapture { enabled: bool },
+    /// Start passive recording of whatever program is currently running on the chair (Read-Only safe).
+    StartPassiveCapture,
+    /// Stop active capture (passive or batch) and transform & save captured telemetry so far.
+    StopCapture,
+    /// Guided multi-program capture queue (requires Control unlocked; includes motor cool-down breaks).
+    StartBatchCapture {
+        program_ids: Vec<u8>,
+        per_program_mins: u8,
+        cooldown_mins: u8,
+    },
+    /// Re-transform a saved capture into an editable Custom Routine.
+    TransformCapture { capture_id: String },
+    /// Delete a saved telemetry capture file.
+    DeleteCapture { capture_id: String },
 }
