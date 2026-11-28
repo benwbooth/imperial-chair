@@ -1,12 +1,26 @@
 use crate::app::{format_mmss, send_action, send_cmd, Tab};
 use imperial_protocol::{
     auto_program_display_name, routine_from_auto_program, AppSnapshot, AutoProgramMeta,
-    ChairCommand, ClientAction, Routine, ULTRA_IMPERIAL_AUTO_PROGRAMS,
+    CaptureSummary, ChairCommand, ClientAction, Routine, ULTRA_IMPERIAL_AUTO_PROGRAMS,
 };
 use leptos::prelude::*;
 
-fn preset_program_ids(preset: &str) -> Vec<u8> {
+fn is_program_captured(captures: &[CaptureSummary], pid: u8, per_mins: u8) -> bool {
+    let prog_mins = if pid == 199 { per_mins.min(8) } else { per_mins };
+    // Require at least 75% of target duration so an aborted short sample doesn't skip a full capture.
+    let min_complete_secs = ((prog_mins as u32) * 60 * 3) / 4;
+    captures
+        .iter()
+        .any(|c| c.program_id == pid && c.duration_secs >= min_complete_secs)
+}
+
+fn preset_program_ids(preset: &str, captures: &[CaptureSummary], per_mins: u8) -> Vec<u8> {
     match preset {
+        "remaining" => ULTRA_IMPERIAL_AUTO_PROGRAMS
+            .iter()
+            .filter(|p| !is_program_captured(captures, p.id, per_mins))
+            .map(|p| p.id)
+            .collect(),
         "demo" => vec![199],
         "core4" => vec![3, 7, 11, 6],
         _ => ULTRA_IMPERIAL_AUTO_PROGRAMS.iter().map(|p| p.id).collect(),
@@ -53,7 +67,7 @@ pub fn AutoView(
     let status = move || snapshot.get().status;
     let (inspecting, set_inspecting) = signal::<Option<AutoProgramMeta>>(None);
 
-    let batch_preset = RwSignal::new(String::from("all12"));
+    let batch_preset = RwSignal::new(String::from("remaining"));
     let per_program_mins = RwSignal::new(30u8);
     let cooldown_mins = RwSignal::new(5u8);
 
@@ -99,13 +113,13 @@ pub fn AutoView(
                                         <div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px;font-size:0.72rem;color:var(--accent)">
                                             <span>
                                                 {move || {
-                                                    let has_cap = snapshot
-                                                        .get()
-                                                        .captures
-                                                        .iter()
-                                                        .any(|c| c.program_id == id);
-                                                    if has_cap {
+                                                    let caps = snapshot.get().captures;
+                                                    let complete = is_program_captured(&caps, id, per_program_mins.get());
+                                                    let partial = caps.iter().any(|c| c.program_id == id);
+                                                    if complete {
                                                         format!("✓ Captured · {}", prog.intensity)
+                                                    } else if partial {
+                                                        format!("◐ Partial · {}", prog.intensity)
                                                     } else {
                                                         prog.intensity.to_string()
                                                     }
@@ -384,7 +398,20 @@ pub fn AutoView(
                     </Show>
 
                     <div class="card" style="background:rgba(10,16,29,0.55)">
-                        <div style="font-size:0.86rem;font-weight:700">"Guided Batch Capture Queue (with Motor Cool-Downs)"</div>
+                        <div class="row-between" style="flex-wrap:wrap">
+                            <div style="font-size:0.86rem;font-weight:700">"Guided Batch Capture Queue (with Paused Motor Cool-Downs)"</div>
+                            <span class="badge teal">
+                                {move || {
+                                    let caps = snapshot.get().captures;
+                                    let mins = per_program_mins.get();
+                                    let done = ULTRA_IMPERIAL_AUTO_PROGRAMS
+                                        .iter()
+                                        .filter(|p| is_program_captured(&caps, p.id, mins))
+                                        .count();
+                                    format!("{done} / 12 fully captured")
+                                }}
+                            </span>
+                        </div>
                         <div class="grid-3">
                             <div class="field">
                                 <label>"Programs to Capture"</label>
@@ -393,8 +420,20 @@ pub fn AutoView(
                                     prop:value=move || batch_preset.get()
                                     on:change=move |ev| batch_preset.set(event_target_value(&ev))
                                 >
+                                    <option value="remaining" selected=move || batch_preset.get() == "remaining">
+                                        {move || {
+                                            let rem = preset_program_ids("remaining", &snapshot.get().captures, per_program_mins.get()).len();
+                                            if rem == 12 {
+                                                "All 12 Remaining (Auto-Resume)".to_string()
+                                            } else if rem == 0 {
+                                                "Remaining Uncaptured (0 left — All Done!)".to_string()
+                                            } else {
+                                                format!("Resume Remaining ({rem} of 12 left)")
+                                            }
+                                        }}
+                                    </option>
                                     <option value="all12" selected=move || batch_preset.get() == "all12">
-                                        "All 12 Built-in Auto Programs"
+                                        "All 12 Built-in Auto Programs (Re-run All)"
                                     </option>
                                     <option value="demo" selected=move || batch_preset.get() == "demo">
                                         "Demo Only (8m quick test)"
@@ -444,13 +483,21 @@ pub fn AutoView(
                         <div class="row-between" style="flex-wrap:wrap;gap:10px">
                             <div class="card-sub">
                                 {move || {
-                                    let ids = preset_program_ids(&batch_preset.get());
-                                    let est = estimate_batch_minutes(&ids, per_program_mins.get(), cooldown_mins.get());
-                                    format!(
-                                        "{} program(s) · Est. total {} · Automatically detects & skips shoulder auto-adjust, pauses motors/heaters reclined during cool-downs (skipping re-scan on programs 2–12), and powers off upright at completion.",
-                                        ids.len(),
-                                        format_hours_mins(est)
-                                    )
+                                    let caps = snapshot.get().captures;
+                                    let mins = per_program_mins.get();
+                                    let ids = preset_program_ids(&batch_preset.get(), &caps, mins);
+                                    if ids.is_empty() {
+                                        "All 12 built-in Auto Programs are already captured! Switch to 'Re-run All' if you want to capture them again.".to_string()
+                                    } else {
+                                        let est = estimate_batch_minutes(&ids, mins, cooldown_mins.get());
+                                        let first_name = auto_program_display_name(ids[0]);
+                                        format!(
+                                            "{} program(s) starting at {} · Est. total {} · Each session saves immediately to /data/captures/ so you can stop & resume anytime. Detects & skips shoulder auto-adjust and uses paused reclined cool-downs.",
+                                            ids.len(),
+                                            first_name,
+                                            format_hours_mins(est)
+                                        )
+                                    }
                                 }}
                             </div>
                             <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
@@ -465,24 +512,34 @@ pub fn AutoView(
                                 <button
                                     class="btn primary sm"
                                     disabled=move || {
-                                        let c = snapshot.get().capture_run;
-                                        c.active && c.mode == "batch"
+                                        let snap = snapshot.get();
+                                        let ids = preset_program_ids(&batch_preset.get(), &snap.captures, per_program_mins.get());
+                                        (snap.capture_run.active && snap.capture_run.mode == "batch") || ids.is_empty()
                                     }
                                     on:click=move |_| {
-                                        let ids = preset_program_ids(&batch_preset.get_untracked());
-                                        send_action(ClientAction::StartBatchCapture {
-                                            program_ids: ids,
-                                            per_program_mins: per_program_mins.get_untracked(),
-                                            cooldown_mins: cooldown_mins.get_untracked(),
-                                        });
+                                        let snap = snapshot.get_untracked();
+                                        let mins = per_program_mins.get_untracked();
+                                        let ids = preset_program_ids(&batch_preset.get_untracked(), &snap.captures, mins);
+                                        if !ids.is_empty() {
+                                            send_action(ClientAction::StartBatchCapture {
+                                                program_ids: ids,
+                                                per_program_mins: mins,
+                                                cooldown_mins: cooldown_mins.get_untracked(),
+                                            });
+                                        }
                                     }
                                 >
                                     {move || {
-                                        let c = snapshot.get().capture_run;
-                                        if c.active && c.mode == "batch" {
-                                            "🤖 Batch Capture Running..."
+                                        let snap = snapshot.get();
+                                        let ids = preset_program_ids(&batch_preset.get(), &snap.captures, per_program_mins.get());
+                                        if snap.capture_run.active && snap.capture_run.mode == "batch" {
+                                            "🤖 Batch Capture Running...".to_string()
+                                        } else if ids.is_empty() {
+                                            "✓ All 12 Captured".to_string()
+                                        } else if batch_preset.get() == "remaining" && ids.len() < 12 {
+                                            format!("▶ Resume Batch ({} left)", ids.len())
                                         } else {
-                                            "🤖 Start Batch Capture"
+                                            "🤖 Start Batch Capture".to_string()
                                         }
                                     }}
                                 </button>
