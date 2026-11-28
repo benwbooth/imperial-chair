@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b1220" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>Ultra Imperial — Chair Control</title>
+  
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="stylesheet" href="/style-d93a60c909d36547.css" integrity="sha384-YS4Rkeg1GGzV1PbVpabNvFQLFPpjhbWU8gJHIUKXd6FiLBRsQ+pUeffNWcizWG/j"/>
+  
+<script type="module">
+import init, * as bindings from '/imperial-web-844f15d2a18857e7.js';
+const wasm = await init({ module_or_path: '/imperial-web-844f15d2a18857e7_bg.wasm' });
+
+
+window.wasmBindings = bindings;
+
+
+dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
+
+</script>
+<link rel="modulepreload" href="/imperial-web-844f15d2a18857e7.js" crossorigin="anonymous" integrity="sha384-WLMXYa/a9RkyX5U4jnzQeCfQHwefZOdivdl0qSeM5UJakLvKgBgcS+GbluiJgB8t"><link rel="preload" href="/imperial-web-844f15d2a18857e7_bg.wasm" crossorigin="anonymous" integrity="sha384-pHbuVmMRlQAMoYHYV0vwxALwxfANvHu6B/SS0GD8O+ma3KQ2LOcouwR9r56K7jxG" as="fetch" type="application/wasm"></head>
+<body></body>
+</html>

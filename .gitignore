@@ -1,0 +1,5 @@
+/target
+/crates/web/dist
+/result
+/result-*
+.DS_Store

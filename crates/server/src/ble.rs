@@ -1,0 +1,560 @@
+use crate::demo;
+use btleplug::api::{
+    Central, Characteristic, Manager as _, Peripheral as _, ScanFilter, WriteType,
+};
+use btleplug::platform::{Adapter, Manager, Peripheral};
+use futures::StreamExt;
+use imperial_protocol::{
+    build_base_info_query, build_key_command, build_status_poll, build_version_query,
+    bytes_to_hex, decode_base_info, decode_board_versions, AppSnapshot, BleConnectionState,
+    BleDeviceInfo, ChairCommand, ChairStatus, FrameReassembler, RawPacketEntry, CMD_ALL_VERSIONS,
+    CMD_BASE_INFO, CMD_STANDARD, FORBIDDEN_OTA_SERVICE_UUID, LOCAL_BLE, MANUFACTURER_COMPANY_ID,
+    MANUFACTURER_MAGIC, NOTIFY_CHAR_UUID, SERVICE_UUID, WRITE_CHAR_UUID,
+};
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::sync::{broadcast, Mutex, RwLock};
+use tokio::task::JoinHandle;
+use tracing::{error, info, warn};
+use uuid::Uuid;
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+struct ActiveConnection {
+    peripheral: Peripheral,
+    write_char: Characteristic,
+    notify_task: JoinHandle<()>,
+    poll_task: JoinHandle<()>,
+}
+
+pub struct ChairController {
+    pub snapshot: Arc<RwLock<AppSnapshot>>,
+    pub tx: broadcast::Sender<AppSnapshot>,
+    seq: Arc<AtomicU8>,
+    active: Arc<Mutex<Option<ActiveConnection>>>,
+    write_lock: Arc<Mutex<()>>,
+}
+
+impl ChairController {
+    pub fn new(demo_mode: bool, read_only: bool, routines: Vec<imperial_protocol::Routine>) -> Arc<Self> {
+        let mut initial = AppSnapshot {
+            connection: if demo_mode {
+                BleConnectionState::Demo
+            } else {
+                BleConnectionState::Disconnected
+            },
+            demo_mode,
+            read_only,
+            routines,
+            ..Default::default()
+        };
+        if demo_mode {
+            initial.connected_device_name = Some("Ultra Imperial-A00041 (Demo)".into());
+            initial.connected_address = Some("5C:F8:38:42:A0:7D".into());
+            initial.hardware_info = Some(demo::demo_hardware_info());
+            initial.board_versions = demo::demo_board_versions();
+            initial.status.sleep_mode = true;
+            initial.status.volume = 4;
+            initial.status.timer_setting_code = 2;
+        }
+        let (tx, _) = broadcast::channel(64);
+        Arc::new(Self {
+            snapshot: Arc::new(RwLock::new(initial)),
+            tx,
+            seq: Arc::new(AtomicU8::new(1)),
+            active: Arc::new(Mutex::new(None)),
+            write_lock: Arc::new(Mutex::new(())),
+        })
+    }
+
+    pub async fn broadcast(&self) {
+        let snap = self.snapshot.read().await.clone();
+        let _ = self.tx.send(snap);
+    }
+
+    fn next_seq(&self) -> u8 {
+        let v = self.seq.fetch_add(1, Ordering::Relaxed);
+        if v == 0 {
+            self.seq.fetch_add(1, Ordering::Relaxed)
+        } else {
+            v
+        }
+    }
+
+    async fn push_packet_log(&self, direction: &str, summary: String, bytes: &[u8]) {
+        let mut snap = self.snapshot.write().await;
+        snap.recent_packets.push(RawPacketEntry {
+            timestamp_ms: now_ms(),
+            direction: direction.to_string(),
+            summary,
+            hex: bytes_to_hex(bytes),
+        });
+        if snap.recent_packets.len() > 60 {
+            let excess = snap.recent_packets.len() - 60;
+            snap.recent_packets.drain(..excess);
+        }
+    }
+
+    async fn set_error(&self, msg: impl Into<String>) {
+        let m = msg.into();
+        warn!("Controller error: {m}");
+        {
+            let mut snap = self.snapshot.write().await;
+            snap.last_error = Some(m);
+        }
+        self.broadcast().await;
+    }
+
+    pub async fn set_read_only(&self, read_only: bool) {
+        {
+            let mut snap = self.snapshot.write().await;
+            snap.read_only = read_only;
+            snap.last_error = None;
+        }
+        self.broadcast().await;
+    }
+
+    async fn get_adapter() -> Result<Adapter, String> {
+        let manager = Manager::new()
+            .await
+            .map_err(|e| format!("BLE manager init failed: {e}"))?;
+        let adapters = manager
+            .adapters()
+            .await
+            .map_err(|e| format!("BLE adapter list failed: {e}"))?;
+        adapters
+            .into_iter()
+            .next()
+            .ok_or_else(|| "No Bluetooth LE adapter found on this host".to_string())
+    }
+
+    pub async fn scan(&self) -> Result<Vec<BleDeviceInfo>, String> {
+        if self.snapshot.read().await.demo_mode {
+            let demo_dev = vec![BleDeviceInfo {
+                id: "demo-ultra-imperial".into(),
+                name: "Ultra Imperial-A00041 (Demo)".into(),
+                address: "5C:F8:38:42:A0:7D".into(),
+                rssi: Some(-62),
+                is_rtmsg: true,
+            }];
+            {
+                let mut snap = self.snapshot.write().await;
+                snap.discovered_devices = demo_dev.clone();
+            }
+            self.broadcast().await;
+            return Ok(demo_dev);
+        }
+
+        let prev_state = {
+            let mut snap = self.snapshot.write().await;
+            let prev = snap.connection.clone();
+            if prev == BleConnectionState::Disconnected {
+                snap.connection = BleConnectionState::Scanning;
+            }
+            snap.last_error = None;
+            prev
+        };
+        self.broadcast().await;
+
+        let adapter = match Self::get_adapter().await {
+            Ok(a) => a,
+            Err(e) => {
+                self.snapshot.write().await.connection = prev_state;
+                self.set_error(e.clone()).await;
+                return Err(e);
+            }
+        };
+
+        adapter
+            .start_scan(ScanFilter::default())
+            .await
+            .map_err(|e| format!("BLE scan start failed: {e}"))?;
+
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        let _ = adapter.stop_scan().await;
+
+        let peripherals = adapter
+            .peripherals()
+            .await
+            .map_err(|e| format!("Failed to list BLE peripherals: {e}"))?;
+
+        let service_uuid = Uuid::parse_str(SERVICE_UUID).unwrap();
+        let mut devices = Vec::new();
+        for p in peripherals {
+            if let Ok(Some(props)) = p.properties().await {
+                let name = props.local_name.unwrap_or_default();
+                let addr = props.address.to_string();
+                let has_rtmsg = props
+                    .manufacturer_data
+                    .get(&MANUFACTURER_COMPANY_ID)
+                    .map(|v| v.as_slice() == MANUFACTURER_MAGIC)
+                    .unwrap_or(false);
+                let has_fff0 = props.services.contains(&service_uuid);
+                let name_matches = name.to_lowercase().contains("imperial")
+                    || name.starts_with("RT-")
+                    || name.starts_with("S80");
+                let is_rtmsg = has_rtmsg || has_fff0 || name_matches;
+                if is_rtmsg || !name.is_empty() {
+                    devices.push(BleDeviceInfo {
+                        id: p.id().to_string(),
+                        name: if name.is_empty() { addr.clone() } else { name },
+                        address: addr,
+                        rssi: props.rssi,
+                        is_rtmsg,
+                    });
+                }
+            }
+        }
+        // Sort RTMSG chairs first, then by signal strength.
+        devices.sort_by(|a, b| {
+            b.is_rtmsg
+                .cmp(&a.is_rtmsg)
+                .then_with(|| b.rssi.unwrap_or(-120).cmp(&a.rssi.unwrap_or(-120)))
+        });
+
+        {
+            let mut snap = self.snapshot.write().await;
+            snap.discovered_devices = devices.clone();
+            if snap.connection == BleConnectionState::Scanning {
+                snap.connection = prev_state;
+            }
+        }
+        self.broadcast().await;
+        Ok(devices)
+    }
+
+    pub async fn connect(self: &Arc<Self>, target_address: &str) -> Result<(), String> {
+        if self.snapshot.read().await.demo_mode {
+            return Ok(());
+        }
+        self.disconnect().await;
+
+        {
+            let mut snap = self.snapshot.write().await;
+            snap.connection = BleConnectionState::Connecting;
+            snap.last_error = None;
+        }
+        self.broadcast().await;
+
+        let adapter = match Self::get_adapter().await {
+            Ok(a) => a,
+            Err(e) => {
+                self.snapshot.write().await.connection = BleConnectionState::Disconnected;
+                self.set_error(e.clone()).await;
+                return Err(e);
+            }
+        };
+
+        // Ensure device is discovered if BlueZ dropped it from cache.
+        let target_upper = target_address.to_uppercase();
+        let mut found = Self::find_peripheral(&adapter, &target_upper).await?;
+        if found.is_none() {
+            info!("Peripheral {target_upper} not in cache; running brief BLE scan...");
+            let _ = adapter.start_scan(ScanFilter::default()).await;
+            for _ in 0..10 {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                found = Self::find_peripheral(&adapter, &target_upper).await?;
+                if found.is_some() {
+                    break;
+                }
+            }
+            let _ = adapter.stop_scan().await;
+        }
+
+        let Some(peripheral) = found else {
+            let msg = format!("BLE chair {target_upper} not found nearby");
+            self.snapshot.write().await.connection = BleConnectionState::Disconnected;
+            self.set_error(msg.clone()).await;
+            return Err(msg);
+        };
+
+        let dev_name = peripheral
+            .properties()
+            .await
+            .ok()
+            .flatten()
+            .and_then(|p| p.local_name)
+            .unwrap_or_else(|| target_upper.clone());
+
+        info!("Connecting to BLE chair {dev_name} ({target_upper})...");
+        if let Err(e) = peripheral.connect().await {
+            let msg = format!("BLE connect failed: {e}");
+            self.snapshot.write().await.connection = BleConnectionState::Disconnected;
+            self.set_error(msg.clone()).await;
+            return Err(msg);
+        }
+
+        if let Err(e) = peripheral.discover_services().await {
+            let _ = peripheral.disconnect().await;
+            let msg = format!("BLE service discovery failed: {e}");
+            self.snapshot.write().await.connection = BleConnectionState::Disconnected;
+            self.set_error(msg.clone()).await;
+            return Err(msg);
+        }
+
+        let allowed_service = Uuid::parse_str(SERVICE_UUID).unwrap();
+        let forbidden_ota = Uuid::parse_str(FORBIDDEN_OTA_SERVICE_UUID).unwrap();
+        let write_uuid = Uuid::parse_str(WRITE_CHAR_UUID).unwrap();
+        let notify_uuid = Uuid::parse_str(NOTIFY_CHAR_UUID).unwrap();
+
+        let chars = peripheral.characteristics();
+        let write_char = chars
+            .iter()
+            .find(|c| {
+                c.service_uuid == allowed_service
+                    && c.service_uuid != forbidden_ota
+                    && c.uuid == write_uuid
+            })
+            .cloned()
+            .ok_or_else(|| "Control write characteristic 0000fff1 not found in 0000fff0".to_string())?;
+
+        let notify_char = chars
+            .iter()
+            .find(|c| {
+                c.service_uuid == allowed_service
+                    && c.service_uuid != forbidden_ota
+                    && c.uuid == notify_uuid
+            })
+            .cloned()
+            .ok_or_else(|| "Control notify characteristic 0734594a not found in 0000fff0".to_string())?;
+
+        if let Err(e) = peripheral.subscribe(&notify_char).await {
+            let _ = peripheral.disconnect().await;
+            let msg = format!("Failed to enable BLE notifications: {e}");
+            self.snapshot.write().await.connection = BleConnectionState::Disconnected;
+            self.set_error(msg.clone()).await;
+            return Err(msg);
+        }
+
+        let mut notif_stream = peripheral
+            .notifications()
+            .await
+            .map_err(|e| format!("Failed to open BLE notification stream: {e}"))?;
+
+        let ctrl_notify = Arc::clone(self);
+        let notify_task = tokio::spawn(async move {
+            let mut reassembler = FrameReassembler::new();
+            while let Some(data) = notif_stream.next().await {
+                let frames = reassembler.push(&data.value);
+                for frame in frames {
+                    if frame.target != LOCAL_BLE {
+                        continue;
+                    }
+                    match frame.cmd {
+                        CMD_STANDARD => {
+                            if let Some(status) = ChairStatus::decode_standard_payload(&frame.payload) {
+                                let mut snap = ctrl_notify.snapshot.write().await;
+                                snap.status = status;
+                            }
+                        }
+                        CMD_ALL_VERSIONS => {
+                            let versions = decode_board_versions(&frame.payload);
+                            if !versions.is_empty() {
+                                ctrl_notify
+                                    .push_packet_log(
+                                        "RX",
+                                        format!("Board versions ({} subsystems)", versions.len()),
+                                        &frame.raw,
+                                    )
+                                    .await;
+                                let mut snap = ctrl_notify.snapshot.write().await;
+                                snap.board_versions = versions;
+                            }
+                        }
+                        CMD_BASE_INFO => {
+                            if let Some(info) = decode_base_info(&frame.payload) {
+                                ctrl_notify
+                                    .push_packet_log(
+                                        "RX",
+                                        format!("Hardware: {} ({})", info.model, info.region),
+                                        &frame.raw,
+                                    )
+                                    .await;
+                                let mut snap = ctrl_notify.snapshot.write().await;
+                                snap.hardware_info = Some(info);
+                            }
+                        }
+                        other => {
+                            ctrl_notify
+                                .push_packet_log(
+                                    "RX",
+                                    format!("Frame {:02X}{:02X} ({}B)", other[0], other[1], frame.payload.len()),
+                                    &frame.raw,
+                                )
+                                .await;
+                        }
+                    }
+                    ctrl_notify.broadcast().await;
+                }
+            }
+            warn!("BLE notification stream ended — marking chair disconnected");
+            {
+                let mut snap = ctrl_notify.snapshot.write().await;
+                snap.connection = BleConnectionState::Disconnected;
+            }
+            ctrl_notify.broadcast().await;
+        });
+
+        let ctrl_poll = Arc::clone(self);
+        let poll_peripheral = peripheral.clone();
+        let poll_char = write_char.clone();
+        let poll_task = tokio::spawn(async move {
+            // Initial read-only metadata queries on connect.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let _ = ctrl_poll
+                .write_raw_internal(&poll_peripheral, &poll_char, &build_base_info_query(ctrl_poll.next_seq()), "Query hardware info (0x5106)", true)
+                .await;
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            let _ = ctrl_poll
+                .write_raw_internal(&poll_peripheral, &poll_char, &build_version_query(ctrl_poll.next_seq()), "Query board versions (0x2003)", true)
+                .await;
+
+            let mut ticker = tokio::time::interval(Duration::from_millis(600));
+            loop {
+                ticker.tick().await;
+                let pkt = build_status_poll(ctrl_poll.next_seq());
+                if let Err(e) = ctrl_poll
+                    .write_raw_internal(&poll_peripheral, &poll_char, &pkt, "Status poll", false)
+                    .await
+                {
+                    error!("BLE status poll write failed: {e}");
+                    break;
+                }
+            }
+        });
+
+        {
+            let mut active = self.active.lock().await;
+            *active = Some(ActiveConnection {
+                peripheral,
+                write_char,
+                notify_task,
+                poll_task,
+            });
+        }
+        {
+            let mut snap = self.snapshot.write().await;
+            snap.connection = BleConnectionState::Connected;
+            snap.connected_device_name = Some(dev_name);
+            snap.connected_address = Some(target_upper);
+            snap.last_error = None;
+        }
+        self.broadcast().await;
+        Ok(())
+    }
+
+    async fn find_peripheral(adapter: &Adapter, target_upper: &str) -> Result<Option<Peripheral>, String> {
+        let list = adapter
+            .peripherals()
+            .await
+            .map_err(|e| format!("Failed to enumerate peripherals: {e}"))?;
+        for p in list {
+            if let Ok(Some(props)) = p.properties().await {
+                if props.address.to_string().to_uppercase() == target_upper {
+                    return Ok(Some(p));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    pub async fn disconnect(&self) {
+        let taken = self.active.lock().await.take();
+        if let Some(conn) = taken {
+            conn.poll_task.abort();
+            conn.notify_task.abort();
+            let _ = conn.peripheral.disconnect().await;
+        }
+        let mut snap = self.snapshot.write().await;
+        if !snap.demo_mode {
+            snap.connection = BleConnectionState::Disconnected;
+            snap.connected_device_name = None;
+            snap.connected_address = None;
+        }
+        drop(snap);
+        self.broadcast().await;
+    }
+
+    async fn write_raw_internal(
+        &self,
+        peripheral: &Peripheral,
+        write_char: &Characteristic,
+        pkt: &[u8],
+        log_summary: &str,
+        record_log: bool,
+    ) -> Result<(), String> {
+        // Double-check warranty safety guard at write boundary: NEVER write to 0xAE00.
+        let allowed_service = Uuid::parse_str(SERVICE_UUID).unwrap();
+        let write_uuid = Uuid::parse_str(WRITE_CHAR_UUID).unwrap();
+        if write_char.service_uuid != allowed_service || write_char.uuid != write_uuid {
+            return Err("Blocked BLE write to non-allowlisted characteristic".into());
+        }
+        let _guard = self.write_lock.lock().await;
+        peripheral
+            .write(write_char, pkt, WriteType::WithResponse)
+            .await
+            .map_err(|e| format!("BLE write failed: {e}"))?;
+        if record_log {
+            self.push_packet_log("TX", log_summary.to_string(), pkt).await;
+        }
+        Ok(())
+    }
+
+    /// Send a verified runtime `ChairCommand` (respects Read-Only Mode!).
+    pub async fn send_command(&self, cmd: ChairCommand) -> Result<(), String> {
+        let (demo_mode, read_only) = {
+            let snap = self.snapshot.read().await;
+            (snap.demo_mode, snap.read_only)
+        };
+        if read_only {
+            let msg = "Read-Only Safety Mode is ON — unlock Control Mode to send commands.".to_string();
+            self.set_error(msg.clone()).await;
+            return Err(msg);
+        }
+
+        let Some(key_code) = cmd.to_key_code() else {
+            return Err(format!("Unsupported command: {cmd:?}"));
+        };
+        let pkt = build_key_command(self.next_seq(), key_code);
+
+        if demo_mode {
+            {
+                let mut snap = self.snapshot.write().await;
+                demo::apply_demo_command(&mut snap.status, cmd);
+                snap.last_error = None;
+            }
+            self.push_packet_log("TX", format!("{} (0x{key_code:04X})", cmd.label()), &pkt)
+                .await;
+            self.broadcast().await;
+            return Ok(());
+        }
+
+        let (peripheral, write_char) = {
+            let guard = self.active.lock().await;
+            let Some(conn) = guard.as_ref() else {
+                let msg = "Chair is not connected over BLE".to_string();
+                drop(guard);
+                self.set_error(msg.clone()).await;
+                return Err(msg);
+            };
+            (conn.peripheral.clone(), conn.write_char.clone())
+        };
+
+        self.write_raw_internal(
+            &peripheral,
+            &write_char,
+            &pkt,
+            &format!("{} (0x{key_code:04X})", cmd.label()),
+            true,
+        )
+        .await?;
+        self.broadcast().await;
+        Ok(())
+    }
+}
