@@ -119,7 +119,7 @@ impl ChairController {
         }
     }
 
-    async fn set_error(&self, msg: impl Into<String>) {
+    pub async fn set_error(&self, msg: impl Into<String>) {
         let m = msg.into();
         warn!("Controller error: {m}");
         {

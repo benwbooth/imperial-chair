@@ -473,7 +473,7 @@ fn AuthenticatedApp(
                     </Show>
 
                     <Show when=move || snapshot.get().last_error.is_some()>
-                        <div class="banner info">
+                        <div class="banner danger">
                             <span>{move || snapshot.get().last_error.unwrap_or_default()}</span>
                         </div>
                     </Show>
@@ -508,6 +508,116 @@ fn AuthenticatedApp(
                     }}
                 </main>
             </div>
+
+            <Show when=move || snapshot.get().capture_run.active>
+                <div class="capture-bar">
+                    <div class="row-between" style="gap:10px">
+                        <div style="display:flex;align-items:center;gap:8px;min-width:0">
+                            {move || {
+                                if snapshot.get().capture_run.cooling_down {
+                                    view! { <span>"❄️"</span> }.into_any()
+                                } else {
+                                    view! { <span class="rec-dot"></span> }.into_any()
+                                }
+                            }}
+                            <div style="min-width:0">
+                                <div style="font-weight:700;font-size:0.86rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+                                    {move || {
+                                        let c = snapshot.get().capture_run;
+                                        if c.cooling_down {
+                                            format!(
+                                                "Cool-Down ({}/{}) · Next: {}",
+                                                c.queue_index + 1,
+                                                c.queue_total.max(1),
+                                                c.current_program_name.unwrap_or_default()
+                                            )
+                                        } else if c.mode == "batch" {
+                                            format!(
+                                                "Batch Capture {}/{}: {}",
+                                                c.queue_index + 1,
+                                                c.queue_total.max(1),
+                                                c.current_program_name.unwrap_or_default()
+                                            )
+                                        } else {
+                                            format!(
+                                                "Recording: {}",
+                                                c.current_program_name.unwrap_or_else(|| "Active Session".into())
+                                            )
+                                        }
+                                    }}
+                                </div>
+                                <div style="font-size:0.75rem;color:var(--accent)">
+                                    {move || {
+                                        let c = snapshot.get().capture_run;
+                                        if c.cooling_down {
+                                            format!(
+                                                "{} remaining · {} frames saved so far",
+                                                format_mmss(c.cooldown_remaining_secs),
+                                                c.frames_recorded
+                                            )
+                                        } else if c.mode == "batch" && c.target_secs > 0 {
+                                            let pct = ((c.elapsed_secs as f64 / c.target_secs as f64) * 100.0).clamp(0.0, 100.0);
+                                            format!(
+                                                "{} / {} ({:.0}%) · {} frames · {} phases",
+                                                format_mmss(c.elapsed_secs),
+                                                format_mmss(c.target_secs),
+                                                pct,
+                                                c.frames_recorded,
+                                                c.phases_detected
+                                            )
+                                        } else {
+                                            format!(
+                                                "{} elapsed · {} frames · {} phases",
+                                                format_mmss(c.elapsed_secs),
+                                                c.frames_recorded,
+                                                c.phases_detected
+                                            )
+                                        }
+                                    }}
+                                </div>
+                            </div>
+                        </div>
+                        <div style="display:flex;gap:6px;flex-shrink:0">
+                            <Show when=move || tab.get() != Tab::Auto>
+                                <button
+                                    class="btn sm"
+                                    on:click=move |_| set_tab.set(Tab::Auto)
+                                >
+                                    "Details"
+                                </button>
+                            </Show>
+                            <button
+                                class="btn sm danger"
+                                on:click=move |_| send_action(ClientAction::StopCapture)
+                            >
+                                "Stop & Save"
+                            </button>
+                        </div>
+                    </div>
+                    <div class="progress-track sm">
+                        {move || {
+                            let c = snapshot.get().capture_run;
+                            if c.cooling_down {
+                                let total = c.cooldown_total_secs.max(1);
+                                let done = total.saturating_sub(c.cooldown_remaining_secs);
+                                let pct = ((done as f64 / total as f64) * 100.0).clamp(0.0, 100.0);
+                                view! {
+                                    <div class="progress-fill cool" style=format!("width:{pct:.1}%")></div>
+                                }.into_any()
+                            } else if c.mode == "batch" && c.target_secs > 0 {
+                                let pct = ((c.elapsed_secs as f64 / c.target_secs as f64) * 100.0).clamp(0.0, 100.0);
+                                view! {
+                                    <div class="progress-fill" style=format!("width:{pct:.1}%")></div>
+                                }.into_any()
+                            } else {
+                                view! {
+                                    <div class="progress-fill indeterminate"></div>
+                                }.into_any()
+                            }
+                        }}
+                    </div>
+                </div>
+            </Show>
 
             <Show when=move || snapshot.get().routine_run.active>
                 <div class="routine-bar">

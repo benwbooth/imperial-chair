@@ -215,10 +215,17 @@ async fn post_action(
 ) -> impl IntoResponse {
     match handle_action(&state, action).await {
         Ok(()) => (StatusCode::OK, Json(serde_json::json!({ "ok": true }))),
-        Err(e) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "ok": false, "error": e })),
-        ),
+        Err(e) => {
+            {
+                let mut snap = state.ctrl.snapshot.write().await;
+                snap.last_error = Some(e.clone());
+            }
+            state.ctrl.broadcast().await;
+            (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "ok": false, "error": e })),
+            )
+        }
     }
 }
 

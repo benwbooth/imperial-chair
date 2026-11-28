@@ -1,7 +1,7 @@
 use crate::app::{format_mmss, send_action, send_cmd, Tab};
 use imperial_protocol::{
-    routine_from_auto_program, AppSnapshot, AutoProgramMeta, ChairCommand, ClientAction, Routine,
-    ULTRA_IMPERIAL_AUTO_PROGRAMS,
+    auto_program_display_name, routine_from_auto_program, AppSnapshot, AutoProgramMeta,
+    ChairCommand, ClientAction, Routine, ULTRA_IMPERIAL_AUTO_PROGRAMS,
 };
 use leptos::prelude::*;
 
@@ -149,19 +149,7 @@ pub fn AutoView(
                                     }
                                 }}
                             </button>
-                            <Show
-                                when=move || snapshot.get().capture_run.active
-                                fallback=move || {
-                                    view! {
-                                        <button
-                                            class="btn sm"
-                                            on:click=move |_| send_action(ClientAction::StartPassiveCapture)
-                                        >
-                                            "🔴 Record Current"
-                                        </button>
-                                    }
-                                }
-                            >
+                            <Show when=move || snapshot.get().capture_run.active>
                                 <button
                                     class="btn sm danger"
                                     on:click=move |_| send_action(ClientAction::StopCapture)
@@ -169,50 +157,208 @@ pub fn AutoView(
                                     "⏹ Stop & Save Now"
                                 </button>
                             </Show>
+                            <Show when=move || {
+                                let c = snapshot.get().capture_run;
+                                !c.active && !c.auto_passive
+                            }>
+                                <button
+                                    class="btn sm"
+                                    on:click=move |_| send_action(ClientAction::StartPassiveCapture)
+                                >
+                                    "🔴 Manual Record"
+                                </button>
+                            </Show>
                         </div>
                     </div>
 
                     <Show when=move || snapshot.get().capture_run.active>
-                        <div class="banner info" style="flex-wrap:wrap">
-                            <div>
-                                <div style="font-weight:700">
+                        <div class=move || {
+                            if snapshot.get().capture_run.cooling_down {
+                                "capture-live-card cooling"
+                            } else {
+                                "capture-live-card"
+                            }
+                        }>
+                            <div class="row-between" style="flex-wrap:wrap">
+                                <div style="display:flex;align-items:center;gap:8px;min-width:0">
                                     {move || {
-                                        let c = snapshot.get().capture_run;
-                                        if c.cooling_down {
-                                            format!(
-                                                "❄️ Motor Cool-Down ({}/{}) — Next: {} in {}",
-                                                c.queue_index + 1,
-                                                c.queue_total,
-                                                c.current_program_name.unwrap_or_default(),
-                                                format_mmss(c.cooldown_remaining_secs)
-                                            )
-                                        } else if c.mode == "batch" {
-                                            format!(
-                                                "🔴 Capturing {}/{}: {} ({} / {})",
-                                                c.queue_index + 1,
-                                                c.queue_total,
-                                                c.current_program_name.unwrap_or_default(),
-                                                format_mmss(c.elapsed_secs),
-                                                format_mmss(c.target_secs)
-                                            )
+                                        if snapshot.get().capture_run.cooling_down {
+                                            view! { <span style="font-size:1rem">"❄️"</span> }.into_any()
                                         } else {
-                                            format!(
-                                                "🔴 Recording Live: {} ({})",
-                                                c.current_program_name.unwrap_or_else(|| "Active Session".into()),
-                                                format_mmss(c.elapsed_secs)
-                                            )
+                                            view! { <span class="rec-dot"></span> }.into_any()
                                         }
                                     }}
+                                    <div style="font-weight:700;font-size:0.94rem">
+                                        {move || {
+                                            let c = snapshot.get().capture_run;
+                                            if c.cooling_down {
+                                                format!(
+                                                    "Motor Cool-Down ({}/{}) — Next: {} in {}",
+                                                    c.queue_index + 1,
+                                                    c.queue_total.max(1),
+                                                    c.current_program_name.unwrap_or_default(),
+                                                    format_mmss(c.cooldown_remaining_secs)
+                                                )
+                                            } else if c.mode == "batch" {
+                                                format!(
+                                                    "Capturing {}/{}: {}",
+                                                    c.queue_index + 1,
+                                                    c.queue_total.max(1),
+                                                    c.current_program_name.unwrap_or_default()
+                                                )
+                                            } else {
+                                                format!(
+                                                    "Recording Live: {}",
+                                                    c.current_program_name.unwrap_or_else(|| "Active Session".into())
+                                                )
+                                            }
+                                        }}
+                                    </div>
                                 </div>
-                                <div style="font-size:0.78rem;opacity:0.9;margin-top:2px">
-                                    {move || {
+                                <div style="display:flex;align-items:center;gap:8px;flex-shrink:0">
+                                    <span class=move || {
                                         let c = snapshot.get().capture_run;
-                                        format!(
-                                            "{} live frames captured · {} distinct phases detected · 16 pinch sensors monitored",
-                                            c.frames_recorded, c.phases_detected
-                                        )
-                                    }}
+                                        if c.cooling_down { "badge accent" } else { "badge danger" }
+                                    }>
+                                        {move || {
+                                            let c = snapshot.get().capture_run;
+                                            if c.cooling_down {
+                                                let total = c.cooldown_total_secs.max(1);
+                                                let done = total.saturating_sub(c.cooldown_remaining_secs);
+                                                let pct = ((done as f64 / total as f64) * 100.0).clamp(0.0, 100.0);
+                                                format!("COOL · {:.0}%", pct)
+                                            } else if c.mode == "batch" && c.target_secs > 0 {
+                                                let pct = ((c.elapsed_secs as f64 / c.target_secs as f64) * 100.0).clamp(0.0, 100.0);
+                                                format!("{} / {} · {:.0}%", format_mmss(c.elapsed_secs), format_mmss(c.target_secs), pct)
+                                            } else {
+                                                format!("REC · {}", format_mmss(c.elapsed_secs))
+                                            }
+                                        }}
+                                    </span>
+                                    <button
+                                        class="btn sm danger"
+                                        on:click=move |_| send_action(ClientAction::StopCapture)
+                                    >
+                                        "⏹ Stop & Save Now"
+                                    </button>
                                 </div>
+                            </div>
+
+                            <div class="progress-track">
+                                {move || {
+                                    let c = snapshot.get().capture_run;
+                                    if c.cooling_down {
+                                        let total = c.cooldown_total_secs.max(1);
+                                        let done = total.saturating_sub(c.cooldown_remaining_secs);
+                                        let pct = ((done as f64 / total as f64) * 100.0).clamp(0.0, 100.0);
+                                        view! {
+                                            <div class="progress-fill cool" style=format!("width:{pct:.1}%")></div>
+                                        }.into_any()
+                                    } else if c.mode == "batch" && c.target_secs > 0 {
+                                        let pct = ((c.elapsed_secs as f64 / c.target_secs as f64) * 100.0).clamp(0.0, 100.0);
+                                        view! {
+                                            <div class="progress-fill" style=format!("width:{pct:.1}%")></div>
+                                        }.into_any()
+                                    } else {
+                                        view! {
+                                            <div class="progress-fill indeterminate"></div>
+                                        }.into_any()
+                                    }
+                                }}
+                            </div>
+
+                            <Show when=move || {
+                                let c = snapshot.get().capture_run;
+                                c.mode == "batch" && c.queue_total > 1
+                            }>
+                                <div style="display:flex;flex-direction:column;gap:5px">
+                                    <div class="row-between" style="font-size:0.76rem;color:var(--muted)">
+                                        <span>
+                                            {move || {
+                                                let c = snapshot.get().capture_run;
+                                                format!("Overall Batch Queue: {} of {} completed", c.queue_index, c.queue_total)
+                                            }}
+                                        </span>
+                                        <span>
+                                            {move || {
+                                                let c = snapshot.get().capture_run;
+                                                let total = c.queue_total.max(1) as f64;
+                                                let step_frac = if c.cooling_down {
+                                                    0.0
+                                                } else if c.target_secs > 0 {
+                                                    (c.elapsed_secs as f64 / c.target_secs as f64).clamp(0.0, 1.0)
+                                                } else {
+                                                    0.0
+                                                };
+                                                let overall = (((c.queue_index as f64) + step_frac) / total * 100.0).clamp(0.0, 100.0);
+                                                format!("{overall:.0}% total")
+                                            }}
+                                        </span>
+                                    </div>
+                                    <div class="progress-track sm">
+                                        <div
+                                            class="progress-fill"
+                                            style=move || {
+                                                let c = snapshot.get().capture_run;
+                                                let total = c.queue_total.max(1) as f64;
+                                                let step_frac = if c.cooling_down {
+                                                    0.0
+                                                } else if c.target_secs > 0 {
+                                                    (c.elapsed_secs as f64 / c.target_secs as f64).clamp(0.0, 1.0)
+                                                } else {
+                                                    0.0
+                                                };
+                                                let overall = (((c.queue_index as f64) + step_frac) / total * 100.0).clamp(0.0, 100.0);
+                                                format!("width:{overall:.1}%")
+                                            }
+                                        ></div>
+                                    </div>
+                                    <div class="queue-chips">
+                                        {move || {
+                                            let c = snapshot.get().capture_run;
+                                            let qidx = c.queue_index;
+                                            let cooling = c.cooling_down;
+                                            c.queue_program_ids
+                                                .into_iter()
+                                                .enumerate()
+                                                .map(|(idx, pid)| {
+                                                    let name = auto_program_display_name(pid);
+                                                    let (cls, icon) = if idx < qidx {
+                                                        ("queue-chip done", "✓")
+                                                    } else if idx == qidx && cooling {
+                                                        ("queue-chip cool", "❄️")
+                                                    } else if idx == qidx {
+                                                        ("queue-chip active", "●")
+                                                    } else {
+                                                        ("queue-chip", "⏳")
+                                                    };
+                                                    view! {
+                                                        <span class=cls>{format!("{icon} {name}")}</span>
+                                                    }
+                                                })
+                                                .collect_view()
+                                        }}
+                                    </div>
+                                </div>
+                            </Show>
+
+                            <Show when=move || {
+                                let s = snapshot.get();
+                                s.capture_run.mode == "passive" && !s.status.powered_on
+                            }>
+                                <div style="font-size:0.78rem;color:#fde68a">
+                                    "Chair is currently in standby — start an Auto Program on the chair, or click 🤖 Start Batch Capture below to automatically power on and run the full queue."
+                                </div>
+                            </Show>
+
+                            <div style="font-size:0.78rem;color:var(--muted)">
+                                {move || {
+                                    let c = snapshot.get().capture_run;
+                                    format!(
+                                        "{} live BLE frames captured · {} distinct phases detected · 16 pinch sensors monitored",
+                                        c.frames_recorded, c.phases_detected
+                                    )
+                                }}
                             </div>
                         </div>
                     </Show>
@@ -281,26 +427,46 @@ pub fn AutoView(
                                     let ids = preset_program_ids(&batch_preset.get());
                                     let est = estimate_batch_minutes(&ids, per_program_mins.get(), cooldown_mins.get());
                                     format!(
-                                        "{} program(s) · Est. total {} · Chair powers off upright during cool-downs & at completion. Saves to /data/captures/ & converts each into a Custom Routine.",
+                                        "{} program(s) · Est. total {} · Records automatically (no need to press Record). Chair powers off upright during cool-downs & at completion, then converts each into a Custom Routine.",
                                         ids.len(),
                                         format_hours_mins(est)
                                     )
                                 }}
                             </div>
-                            <button
-                                class="btn primary sm"
-                                disabled=move || snapshot.get().capture_run.active
-                                on:click=move |_| {
-                                    let ids = preset_program_ids(&batch_preset.get_untracked());
-                                    send_action(ClientAction::StartBatchCapture {
-                                        program_ids: ids,
-                                        per_program_mins: per_program_mins.get_untracked(),
-                                        cooldown_mins: cooldown_mins.get_untracked(),
-                                    });
-                                }
-                            >
-                                "🤖 Start Batch Capture"
-                            </button>
+                            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+                                <Show when=move || snapshot.get().read_only>
+                                    <button
+                                        class="btn sm"
+                                        on:click=move |_| send_action(ClientAction::SetReadOnly { read_only: false })
+                                    >
+                                        "🔓 Unlock Control First"
+                                    </button>
+                                </Show>
+                                <button
+                                    class="btn primary sm"
+                                    disabled=move || {
+                                        let c = snapshot.get().capture_run;
+                                        c.active && c.mode == "batch"
+                                    }
+                                    on:click=move |_| {
+                                        let ids = preset_program_ids(&batch_preset.get_untracked());
+                                        send_action(ClientAction::StartBatchCapture {
+                                            program_ids: ids,
+                                            per_program_mins: per_program_mins.get_untracked(),
+                                            cooldown_mins: cooldown_mins.get_untracked(),
+                                        });
+                                    }
+                                >
+                                    {move || {
+                                        let c = snapshot.get().capture_run;
+                                        if c.active && c.mode == "batch" {
+                                            "🤖 Batch Capture Running..."
+                                        } else {
+                                            "🤖 Start Batch Capture"
+                                        }
+                                    }}
+                                </button>
+                            </div>
                         </div>
                     </div>
 

@@ -138,7 +138,17 @@ impl CaptureEngine {
             seq,
             task: Mutex::new(None),
             stop_flag: Arc::new(AtomicBool::new(false)),
-            auto_passive: Arc::new(AtomicBool::new(false)),
+            auto_passive: Arc::new(AtomicBool::new(true)),
+        });
+
+        // Default Auto-Record to ON so any built-in Auto Program records automatically.
+        let init_ctrl = Arc::clone(&engine.ctrl);
+        tokio::spawn(async move {
+            {
+                let mut snap = init_ctrl.snapshot.write().await;
+                snap.capture_run.auto_passive = true;
+            }
+            init_ctrl.broadcast().await;
         });
 
         // Background passive listener: when `auto_passive` is enabled, automatically
@@ -170,6 +180,7 @@ impl CaptureEngine {
 
                     // Do not interfere if an explicit passive or batch capture task is running.
                     if self.task.lock().await.is_some() {
+                        active_acc = None;
                         continue;
                     }
 
@@ -182,7 +193,7 @@ impl CaptureEngine {
                             info!("Auto-capture started for built-in Auto Program #{pid}");
                             let mut acc = LiveAccumulator::new(pid);
                             acc.push(status, &payload);
-                            self.publish_live_state("passive", &acc, 0, 1, 0, false, 0)
+                            self.publish_live_state("passive", &acc, &[pid], 0, 1, 0, false, 0, 0)
                                 .await;
                             active_acc = Some(acc);
                         }
@@ -195,13 +206,13 @@ impl CaptureEngine {
                                 let pid = status.auto_program_id;
                                 let mut next = LiveAccumulator::new(pid);
                                 next.push(status, &payload);
-                                self.publish_live_state("passive", &next, 0, 1, 0, false, 0)
+                                self.publish_live_state("passive", &next, &[pid], 0, 1, 0, false, 0, 0)
                                     .await;
                                 active_acc = Some(next);
                             } else {
                                 acc.push(status, &payload);
                                 if acc.sample_count % 3 == 0 {
-                                    self.publish_live_state("passive", acc, 0, 1, 0, false, 0)
+                                    self.publish_live_state("passive", acc, &[acc.program_id], 0, 1, 0, false, 0, 0)
                                         .await;
                                 }
                             }
@@ -233,6 +244,15 @@ impl CaptureEngine {
 
     /// Starts passive recording of whatever program is currently running on the chair (Read-Only safe).
     pub async fn start_passive(self: &Arc<Self>) -> Result<(), String> {
+        {
+            let snap = self.ctrl.snapshot.read().await;
+            if snap.capture_run.active && snap.capture_run.mode == "batch" {
+                return Err(
+                    "Batch capture is already recording automatically — no need to press Record."
+                        .into(),
+                );
+            }
+        }
         self.stop().await;
         self.stop_flag.store(false, Ordering::SeqCst);
 
@@ -244,7 +264,7 @@ impl CaptureEngine {
             let mut rx = engine.ctrl.telemetry_tx.subscribe();
             let mut acc = LiveAccumulator::new(initial_pid);
             engine
-                .publish_live_state("passive", &acc, 0, 1, 0, false, 0)
+                .publish_live_state("passive", &acc, &[initial_pid], 0, 1, 0, false, 0, 0)
                 .await;
 
             let mut ticker = tokio::time::interval(Duration::from_secs(1));
@@ -254,7 +274,7 @@ impl CaptureEngine {
                         if stop.load(Ordering::SeqCst) {
                             break;
                         }
-                        engine.publish_live_state("passive", &acc, 0, 1, 0, false, 0).await;
+                        engine.publish_live_state("passive", &acc, &[acc.program_id], 0, 1, 0, false, 0, 0).await;
                     }
                     msg = rx.recv() => {
                         if stop.load(Ordering::SeqCst) {
@@ -289,11 +309,20 @@ impl CaptureEngine {
         per_program_mins: u8,
         cooldown_mins: u8,
     ) -> Result<(), String> {
-        if self.ctrl.snapshot.read().await.read_only {
-            return Err(
-                "Unlock Control Mode before starting an automated batch capture (or use Passive Record in Read-Only mode)."
-                    .into(),
-            );
+        {
+            let snap = self.ctrl.snapshot.read().await;
+            if snap.read_only {
+                return Err(
+                    "Unlock Control Mode before starting an automated batch capture (click Unlock in the top bar)."
+                        .into(),
+                );
+            }
+            if !snap.demo_mode && snap.connection != imperial_protocol::BleConnectionState::Connected {
+                return Err(
+                    "Chair BLE is not connected yet — wait for the green dot in the top bar and try again."
+                        .into(),
+                );
+            }
         }
         if program_ids.is_empty() {
             return Err("Select at least one Auto Program to capture.".into());
@@ -307,6 +336,32 @@ impl CaptureEngine {
         let cool_mins = cooldown_mins.min(30);
         let engine = Arc::clone(self);
         let stop = Arc::clone(&self.stop_flag);
+
+        // Publish active batch state immediately so the UI shows feedback & progress bar right away.
+        {
+            let first_pid = program_ids[0];
+            let first_mins = if first_pid == 199 { per_mins.min(8) } else { per_mins };
+            let mut snap = self.ctrl.snapshot.write().await;
+            snap.last_error = None;
+            snap.capture_run = CaptureRunState {
+                active: true,
+                mode: "batch".into(),
+                auto_passive: self.auto_passive.load(Ordering::SeqCst),
+                current_program_id: Some(first_pid),
+                current_program_name: Some(auto_program_display_name(first_pid)),
+                queue_program_ids: program_ids.clone(),
+                queue_index: 0,
+                queue_total: program_ids.len(),
+                cooling_down: false,
+                cooldown_remaining_secs: 0,
+                cooldown_total_secs: 0,
+                elapsed_secs: 0,
+                target_secs: (first_mins as u32) * 60,
+                frames_recorded: 0,
+                phases_detected: 0,
+            };
+        }
+        self.ctrl.broadcast().await;
 
         let handle = tokio::spawn(async move {
             let total = program_ids.len();
@@ -324,6 +379,12 @@ impl CaptureEngine {
                 let prog_mins = if pid == 199 { per_mins.min(8) } else { per_mins };
                 let target_secs = (prog_mins as u32) * 60;
 
+                // Update UI immediately as we start preparing this program.
+                let prep_acc = LiveAccumulator::new(pid);
+                engine
+                    .publish_live_state("batch", &prep_acc, &program_ids, idx, total, target_secs, false, 0, 0)
+                    .await;
+
                 // Power on chair if currently in standby.
                 if !engine.ctrl.snapshot.read().await.status.powered_on {
                     if let Err(e) = engine
@@ -332,6 +393,7 @@ impl CaptureEngine {
                         .await
                     {
                         warn!("Batch capture power-on failed: {e}");
+                        engine.ctrl.set_error(format!("Batch capture stopped — power-on failed: {e}")).await;
                         break;
                     }
                     tokio::time::sleep(Duration::from_millis(2500)).await;
@@ -348,6 +410,7 @@ impl CaptureEngine {
                     .await
                 {
                     warn!("Batch capture AutoProgram #{pid} failed: {e}");
+                    engine.ctrl.set_error(format!("Batch capture stopped — AutoProgram #{pid} failed: {e}")).await;
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(600)).await;
@@ -370,7 +433,7 @@ impl CaptureEngine {
                 let mut rx = engine.ctrl.telemetry_tx.subscribe();
                 let mut acc = LiveAccumulator::new(pid);
                 engine
-                    .publish_live_state("batch", &acc, idx, total, target_secs, false, 0)
+                    .publish_live_state("batch", &acc, &program_ids, idx, total, target_secs, false, 0, 0)
                     .await;
 
                 let mut ticker = tokio::time::interval(Duration::from_secs(1));
@@ -386,7 +449,7 @@ impl CaptureEngine {
                             }
                             let elapsed = acc.elapsed_secs();
                             engine
-                                .publish_live_state("batch", &acc, idx, total, target_secs, false, 0)
+                                .publish_live_state("batch", &acc, &program_ids, idx, total, target_secs, false, 0, 0)
                                 .await;
                             if elapsed >= target_secs {
                                 break;
@@ -440,7 +503,8 @@ impl CaptureEngine {
                         .ctrl
                         .send_command(ChairCommand::Power { on: false })
                         .await;
-                    let mut cool_left = (cool_mins as u32) * 60;
+                    let cool_total = (cool_mins as u32) * 60;
+                    let mut cool_left = cool_total;
                     if cool_left > 0 {
                         let next_pid = program_ids[idx + 1];
                         let dummy = LiveAccumulator::new(next_pid);
@@ -450,11 +514,13 @@ impl CaptureEngine {
                                 .publish_live_state(
                                     "batch",
                                     &dummy,
+                                    &program_ids,
                                     idx + 1,
                                     total,
                                     0,
                                     true,
                                     cool_left,
+                                    cool_total,
                                 )
                                 .await;
                             cool_tick.tick().await;
@@ -517,15 +583,18 @@ impl CaptureEngine {
         self.ctrl.broadcast().await;
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn publish_live_state(
         &self,
         mode: &str,
         acc: &LiveAccumulator,
+        queue_program_ids: &[u8],
         queue_index: usize,
         queue_total: usize,
         target_secs: u32,
         cooling_down: bool,
         cooldown_remaining_secs: u32,
+        cooldown_total_secs: u32,
     ) {
         let phases = count_detected_phases(&acc.frames);
         let auto_passive = self.auto_passive.load(Ordering::SeqCst);
@@ -537,10 +606,12 @@ impl CaptureEngine {
                 auto_passive,
                 current_program_id: Some(acc.program_id),
                 current_program_name: Some(acc.program_name.clone()),
+                queue_program_ids: queue_program_ids.to_vec(),
                 queue_index,
                 queue_total,
                 cooling_down,
                 cooldown_remaining_secs,
+                cooldown_total_secs,
                 elapsed_secs: if cooling_down { 0 } else { acc.elapsed_secs() },
                 target_secs,
                 frames_recorded: acc.sample_count,
