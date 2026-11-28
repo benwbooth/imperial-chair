@@ -33,6 +33,7 @@ pub struct AppState {
 
 pub fn build_router(state: AppState, static_dir: PathBuf) -> Router {
     let index_html = static_dir.join("index.html");
+    let touch_icon = static_dir.join("apple-touch-icon.png");
     let spa_service = ServeDir::new(static_dir).fallback(ServeFile::new(index_html));
 
     let protected = Router::new()
@@ -47,6 +48,17 @@ pub fn build_router(state: AppState, static_dir: PathBuf) -> Router {
         .route("/api/auth/me", get(get_auth_me))
         .route("/api/auth/login", post(post_login))
         .route("/api/auth/logout", post(post_logout))
+        // Serve the opaque 180x180 PNG for every iOS Safari / WebClip icon probe path
+        // so the SPA index.html fallback never replies with text/html to an icon request.
+        .route_service("/imperial-app-icon-180.png", ServeFile::new(touch_icon.clone()))
+        .route_service("/apple-touch-icon.png", ServeFile::new(touch_icon.clone()))
+        .route_service("/apple-touch-icon-precomposed.png", ServeFile::new(touch_icon.clone()))
+        .route_service("/apple-touch-icon-120x120.png", ServeFile::new(touch_icon.clone()))
+        .route_service("/apple-touch-icon-120x120-precomposed.png", ServeFile::new(touch_icon.clone()))
+        .route_service("/apple-touch-icon-152x152.png", ServeFile::new(touch_icon.clone()))
+        .route_service("/apple-touch-icon-152x152-precomposed.png", ServeFile::new(touch_icon.clone()))
+        .route_service("/apple-touch-icon-180x180.png", ServeFile::new(touch_icon.clone()))
+        .route_service("/apple-touch-icon-180x180-precomposed.png", ServeFile::new(touch_icon))
         .merge(protected)
         .fallback_service(spa_service)
         .layer(middleware::from_fn(no_stale_nix_cache))
@@ -185,8 +197,9 @@ async fn post_logout(
 
 async fn no_stale_nix_cache(req: Request, next: Next) -> Response {
     let mut res = next.run(req).await;
-    // Nix store files carry epoch 1970-01-01 mtimes, which causes browsers to
-    // heuristically cache assets for years if Cache-Control is omitted.
+    // Nix store files carry epoch 1970-01-01 mtimes, which causes browsers and
+    // iOS WebClip to mishandle conditional caching if Last-Modified is left set.
+    res.headers_mut().remove(header::LAST_MODIFIED);
     res.headers_mut().insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("no-cache, must-revalidate"),
