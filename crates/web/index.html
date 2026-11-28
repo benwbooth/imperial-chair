@@ -9,12 +9,12 @@
   <title>Ultra Imperial — Chair Control</title>
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/svg+xml" href="/imperial.svg" />
-  <link rel="stylesheet" href="/style.css" />
+  <link rel="stylesheet" href="/style.css?v=__BUILD_HASH__" />
 </head>
 <body>
   <script type="module">
-    import init from '/imperial_web.js';
-    init();
+    import init from '/imperial_web.js?v=__BUILD_HASH__';
+    init({ module_or_path: '/imperial_web_bg.wasm?v=__BUILD_HASH__' });
   </script>
 </body>
 </html>

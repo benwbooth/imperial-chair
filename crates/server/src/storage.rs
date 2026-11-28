@@ -1,4 +1,4 @@
-use imperial_protocol::{default_starter_routines, Routine};
+use imperial_protocol::{default_starter_routines, ensure_builtin_routines, Routine};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use tracing::{info, warn};
@@ -28,7 +28,7 @@ pub fn load_routines() -> Vec<Routine> {
     if path.exists() {
         match std::fs::read_to_string(&path) {
             Ok(text) => match serde_json::from_str::<Vec<Routine>>(&text) {
-                Ok(list) if !list.is_empty() => return list,
+                Ok(list) if !list.is_empty() => return ensure_builtin_routines(list),
                 Ok(_) => {}
                 Err(e) => warn!(
                     "Failed to parse {}: {e}; using starter routines",

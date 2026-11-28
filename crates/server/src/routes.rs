@@ -4,14 +4,15 @@ use crate::storage;
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        State,
+        Request, State,
     },
-    http::StatusCode,
-    response::IntoResponse,
+    http::{header, HeaderValue, StatusCode},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
-use imperial_protocol::{AppSnapshot, ChairCommand, ClientAction};
+use imperial_protocol::{is_builtin_routine_id, AppSnapshot, ChairCommand, ClientAction};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tower_http::cors::CorsLayer;
@@ -33,8 +34,20 @@ pub fn build_router(state: AppState, static_dir: PathBuf) -> Router {
         .route("/api/snapshot", get(get_snapshot))
         .route("/api/action", post(post_action))
         .fallback_service(spa_service)
+        .layer(middleware::from_fn(no_stale_nix_cache))
         .layer(CorsLayer::permissive())
         .with_state(state)
+}
+
+async fn no_stale_nix_cache(req: Request, next: Next) -> Response {
+    let mut res = next.run(req).await;
+    // Nix store files carry epoch 1970-01-01 mtimes, which causes browsers to
+    // heuristically cache assets for years if Cache-Control is omitted.
+    res.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-cache, must-revalidate"),
+    );
+    res
 }
 
 async fn get_snapshot(State(state): State<AppState>) -> Json<AppSnapshot> {
@@ -154,6 +167,11 @@ pub async fn handle_action(state: &AppState, action: ClientAction) -> Result<(),
             state.seq.skip_step();
         }
         ClientAction::SaveRoutine { routine } => {
+            if is_builtin_routine_id(&routine.id) {
+                return Err(
+                    "Built-in routines are read-only — clone it to save a customized copy.".into(),
+                );
+            }
             let updated = {
                 let mut snap = state.ctrl.snapshot.write().await;
                 if let Some(pos) = snap.routines.iter().position(|r| r.id == routine.id) {
@@ -167,6 +185,9 @@ pub async fn handle_action(state: &AppState, action: ClientAction) -> Result<(),
             state.ctrl.broadcast().await;
         }
         ClientAction::DeleteRoutine { routine_id } => {
+            if is_builtin_routine_id(&routine_id) {
+                return Err("Built-in routines cannot be deleted.".into());
+            }
             let updated = {
                 let mut snap = state.ctrl.snapshot.write().await;
                 snap.routines.retain(|r| r.id != routine_id);

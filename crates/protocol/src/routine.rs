@@ -3,7 +3,7 @@
 
 use crate::commands::{
     AirbagZone, ChairCommand, FocusZone, HeatZone, LowerMechTechnique, MassageTechnique,
-    MassageWidth, MechSelector,
+    MassageWidth, MechSelector, ULTRA_IMPERIAL_AUTO_PROGRAMS,
 };
 use serde::{Deserialize, Serialize};
 
@@ -256,4 +256,82 @@ pub fn default_starter_routines() -> Vec<Routine> {
             ],
         },
     ]
+}
+
+/// Returns true if `id` belongs to one of the immutable built-in starter routines.
+pub fn is_builtin_routine_id(id: &str) -> bool {
+    default_starter_routines().iter().any(|r| r.id == id)
+}
+
+/// Always keeps all built-in starter routines intact and pristine at the top,
+/// followed by any user-created or cloned custom routines.
+pub fn ensure_builtin_routines(saved: Vec<Routine>) -> Vec<Routine> {
+    let mut out = default_starter_routines();
+    for r in saved {
+        if !is_builtin_routine_id(&r.id) {
+            out.push(r);
+        }
+    }
+    out
+}
+
+/// Creates a customizable routine template seeded from one of the chair's 12 built-in Auto Programs.
+pub fn routine_from_auto_program(program_id: u8) -> Option<Routine> {
+    let prog = ULTRA_IMPERIAL_AUTO_PROGRAMS
+        .iter()
+        .find(|p| p.id == program_id)?;
+    let duration_secs = if prog.id == 199 { 480 } else { 900 };
+    Some(Routine {
+        id: format!("auto-{}-copy", prog.id),
+        name: format!("{} (Custom)", prog.name),
+        description: prog.subtitle.to_string(),
+        power_off_at_end: false,
+        steps: vec![RoutineStep {
+            title: prog.name.to_string(),
+            duration_secs,
+            mode: StepMode::Auto {
+                program_id: prog.id,
+            },
+            zero_gravity: 1,
+            heat_back: 2,
+            heat_foot: 1,
+            air_all: 3,
+            foot_rollers: 2,
+            calf_rollers: 2,
+        }],
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtin_routines_are_protected_and_preserved() {
+        assert!(is_builtin_routine_id("neck-back-recovery"));
+        assert!(is_builtin_routine_id("post-workout-stretch"));
+        assert!(is_builtin_routine_id("evening-wind-down"));
+        assert!(!is_builtin_routine_id("neck-back-recovery-copy-1"));
+
+        let mut tampered_builtin = default_starter_routines().remove(0);
+        tampered_builtin.name = "Corrupted".into();
+
+        let mut custom = tampered_builtin.clone();
+        custom.id = "neck-back-recovery-copy-1".into();
+        custom.name = "My Custom Clone".into();
+
+        let merged = ensure_builtin_routines(vec![tampered_builtin, custom.clone()]);
+        assert_eq!(merged.len(), 4);
+        assert_eq!(merged[0].name, "Deep Neck & Back Recovery");
+        assert_eq!(merged[3].id, "neck-back-recovery-copy-1");
+        assert_eq!(merged[3].name, "My Custom Clone");
+    }
+
+    #[test]
+    fn auto_program_template_builds_valid_routine() {
+        let r = routine_from_auto_program(4).expect("Extension auto program");
+        assert!(!is_builtin_routine_id(&r.id));
+        assert_eq!(r.steps.len(), 1);
+        assert_eq!(r.steps[0].mode, StepMode::Auto { program_id: 4 });
+    }
 }
