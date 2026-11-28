@@ -53,7 +53,7 @@ pub fn AutoView(
     let (inspecting, set_inspecting) = signal::<Option<AutoProgramMeta>>(None);
 
     let batch_preset = RwSignal::new(String::from("all12"));
-    let per_program_mins = RwSignal::new(15u8);
+    let per_program_mins = RwSignal::new(30u8);
     let cooldown_mins = RwSignal::new(5u8);
 
     view! {
@@ -251,7 +251,9 @@ pub fn AutoView(
                                 >
                                     <option value="5" selected=move || per_program_mins.get() == 5>"5 min sample"</option>
                                     <option value="10" selected=move || per_program_mins.get() == 10>"10 min"</option>
-                                    <option value="15" selected=move || per_program_mins.get() == 15>"15 min (full default)"</option>
+                                    <option value="15" selected=move || per_program_mins.get() == 15>"15 min"</option>
+                                    <option value="20" selected=move || per_program_mins.get() == 20>"20 min"</option>
+                                    <option value="30" selected=move || per_program_mins.get() == 30>"30 min (full program; Demo 8m)"</option>
                                 </select>
                             </div>
                             <div class="field">

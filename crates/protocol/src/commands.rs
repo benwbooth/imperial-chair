@@ -310,7 +310,7 @@ pub const ULTRA_IMPERIAL_AUTO_PROGRAMS: &[AutoProgramMeta] = &[
         target_zones: "Full Body · Spine, Shoulders & Hips",
         techniques: "Thai Stretch, Kneading & Airbag Hold",
         intensity: "Moderate–Firm",
-        default_mins: 15,
+        default_mins: 30,
         ble_code: 0x2010,
     },
     AutoProgramMeta {
@@ -321,7 +321,7 @@ pub const ULTRA_IMPERIAL_AUTO_PROGRAMS: &[AutoProgramMeta] = &[
         target_zones: "Upper Back, Chest & Full Body",
         techniques: "Rhythmic Kneading, Gentle Airbags & Decompression",
         intensity: "Gentle–Moderate",
-        default_mins: 15,
+        default_mins: 30,
         ble_code: 0x2011,
     },
     AutoProgramMeta {
@@ -332,7 +332,7 @@ pub const ULTRA_IMPERIAL_AUTO_PROGRAMS: &[AutoProgramMeta] = &[
         target_zones: "Cervical Neck, Upper Traps & Shoulder Blades",
         techniques: "Deep Kneading, Shiatsu Pressing & Shoulder Airbags",
         intensity: "Firm–Deep",
-        default_mins: 15,
+        default_mins: 30,
         ble_code: 0x2012,
     },
     AutoProgramMeta {
@@ -343,7 +343,7 @@ pub const ULTRA_IMPERIAL_AUTO_PROGRAMS: &[AutoProgramMeta] = &[
         target_zones: "Full Spine, Shoulders, Hips & Legs",
         techniques: "Anchored Airbag Traction, Recline Stretch & Dual-Mech Push",
         intensity: "Firm",
-        default_mins: 15,
+        default_mins: 30,
         ble_code: 0x2013,
     },
     AutoProgramMeta {
@@ -354,7 +354,7 @@ pub const ULTRA_IMPERIAL_AUTO_PROGRAMS: &[AutoProgramMeta] = &[
         target_zones: "Full Back, Shoulders & Legs",
         techniques: "Brisk Kneading, Tapping & Circulation Airbags",
         intensity: "Moderate",
-        default_mins: 15,
+        default_mins: 30,
         ble_code: 0x2014,
     },
     AutoProgramMeta {
@@ -365,7 +365,7 @@ pub const ULTRA_IMPERIAL_AUTO_PROGRAMS: &[AutoProgramMeta] = &[
         target_zones: "Full Spine, Upper Back, Lumbar & Glutes",
         techniques: "Deep 4D Shiatsu, Heavy Knead+Tap & Strong Airbags",
         intensity: "Intense / Deep Tissue",
-        default_mins: 15,
+        default_mins: 30,
         ble_code: 0x2015,
     },
     AutoProgramMeta {
@@ -376,7 +376,7 @@ pub const ULTRA_IMPERIAL_AUTO_PROGRAMS: &[AutoProgramMeta] = &[
         target_zones: "Thoracic Spine, Lower Back & Lumbar",
         techniques: "Paraspinal Shiatsu, Deep Kneading & Spinal Decompression",
         intensity: "Firm–Deep",
-        default_mins: 15,
+        default_mins: 30,
         ble_code: 0x2016,
     },
     AutoProgramMeta {
@@ -387,7 +387,7 @@ pub const ULTRA_IMPERIAL_AUTO_PROGRAMS: &[AutoProgramMeta] = &[
         target_zones: "Full Body · Back, Glutes, Calves & Feet",
         techniques: "Alternating Deep Knead, Percussion & Calf/Foot Reflexology",
         intensity: "Firm–Intense",
-        default_mins: 15,
+        default_mins: 30,
         ble_code: 0x2017,
     },
     AutoProgramMeta {
@@ -398,7 +398,7 @@ pub const ULTRA_IMPERIAL_AUTO_PROGRAMS: &[AutoProgramMeta] = &[
         target_zones: "Full Back, Shoulders & Calves",
         techniques: "Slow Gentle Kneading, Swaying & Soft Compression",
         intensity: "Gentle",
-        default_mins: 15,
+        default_mins: 30,
         ble_code: 0x2018,
     },
     AutoProgramMeta {
@@ -409,7 +409,7 @@ pub const ULTRA_IMPERIAL_AUTO_PROGRAMS: &[AutoProgramMeta] = &[
         target_zones: "Back, Waist & Hips",
         techniques: "Light Continuous Kneading & Soft Airbags",
         intensity: "Very Gentle",
-        default_mins: 15,
+        default_mins: 30,
         ble_code: 0x2019,
     },
     AutoProgramMeta {
@@ -420,7 +420,7 @@ pub const ULTRA_IMPERIAL_AUTO_PROGRAMS: &[AutoProgramMeta] = &[
         target_zones: "Lower Back, Waist, Hips & Glutes",
         techniques: "Lower-Mech Glute Knead/Sync & Hip Airbag Compression",
         intensity: "Firm–Deep",
-        default_mins: 15,
+        default_mins: 30,
         ble_code: 0x201A,
     },
     AutoProgramMeta {
