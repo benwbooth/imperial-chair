@@ -188,8 +188,29 @@ enum RoutineViewMode {
 }
 
 #[component]
-pub fn RoutinesView(snapshot: ReadSignal<AppSnapshot>) -> impl IntoView {
-    let (mode, set_mode) = signal::<RoutineViewMode>(RoutineViewMode::List);
+pub fn RoutinesView(
+    snapshot: ReadSignal<AppSnapshot>,
+    pending_draft: RwSignal<Option<Routine>>,
+) -> impl IntoView {
+    let initial_mode = if let Some(draft) = pending_draft.get_untracked() {
+        pending_draft.set(None);
+        let existing = snapshot.with_untracked(|s| s.routines.clone());
+        let unique = clone_routine(&draft, &existing);
+        RoutineViewMode::Editing(EditorSession {
+            routine: Routine {
+                id: unique.id,
+                name: draft.name,
+                description: draft.description,
+                power_off_at_end: draft.power_off_at_end,
+                steps: draft.steps,
+            },
+            is_new_or_clone: true,
+        })
+    } else {
+        RoutineViewMode::List
+    };
+
+    let (mode, set_mode) = signal::<RoutineViewMode>(initial_mode);
 
     view! {
         {move || match mode.get() {
@@ -252,15 +273,15 @@ fn RoutineList(
                     let total = routine.total_secs();
                     let steps = routine.steps.clone();
                     view! {
-                        <div class="card" style="background:rgba(10,16,29,0.55)">
-                            <div
-                                class="row-between"
-                                style="cursor:pointer"
-                                title=if is_builtin { "Click to inspect full program (read-only)" } else { "Click to inspect program" }
-                                on:click=move |_| {
-                                    set_mode.set(RoutineViewMode::Viewing(routine_for_view_hdr.clone()));
-                                }
-                            >
+                        <div
+                            class="card"
+                            style="background:rgba(10,16,29,0.55);cursor:pointer"
+                            title=if is_builtin { "Click to inspect full program (read-only)" } else { "Click to inspect program" }
+                            on:click=move |_| {
+                                set_mode.set(RoutineViewMode::Viewing(routine_for_view_hdr.clone()));
+                            }
+                        >
+                            <div class="row-between">
                                 <div>
                                     <div style="font-weight:700;font-size:0.98rem">{routine.name.clone()}</div>
                                     <div class="card-sub">{routine.description.clone()}</div>
@@ -298,7 +319,8 @@ fn RoutineList(
                                             "btn primary sm"
                                         }
                                     }
-                                    on:click=move |_| {
+                                    on:click=move |ev| {
+                                        ev.stop_propagation();
                                         send_action(ClientAction::StartRoutine { routine_id: rid_run.clone() });
                                     }
                                 >
@@ -309,7 +331,8 @@ fn RoutineList(
                                     view! {
                                         <button
                                             class="btn sm"
-                                            on:click=move |_| {
+                                            on:click=move |ev| {
+                                                ev.stop_propagation();
                                                 set_mode.set(RoutineViewMode::Viewing(routine_for_view_btn.clone()));
                                             }
                                         >
@@ -317,7 +340,8 @@ fn RoutineList(
                                         </button>
                                         <button
                                             class="btn sm"
-                                            on:click=move |_| {
+                                            on:click=move |ev| {
+                                                ev.stop_propagation();
                                                 let cloned = snapshot.with_untracked(|s| {
                                                     clone_routine(&routine_for_clone, &s.routines)
                                                 });
@@ -335,7 +359,8 @@ fn RoutineList(
                                     view! {
                                         <button
                                             class="btn sm"
-                                            on:click=move |_| {
+                                            on:click=move |ev| {
+                                                ev.stop_propagation();
                                                 set_mode.set(RoutineViewMode::Editing(EditorSession {
                                                     routine: routine_for_edit.clone(),
                                                     is_new_or_clone: false,
@@ -346,7 +371,8 @@ fn RoutineList(
                                         </button>
                                         <button
                                             class="btn sm"
-                                            on:click=move |_| {
+                                            on:click=move |ev| {
+                                                ev.stop_propagation();
                                                 let cloned = snapshot.with_untracked(|s| {
                                                     clone_routine(&routine_for_clone, &s.routines)
                                                 });
@@ -360,7 +386,8 @@ fn RoutineList(
                                         </button>
                                         <button
                                             class="btn sm danger"
-                                            on:click=move |_| {
+                                            on:click=move |ev| {
+                                                ev.stop_propagation();
                                                 send_action(ClientAction::DeleteRoutine { routine_id: rid_del.clone() });
                                             }
                                         >

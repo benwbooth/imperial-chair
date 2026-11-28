@@ -5,7 +5,7 @@ use futures::StreamExt;
 use gloo_net::http::Request;
 use gloo_net::websocket::{futures::WebSocket, Message};
 use gloo_timers::future::TimeoutFuture;
-use imperial_protocol::{AppSnapshot, BleConnectionState, ChairCommand, ClientAction};
+use imperial_protocol::{AppSnapshot, BleConnectionState, ChairCommand, ClientAction, Routine};
 use leptos::ev::SubmitEvent;
 use leptos::prelude::*;
 use serde::Deserialize;
@@ -269,6 +269,7 @@ fn AuthenticatedApp(
     let (snapshot, set_snapshot) = signal(AppSnapshot::default());
     let (tab, set_tab) = signal(Tab::Home);
     let (ws_connected, set_ws_connected) = signal(false);
+    let pending_draft = RwSignal::new(Option::<Routine>::None);
 
     let alive = Arc::new(AtomicBool::new(true));
     {
@@ -479,9 +480,22 @@ fn AuthenticatedApp(
 
                     {move || match tab.get() {
                         Tab::Home => view! { <HomeView snapshot=snapshot /> }.into_any(),
-                        Tab::Auto => view! { <AutoView snapshot=snapshot /> }.into_any(),
+                        Tab::Auto => view! {
+                            <AutoView
+                                snapshot=snapshot
+                                set_tab=set_tab
+                                pending_draft=pending_draft
+                            />
+                        }
+                        .into_any(),
                         Tab::Manual => view! { <ManualView snapshot=snapshot /> }.into_any(),
-                        Tab::Routines => view! { <RoutinesView snapshot=snapshot /> }.into_any(),
+                        Tab::Routines => view! {
+                            <RoutinesView
+                                snapshot=snapshot
+                                pending_draft=pending_draft
+                            />
+                        }
+                        .into_any(),
                         Tab::Device => view! {
                             <DeviceView
                                 snapshot=snapshot
