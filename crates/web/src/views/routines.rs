@@ -1,8 +1,8 @@
 use crate::app::{format_mmss, send_action};
 use imperial_protocol::{
-    default_starter_routines, is_builtin_routine_id, routine_from_auto_program, AppSnapshot,
-    ClientAction, FocusZone, LowerMechTechnique, MassageTechnique, MassageWidth, Routine,
-    RoutineStep, StepMode, ULTRA_IMPERIAL_AUTO_PROGRAMS,
+    default_starter_routines, is_builtin_routine_id, routine_from_auto_program,
+    scale_step_durations_to_minutes, AppSnapshot, ClientAction, FocusZone, LowerMechTechnique,
+    MassageTechnique, MassageWidth, Routine, RoutineStep, StepMode, ULTRA_IMPERIAL_AUTO_PROGRAMS,
 };
 use leptos::prelude::*;
 
@@ -311,6 +311,32 @@ fn RoutineEditor(
         .collect();
     let next_uid = RwSignal::new(initial_stages.len() as u64 + 1);
     let stages = RwSignal::new(initial_stages);
+    let target_window_mins = RwSignal::new(30u32);
+
+    let total_mins = Memo::new(move |_| {
+        stages.with(|list| {
+            let secs: u32 = list
+                .iter()
+                .map(|(_, sig)| sig.with(|s| s.duration_secs))
+                .sum();
+            (secs + 59) / 60
+        })
+    });
+
+    let scale_to_window = move |target: u32| {
+        let clamped_target = target.clamp(1, 180);
+        target_window_mins.set(clamped_target);
+        let list = stages.get_untracked();
+        if list.is_empty() {
+            return;
+        }
+        let mut current: Vec<RoutineStep> = list.iter().map(|(_, s)| s.get_untracked()).collect();
+        scale_step_durations_to_minutes(&mut current, clamped_target);
+        for ((_, sig), updated) in list.into_iter().zip(current) {
+            let new_secs = updated.duration_secs;
+            sig.update(|s| s.duration_secs = new_secs);
+        }
+    };
 
     let selected_template = RwSignal::new(String::from("builtin:neck-back-recovery"));
 
@@ -465,6 +491,61 @@ fn RoutineEditor(
                 "Power off and return chair upright when routine completes"
             </label>
 
+            <div class="card" style="background:rgba(45,212,191,0.06);border-color:rgba(45,212,191,0.25);padding:12px">
+                <div class="row-between" style="flex-wrap:wrap;gap:8px">
+                    <div>
+                        <div style="font-size:0.84rem;font-weight:700">"Fit All Stages to Time Window"</div>
+                        <div class="card-sub">
+                            "Proportionally scales every stage so the full routine fits your exact session length."
+                        </div>
+                    </div>
+                    <span class="badge teal">{move || format!("Total: {} min", total_mins.get())}</span>
+                </div>
+                <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+                    {[10u32, 15, 20, 30, 45, 60]
+                        .into_iter()
+                        .map(|preset| {
+                            view! {
+                                <button
+                                    class=move || {
+                                        if total_mins.get() == preset {
+                                            "btn sm active"
+                                        } else {
+                                            "btn sm"
+                                        }
+                                    }
+                                    on:click=move |_| scale_to_window(preset)
+                                >
+                                    {format!("{preset}m")}
+                                </button>
+                            }
+                        })
+                        .collect_view()}
+                    <div style="display:flex;gap:6px;align-items:center;margin-left:auto">
+                        <input
+                            class="input"
+                            style="width:78px;padding:7px 10px"
+                            type="number"
+                            min="1"
+                            max="180"
+                            aria-label="Target window minutes"
+                            prop:value=move || target_window_mins.get().to_string()
+                            on:input=move |ev| {
+                                if let Ok(v) = event_target_value(&ev).parse::<u32>() {
+                                    target_window_mins.set(v.clamp(1, 180));
+                                }
+                            }
+                        />
+                        <button
+                            class="btn sm teal"
+                            on:click=move |_| scale_to_window(target_window_mins.get_untracked())
+                        >
+                            "⚖️ Fit"
+                        </button>
+                    </div>
+                </div>
+            </div>
+
             <div class="row-between" style="margin-top:6px">
                 <h3 class="card-title">"Stages"</h3>
                 <button
@@ -583,11 +664,11 @@ fn StageCard(
                         class="input"
                         type="number"
                         min="1"
-                        max="30"
+                        max="120"
                         prop:value=move || step_sig.with(|s| ((s.duration_secs / 60).max(1)).to_string())
                         on:input=move |ev| {
                             if let Ok(mins) = event_target_value(&ev).parse::<u32>() {
-                                step_sig.update(|s| s.duration_secs = mins.clamp(1, 30) * 60);
+                                step_sig.update(|s| s.duration_secs = mins.clamp(1, 120) * 60);
                             }
                         }
                     />

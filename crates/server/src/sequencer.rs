@@ -52,6 +52,20 @@ impl RoutineSequencer {
                 tokio::time::sleep(Duration::from_millis(2200)).await;
             }
 
+            // Align the chair's hardware session timer ceiling so 25-30m routines aren't cut short.
+            let total_mins = (routine.total_secs() + 59) / 60;
+            let hw_timer = match total_mins {
+                0..=10 => 10,
+                11..=15 => 15,
+                16..=20 => 20,
+                21..=25 => 25,
+                _ => 30,
+            };
+            let _ = ctrl
+                .send_command(ChairCommand::SessionTimer { minutes: hw_timer })
+                .await;
+            tokio::time::sleep(Duration::from_millis(350)).await;
+
             let total_steps = routine.steps.len();
             for (idx, step) in routine.steps.iter().enumerate() {
                 skip.store(false, std::sync::atomic::Ordering::SeqCst);

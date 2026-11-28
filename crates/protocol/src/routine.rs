@@ -302,6 +302,86 @@ pub fn routine_from_auto_program(program_id: u8) -> Option<Routine> {
     })
 }
 
+/// Proportionally scales all stage durations (in whole minutes, >= 1 min per stage)
+/// so their sum equals `target_total_mins` (clamped up to `steps.len()` if smaller).
+/// Uses iterative floor-clamping + Largest Remainder (Hamilton) apportionment for exact totals.
+pub fn scale_step_durations_to_minutes(steps: &mut [RoutineStep], target_total_mins: u32) {
+    let n = steps.len();
+    if n == 0 {
+        return;
+    }
+    let target = target_total_mins.max(n as u32);
+    let weights: Vec<u64> = steps
+        .iter()
+        .map(|s| (s.duration_secs.max(60)) as u64)
+        .collect();
+
+    let mut locked = vec![false; n];
+    let mut mins = vec![0u32; n];
+    let mut remaining = target;
+
+    loop {
+        let free_weight: u64 = weights
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !locked[*i])
+            .map(|(_, &w)| w)
+            .sum();
+
+        if free_weight == 0 {
+            break;
+        }
+
+        let mut clamped_any = false;
+        for i in 0..n {
+            if !locked[i] {
+                let exact = (remaining as f64) * (weights[i] as f64) / (free_weight as f64);
+                if exact < 1.0 {
+                    locked[i] = true;
+                    mins[i] = 1;
+                    remaining = remaining.saturating_sub(1);
+                    clamped_any = true;
+                }
+            }
+        }
+        if clamped_any {
+            continue;
+        }
+
+        // Every remaining free stage has exact share >= 1.0; apply Largest Remainder method.
+        let mut remainders: Vec<(usize, f64)> = Vec::new();
+        let mut assigned = 0u32;
+        for i in 0..n {
+            if !locked[i] {
+                let exact = (remaining as f64) * (weights[i] as f64) / (free_weight as f64);
+                let base = (exact.floor() as u32).max(1);
+                mins[i] = base;
+                assigned += base;
+                remainders.push((i, exact - (base as f64)));
+            }
+        }
+
+        let mut leftover = remaining.saturating_sub(assigned);
+        remainders.sort_by(|a, b| {
+            b.1.partial_cmp(&a.1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        for (idx, _) in remainders {
+            if leftover == 0 {
+                break;
+            }
+            mins[idx] += 1;
+            leftover -= 1;
+        }
+        break;
+    }
+
+    for (step, m) in steps.iter_mut().zip(mins) {
+        step.duration_secs = m.max(1) * 60;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -333,5 +413,35 @@ mod tests {
         assert!(!is_builtin_routine_id(&r.id));
         assert_eq!(r.steps.len(), 1);
         assert_eq!(r.steps[0].mode, StepMode::Auto { program_id: 4 });
+    }
+
+    #[test]
+    fn proportional_scaling_hits_exact_window() {
+        // 3m + 6m + 3m (12m) -> 30m => 8m + 15m + 7m = 30m
+        let mut r = default_starter_routines().remove(0);
+        scale_step_durations_to_minutes(&mut r.steps, 30);
+        let mins: Vec<u32> = r.steps.iter().map(|s| s.duration_secs / 60).collect();
+        assert_eq!(mins, vec![8, 15, 7]);
+        assert_eq!(r.total_secs(), 30 * 60);
+
+        // Exact 1:3 ratio (1m + 3m -> 20m => 5m + 15m)
+        let mut two = default_starter_routines().remove(2);
+        two.steps[0].duration_secs = 60;
+        two.steps[1].duration_secs = 180;
+        scale_step_durations_to_minutes(&mut two.steps, 20);
+        let mins2: Vec<u32> = two.steps.iter().map(|s| s.duration_secs / 60).collect();
+        assert_eq!(mins2, vec![5, 15]);
+
+        // Extreme ratio clamping (1m + 100m -> 5m => 1m + 4m)
+        two.steps[0].duration_secs = 60;
+        two.steps[1].duration_secs = 6000;
+        scale_step_durations_to_minutes(&mut two.steps, 5);
+        let mins3: Vec<u32> = two.steps.iter().map(|s| s.duration_secs / 60).collect();
+        assert_eq!(mins3, vec![1, 4]);
+
+        // Minimum 1 min per stage when target < stage count
+        scale_step_durations_to_minutes(&mut r.steps, 1);
+        let mins4: Vec<u32> = r.steps.iter().map(|s| s.duration_secs / 60).collect();
+        assert_eq!(mins4, vec![1, 1, 1]);
     }
 }
