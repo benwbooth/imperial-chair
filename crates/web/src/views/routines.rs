@@ -100,8 +100,63 @@ fn tech_to_str(t: MassageTechnique) -> &'static str {
         MassageTechnique::Shiatsu => "shiatsu",
         MassageTechnique::Sync => "sync",
         MassageTechnique::Shiatsu4D => "shiatsu_4d",
+        MassageTechnique::KneadReverse => "knead_reverse",
+        MassageTechnique::KneadRub => "knead_rub",
+        MassageTechnique::TappingRhythm => "tapping_rhythm",
+        MassageTechnique::Tuina => "tuina",
         _ => "knead",
     }
+}
+
+fn tech_label(t: MassageTechnique) -> &'static str {
+    match t {
+        MassageTechnique::Knead => "Knead",
+        MassageTechnique::Tap => "Tap",
+        MassageTechnique::Knock => "Knock",
+        MassageTechnique::Shiatsu => "Shiatsu",
+        MassageTechnique::Sync => "Sync (Knead + Tap)",
+        MassageTechnique::Shiatsu4D => "4D Shiatsu",
+        MassageTechnique::KneadReverse => "Reverse Knead",
+        MassageTechnique::KneadRub => "Knead & Rub",
+        MassageTechnique::TappingRhythm => "Rhythm Tap",
+        MassageTechnique::TappingVariable => "Variable Tap",
+        MassageTechnique::Tuina => "Tuina",
+        MassageTechnique::BoneRelax => "Bone Relax",
+    }
+}
+
+fn lower_tech_label(t: Option<LowerMechTechnique>) -> &'static str {
+    match t {
+        Some(LowerMechTechnique::Knead) => "Knead",
+        Some(LowerMechTechnique::Tap) => "Tap",
+        Some(LowerMechTechnique::Knock) => "Knock",
+        Some(LowerMechTechnique::Sync) => "Sync",
+        None => "Off",
+    }
+}
+
+fn zone_label(z: FocusZone) -> &'static str {
+    match z {
+        FocusZone::Whole => "Whole Track",
+        FocusZone::Partial => "Partial Zone",
+        FocusZone::Point => "Point Focus",
+    }
+}
+
+fn width_label(w: MassageWidth) -> &'static str {
+    match w {
+        MassageWidth::Narrow => "Narrow",
+        MassageWidth::Medium => "Medium",
+        MassageWidth::Wide => "Wide",
+    }
+}
+
+fn auto_program_name(id: u8) -> &'static str {
+    ULTRA_IMPERIAL_AUTO_PROGRAMS
+        .iter()
+        .find(|p| p.id == id)
+        .map(|p| p.name)
+        .unwrap_or("Auto Program")
 }
 
 fn str_to_tech(s: &str) -> MassageTechnique {
@@ -111,6 +166,10 @@ fn str_to_tech(s: &str) -> MassageTechnique {
         "shiatsu" => MassageTechnique::Shiatsu,
         "sync" => MassageTechnique::Sync,
         "shiatsu_4d" => MassageTechnique::Shiatsu4D,
+        "knead_reverse" => MassageTechnique::KneadReverse,
+        "knead_rub" => MassageTechnique::KneadRub,
+        "tapping_rhythm" => MassageTechnique::TappingRhythm,
+        "tuina" => MassageTechnique::Tuina,
         _ => MassageTechnique::Knead,
     }
 }
@@ -121,18 +180,29 @@ struct EditorSession {
     is_new_or_clone: bool,
 }
 
+#[derive(Debug, Clone)]
+enum RoutineViewMode {
+    List,
+    Viewing(Routine),
+    Editing(EditorSession),
+}
+
 #[component]
 pub fn RoutinesView(snapshot: ReadSignal<AppSnapshot>) -> impl IntoView {
-    let (editing, set_editing) = signal::<Option<EditorSession>>(None);
+    let (mode, set_mode) = signal::<RoutineViewMode>(RoutineViewMode::List);
 
     view! {
-        {move || match editing.get() {
-            None => view! {
-                <RoutineList snapshot=snapshot set_editing=set_editing />
+        {move || match mode.get() {
+            RoutineViewMode::List => view! {
+                <RoutineList snapshot=snapshot set_mode=set_mode />
             }
             .into_any(),
-            Some(session) => view! {
-                <RoutineEditor session=session set_editing=set_editing />
+            RoutineViewMode::Viewing(routine) => view! {
+                <RoutineViewer routine=routine snapshot=snapshot set_mode=set_mode />
+            }
+            .into_any(),
+            RoutineViewMode::Editing(session) => view! {
+                <RoutineEditor session=session set_mode=set_mode />
             }
             .into_any(),
         }}
@@ -142,7 +212,7 @@ pub fn RoutinesView(snapshot: ReadSignal<AppSnapshot>) -> impl IntoView {
 #[component]
 fn RoutineList(
     snapshot: ReadSignal<AppSnapshot>,
-    set_editing: WriteSignal<Option<EditorSession>>,
+    set_mode: WriteSignal<RoutineViewMode>,
 ) -> impl IntoView {
     view! {
         <section class="card">
@@ -150,14 +220,14 @@ fn RoutineList(
                 <div>
                     <h2 class="card-title">"Custom Choreographed Routines"</h2>
                     <p class="card-sub">
-                        "Multi-stage timed sequences run in the Rust server — built-ins are protected; clone any routine to customize it."
+                        "Multi-stage timed sequences run in the Rust server — tap any built-in routine to inspect its program (read-only) or clone it to customize."
                     </p>
                 </div>
                 <button
                     class="btn primary sm"
                     on:click=move |_| {
                         let routine = snapshot.with_untracked(|s| new_routine_template(&s.routines));
-                        set_editing.set(Some(EditorSession {
+                        set_mode.set(RoutineViewMode::Editing(EditorSession {
                             routine,
                             is_new_or_clone: true,
                         }));
@@ -175,13 +245,22 @@ fn RoutineList(
                     let rid_run = routine.id.clone();
                     let rid_del = routine.id.clone();
                     let rid_chk = routine.id.clone();
+                    let routine_for_view_hdr = routine.clone();
+                    let routine_for_view_btn = routine.clone();
                     let routine_for_edit = routine.clone();
                     let routine_for_clone = routine.clone();
                     let total = routine.total_secs();
                     let steps = routine.steps.clone();
                     view! {
                         <div class="card" style="background:rgba(10,16,29,0.55)">
-                            <div class="row-between">
+                            <div
+                                class="row-between"
+                                style="cursor:pointer"
+                                title=if is_builtin { "Click to inspect full program (read-only)" } else { "Click to inspect program" }
+                                on:click=move |_| {
+                                    set_mode.set(RoutineViewMode::Viewing(routine_for_view_hdr.clone()));
+                                }
+                            >
                                 <div>
                                     <div style="font-weight:700;font-size:0.98rem">{routine.name.clone()}</div>
                                     <div class="card-sub">{routine.description.clone()}</div>
@@ -231,10 +310,18 @@ fn RoutineList(
                                         <button
                                             class="btn sm"
                                             on:click=move |_| {
+                                                set_mode.set(RoutineViewMode::Viewing(routine_for_view_btn.clone()));
+                                            }
+                                        >
+                                            "👁️ View Program"
+                                        </button>
+                                        <button
+                                            class="btn sm"
+                                            on:click=move |_| {
                                                 let cloned = snapshot.with_untracked(|s| {
                                                     clone_routine(&routine_for_clone, &s.routines)
                                                 });
-                                                set_editing.set(Some(EditorSession {
+                                                set_mode.set(RoutineViewMode::Editing(EditorSession {
                                                     routine: cloned,
                                                     is_new_or_clone: true,
                                                 }));
@@ -249,7 +336,7 @@ fn RoutineList(
                                         <button
                                             class="btn sm"
                                             on:click=move |_| {
-                                                set_editing.set(Some(EditorSession {
+                                                set_mode.set(RoutineViewMode::Editing(EditorSession {
                                                     routine: routine_for_edit.clone(),
                                                     is_new_or_clone: false,
                                                 }));
@@ -263,7 +350,7 @@ fn RoutineList(
                                                 let cloned = snapshot.with_untracked(|s| {
                                                     clone_routine(&routine_for_clone, &s.routines)
                                                 });
-                                                set_editing.set(Some(EditorSession {
+                                                set_mode.set(RoutineViewMode::Editing(EditorSession {
                                                     routine: cloned,
                                                     is_new_or_clone: true,
                                                 }));
@@ -292,9 +379,177 @@ fn RoutineList(
 }
 
 #[component]
+fn RoutineViewer(
+    routine: Routine,
+    snapshot: ReadSignal<AppSnapshot>,
+    set_mode: WriteSignal<RoutineViewMode>,
+) -> impl IntoView {
+    let is_builtin = is_builtin_routine_id(&routine.id);
+    let total = routine.total_secs();
+    let rid_run = routine.id.clone();
+    let routine_for_clone = routine.clone();
+    let routine_for_edit = routine.clone();
+
+    view! {
+        <section class="card">
+            <div class="card-header" style="flex-wrap:wrap">
+                <div>
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                        <h2 class="card-title">{routine.name.clone()}</h2>
+                        {if is_builtin {
+                            view! { <span class="badge accent">"Built-in · Read-Only"</span> }.into_any()
+                        } else {
+                            view! { <span class="badge">"Custom"</span> }.into_any()
+                        }}
+                        <span class="badge teal">{format_mmss(total)}</span>
+                    </div>
+                    <p class="card-sub" style="margin-top:4px">{routine.description.clone()}</p>
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;flex-shrink:0">
+                    <button class="btn sm" on:click=move |_| set_mode.set(RoutineViewMode::List)>
+                        "← Back"
+                    </button>
+                    <button
+                        class="btn primary sm"
+                        on:click=move |_| {
+                            send_action(ClientAction::StartRoutine { routine_id: rid_run.clone() });
+                        }
+                    >
+                        "▶ Run Routine"
+                    </button>
+                    {if is_builtin {
+                        view! {
+                            <button
+                                class="btn teal sm"
+                                on:click=move |_| {
+                                    let cloned = snapshot.with_untracked(|s| {
+                                        clone_routine(&routine_for_clone, &s.routines)
+                                    });
+                                    set_mode.set(RoutineViewMode::Editing(EditorSession {
+                                        routine: cloned,
+                                        is_new_or_clone: true,
+                                    }));
+                                }
+                            >
+                                "📋 Clone & Edit"
+                            </button>
+                        }
+                        .into_any()
+                    } else {
+                        view! {
+                            <button
+                                class="btn sm"
+                                on:click=move |_| {
+                                    set_mode.set(RoutineViewMode::Editing(EditorSession {
+                                        routine: routine_for_edit.clone(),
+                                        is_new_or_clone: false,
+                                    }));
+                                }
+                            >
+                                "✏️ Edit"
+                            </button>
+                        }
+                        .into_any()
+                    }}
+                </div>
+            </div>
+
+            {if is_builtin {
+                view! {
+                    <div class="banner info">
+                        <span>"This is a protected built-in routine (read-only). Click \"Clone & Edit\" to make your own customizable copy."</span>
+                    </div>
+                }
+                .into_any()
+            } else {
+                view! { <div></div> }.into_any()
+            }}
+
+            <div class="card-sub">
+                {format!(
+                    "{} stages · {} total · End behavior: {}",
+                    routine.steps.len(),
+                    format_mmss(total),
+                    if routine.power_off_at_end {
+                        "Power off & return upright"
+                    } else {
+                        "Stay reclined in standby"
+                    }
+                )}
+            </div>
+
+            {routine
+                .steps
+                .into_iter()
+                .enumerate()
+                .map(|(idx, step)| {
+                    let mins = (step.duration_secs + 59) / 60;
+                    let mode_details = match step.mode {
+                        StepMode::Auto { program_id } => {
+                            vec![
+                                ("Mode", "Chair Auto Program".to_string()),
+                                ("Program", format!("{} (#{program_id})", auto_program_name(program_id))),
+                            ]
+                        }
+                        StepMode::Manual {
+                            upper_technique,
+                            lower_technique,
+                            focus_zone,
+                            width,
+                            speed,
+                            strength_4d,
+                        } => {
+                            vec![
+                                ("Mode", "Manual Syner-D".to_string()),
+                                ("Upper Mech", tech_label(upper_technique).to_string()),
+                                ("Lower Mech", lower_tech_label(lower_technique).to_string()),
+                                ("Focus Zone", zone_label(focus_zone).to_string()),
+                                ("Width", width_label(width).to_string()),
+                                ("Speed / 4D Depth", format!("Speed {speed}/5 · 4D {strength_4d}/5")),
+                            ]
+                        }
+                    };
+                    view! {
+                        <div class="card" style="background:rgba(10,16,29,0.65)">
+                            <div class="row-between">
+                                <strong>{format!("Stage {}: {}", idx + 1, step.title)}</strong>
+                                <span class="badge teal">{format!("{mins} min")}</span>
+                            </div>
+
+                            <div class="grid-3">
+                                {mode_details
+                                    .into_iter()
+                                    .map(|(k, v)| {
+                                        view! {
+                                            <div class="field">
+                                                <label>{k}</label>
+                                                <div style="font-size:0.86rem;font-weight:600">{v}</div>
+                                            </div>
+                                        }
+                                    })
+                                    .collect_view()}
+                            </div>
+
+                            <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:2px">
+                                <span class="badge">{format!("Zero-G {}", step.zero_gravity)}</span>
+                                <span class="badge">{format!("Back Heat {}/3", step.heat_back)}</span>
+                                <span class="badge">{format!("Foot Heat {}/3", step.heat_foot)}</span>
+                                <span class="badge">{format!("Airbags {}/5", step.air_all)}</span>
+                                <span class="badge">{format!("Foot Rollers {}/3", step.foot_rollers)}</span>
+                                <span class="badge">{format!("Calf Rollers {}/3", step.calf_rollers)}</span>
+                            </div>
+                        </div>
+                    }
+                })
+                .collect_view()}
+        </section>
+    }
+}
+
+#[component]
 fn RoutineEditor(
     session: EditorSession,
-    set_editing: WriteSignal<Option<EditorSession>>,
+    set_mode: WriteSignal<RoutineViewMode>,
 ) -> impl IntoView {
     let initial = session.routine;
     let is_new_or_clone = session.is_new_or_clone;
@@ -392,7 +647,7 @@ fn RoutineEditor(
             steps,
         };
         send_action(ClientAction::SaveRoutine { routine });
-        set_editing.set(None);
+        set_mode.set(RoutineViewMode::List);
     };
 
     let starters = default_starter_routines();
@@ -409,7 +664,7 @@ fn RoutineEditor(
                     </p>
                 </div>
                 <div style="display:flex;gap:8px;flex-shrink:0">
-                    <button class="btn sm" on:click=move |_| set_editing.set(None)>
+                    <button class="btn sm" on:click=move |_| set_mode.set(RoutineViewMode::List)>
                         "Cancel"
                     </button>
                     <button class="btn primary sm" on:click=on_save>
@@ -773,6 +1028,10 @@ fn StageCard(
                                         ("shiatsu", "Shiatsu"),
                                         ("sync", "Sync"),
                                         ("shiatsu_4d", "4D Shiatsu"),
+                                        ("knead_reverse", "Reverse Knead"),
+                                        ("knead_rub", "Knead & Rub"),
+                                        ("tapping_rhythm", "Rhythm Tap"),
+                                        ("tuina", "Tuina"),
                                     ]
                                         .into_iter()
                                         .map(|(val, label)| {
