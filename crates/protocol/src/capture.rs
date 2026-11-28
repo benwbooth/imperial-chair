@@ -269,10 +269,11 @@ fn build_raw_phases(frames: &[CapturedFrame]) -> Vec<RawPhase> {
 
     // If real active massage frames exist, exclude initial/final auto-adjust & shoulder-scan frames
     // so extracted routine stages start cleanly at massage time 00:00.
+    // On RT8801A, running_state is 2 or 3 during active massage (0=standby, 1=resetting).
     let has_active_massage = frames.iter().any(|f| {
         f.status.powered_on
             && !f.status.paused
-            && f.status.running_state == 2
+            && f.status.running_state >= 2
             && f.status.shoulder_scanning == 0
             && f.status.shoulder_adjust_countdown == 0
     });
@@ -284,7 +285,7 @@ fn build_raw_phases(frames: &[CapturedFrame]) -> Vec<RawPhase> {
             continue;
         }
         if has_active_massage
-            && (st.running_state != 2
+            && (st.running_state < 2
                 || st.shoulder_scanning > 0
                 || st.shoulder_adjust_countdown > 0)
         {
@@ -641,11 +642,13 @@ mod tests {
                 raw_hex: String::new(),
             });
         }
-        // Next 180s: actual massage (running_state=2, Knead)
+        // Next 180s: actual massage (RT8801A uses running_state=3 with scan=0, scan_cd=0)
         for s in 120..300 {
+            let mut st = mk_status(1, 1, 4, 40);
+            st.running_state = 3;
             frames.push(CapturedFrame {
                 t_ms: s * 1000,
-                status: mk_status(1, 1, 4, 40),
+                status: st,
                 raw_hex: String::new(),
             });
         }

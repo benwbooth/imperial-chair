@@ -14,8 +14,14 @@ use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
+/// On RT8801A, `running_state` is `2` or `3` during active massage (`0`=standby, `1`=resetting/upright).
+/// Auto-adjust / shoulder scan is indicated specifically by `shoulder_scanning > 0` or `shoulder_adjust_countdown > 0`.
+fn is_chair_running(st: &ChairStatus) -> bool {
+    st.powered_on && st.running_state >= 2
+}
+
 fn is_chair_adjusting(st: &ChairStatus) -> bool {
-    st.running_state == 3 || st.shoulder_scanning > 0 || st.shoulder_adjust_countdown > 0
+    st.shoulder_scanning > 0 || st.shoulder_adjust_countdown > 0
 }
 
 fn now_ms() -> u64 {
@@ -188,10 +194,9 @@ impl CaptureEngine {
                         continue;
                     }
 
-                    let running_auto = status.powered_on
-                        && status.running_state == 2
-                        && status.shoulder_scanning == 0
-                        && status.shoulder_adjust_countdown == 0
+                    let running_auto = is_chair_running(&status)
+                        && !is_chair_adjusting(&status)
+                        && !status.paused
                         && status.auto_program_id > 0;
 
                     match (active_acc.as_mut(), running_auto) {
@@ -454,7 +459,6 @@ impl CaptureEngine {
                 let mut acc = LiveAccumulator::new(pid);
                 let wall_started = Instant::now();
                 let mut massage_started_at: Option<Instant> = if demo_mode { Some(Instant::now()) } else { None };
-                let mut skip_attempts: u8 = 0;
                 let mut last_skip_sent: Option<Instant> = None;
                 let mut timer_aligned_after_scan = false;
 
@@ -483,36 +487,36 @@ impl CaptureEngine {
 
                             let wall_secs = wall_started.elapsed().as_secs() as u32;
                             let adjusting_now = is_chair_adjusting(&st);
+                            let running_now = is_chair_running(&st) && !st.paused;
 
                             // Actively skip the chair's shoulder-adjust countdown when detected.
                             if massage_started_at.is_none() {
-                                let should_try_skip = st.shoulder_adjust_countdown > 0
-                                    || (adjusting_now && wall_secs >= 6);
                                 let cooled_skip = last_skip_sent
-                                    .map(|t| t.elapsed() >= Duration::from_secs(4))
+                                    .map(|t| t.elapsed() >= Duration::from_secs(8))
                                     .unwrap_or(true);
-                                if should_try_skip && cooled_skip && skip_attempts < 5 {
+                                if st.shoulder_adjust_countdown > 0 && cooled_skip && wall_secs >= 6 {
                                     info!(
-                                        "Auto-adjust detected (running_state={}, scan={}, countdown={}) — sending SkipShoulderAdjust (0x21FE) attempt {}/5",
-                                        st.running_state, st.shoulder_scanning, st.shoulder_adjust_countdown, skip_attempts + 1
+                                        "Auto-adjust active (running_state={}, scan={}, countdown={}) — sending SkipShoulderAdjust (0x21FE)",
+                                        st.running_state, st.shoulder_scanning, st.shoulder_adjust_countdown
                                     );
                                     let _ = engine
                                         .ctrl
                                         .send_command(ChairCommand::SkipShoulderAdjust)
                                         .await;
-                                    skip_attempts += 1;
                                     last_skip_sent = Some(Instant::now());
                                 }
 
-                                // Transition to active massage timing once auto-adjust completes.
-                                let active_massage = st.running_state == 2 && !adjusting_now;
+                                // Transition to active massage timing once auto-adjust finishes
+                                // (wait >= 4s so the chair has time to raise shoulder_scanning=1 if scanning).
+                                let active_massage = running_now && !adjusting_now && wall_secs >= 4;
                                 if active_massage || wall_secs >= 240 {
                                     info!(
-                                        "Auto Program #{pid} entered active massage after {wall_secs}s of auto-adjust"
+                                        "Auto Program #{pid} entered active massage after {wall_secs}s (running_state={}, rem={}s)",
+                                        st.running_state, st.remain_seconds
                                     );
                                     massage_started_at = Some(Instant::now());
                                     seen_running = true;
-                                    if pid != 199 && !timer_aligned_after_scan {
+                                    if pid != 199 && !timer_aligned_after_scan && st.timer_minutes() != hw_timer {
                                         timer_aligned_after_scan = true;
                                         let _ = engine
                                             .ctrl
@@ -557,7 +561,7 @@ impl CaptureEngine {
                             if idx + 1 < total
                                 && seen_running
                                 && massage_elapsed >= 60
-                                && st.running_state == 2
+                                && running_now
                                 && st.remain_seconds > 0
                                 && st.remain_seconds <= 5
                             {
@@ -568,7 +572,7 @@ impl CaptureEngine {
                                 break;
                             }
 
-                            if st.running_state == 2 && !adjusting_now {
+                            if running_now && !adjusting_now {
                                 seen_running = true;
                                 idle_after_run_secs = 0;
                             } else if seen_running && massage_elapsed >= 60 {
