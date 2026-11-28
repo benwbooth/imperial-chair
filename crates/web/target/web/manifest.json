@@ -1,9 +1,0 @@
-{
-  "name": "Ultra Imperial Control",
-  "short_name": "Imperial",
-  "start_url": "/",
-  "display": "standalone",
-  "background_color": "#0b1220",
-  "theme_color": "#0b1220",
-  "description": "Warranty-safe BLE controller and custom routine sequencer for Infinity Ultra Imperial (RT8801A)"
-}
