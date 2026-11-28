@@ -645,6 +645,10 @@ button, input, select, textarea {
   background: linear-gradient(135deg, rgba(245, 158, 11, 0.14), rgba(15, 23, 42, 0.92));
   border-color: rgba(245, 158, 11, 0.48);
 }
+.capture-live-card.adjusting {
+  background: linear-gradient(135deg, rgba(168, 85, 247, 0.16), rgba(15, 23, 42, 0.92));
+  border-color: rgba(168, 85, 247, 0.5);
+}
 
 .rec-dot {
   width: 10px;
@@ -682,6 +686,18 @@ button, input, select, textarea {
 }
 .progress-fill.cool {
   background: linear-gradient(90deg, #f59e0b, #38bdf8);
+}
+.progress-fill.adjust {
+  width: 100%;
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(168, 85, 247, 0.78) 0px,
+    rgba(168, 85, 247, 0.78) 12px,
+    rgba(56, 189, 248, 0.75) 12px,
+    rgba(56, 189, 248, 0.75) 24px
+  );
+  background-size: 34px 34px;
+  animation: progress-stripes 1.1s linear infinite;
 }
 .progress-fill.indeterminate {
   width: 100%;

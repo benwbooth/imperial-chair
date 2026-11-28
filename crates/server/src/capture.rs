@@ -4,15 +4,19 @@ use crate::storage;
 use imperial_protocol::{
     auto_program_display_name, bytes_to_hex, capture_to_routine, count_detected_phases,
     finalize_unmapped_map, is_builtin_routine_id, record_unmapped_bytes, CaptureRecord,
-    CaptureRunState, CapturedFrame, ChairCommand, ChairStatus, PhaseSignature,
+    CaptureRunState, CapturedFrame, ChairCommand, ChairStatus, HeatZone, PhaseSignature,
 };
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
+
+fn is_chair_adjusting(st: &ChairStatus) -> bool {
+    st.running_state == 3 || st.shoulder_scanning > 0 || st.shoulder_adjust_countdown > 0
+}
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -184,8 +188,11 @@ impl CaptureEngine {
                         continue;
                     }
 
-                    let running_auto =
-                        status.powered_on && status.running_state == 2 && status.auto_program_id > 0;
+                    let running_auto = status.powered_on
+                        && status.running_state == 2
+                        && status.shoulder_scanning == 0
+                        && status.shoulder_adjust_countdown == 0
+                        && status.auto_program_id > 0;
 
                     match (active_acc.as_mut(), running_auto) {
                         (None, true) => {
@@ -193,7 +200,7 @@ impl CaptureEngine {
                             info!("Auto-capture started for built-in Auto Program #{pid}");
                             let mut acc = LiveAccumulator::new(pid);
                             acc.push(status, &payload);
-                            self.publish_live_state("passive", &acc, &[pid], 0, 1, 0, false, 0, 0)
+                            self.publish_live_state("passive", &acc, &[pid], 0, 1, 0, false, false, 0, 0, None)
                                 .await;
                             active_acc = Some(acc);
                         }
@@ -206,13 +213,13 @@ impl CaptureEngine {
                                 let pid = status.auto_program_id;
                                 let mut next = LiveAccumulator::new(pid);
                                 next.push(status, &payload);
-                                self.publish_live_state("passive", &next, &[pid], 0, 1, 0, false, 0, 0)
+                                self.publish_live_state("passive", &next, &[pid], 0, 1, 0, false, false, 0, 0, None)
                                     .await;
                                 active_acc = Some(next);
                             } else {
                                 acc.push(status, &payload);
                                 if acc.sample_count % 3 == 0 {
-                                    self.publish_live_state("passive", acc, &[acc.program_id], 0, 1, 0, false, 0, 0)
+                                    self.publish_live_state("passive", acc, &[acc.program_id], 0, 1, 0, false, false, 0, 0, None)
                                         .await;
                                 }
                             }
@@ -264,7 +271,7 @@ impl CaptureEngine {
             let mut rx = engine.ctrl.telemetry_tx.subscribe();
             let mut acc = LiveAccumulator::new(initial_pid);
             engine
-                .publish_live_state("passive", &acc, &[initial_pid], 0, 1, 0, false, 0, 0)
+                .publish_live_state("passive", &acc, &[initial_pid], 0, 1, 0, false, false, 0, 0, None)
                 .await;
 
             let mut ticker = tokio::time::interval(Duration::from_secs(1));
@@ -274,7 +281,8 @@ impl CaptureEngine {
                         if stop.load(Ordering::SeqCst) {
                             break;
                         }
-                        engine.publish_live_state("passive", &acc, &[acc.program_id], 0, 1, 0, false, 0, 0).await;
+                        let st = engine.ctrl.snapshot.read().await.status.clone();
+                        engine.publish_live_state("passive", &acc, &[acc.program_id], 0, 1, 0, is_chair_adjusting(&st), false, 0, 0, None).await;
                     }
                     msg = rx.recv() => {
                         if stop.load(Ordering::SeqCst) {
@@ -352,6 +360,7 @@ impl CaptureEngine {
                 queue_program_ids: program_ids.clone(),
                 queue_index: 0,
                 queue_total: program_ids.len(),
+                adjusting: true,
                 cooling_down: false,
                 cooldown_remaining_secs: 0,
                 cooldown_total_secs: 0,
@@ -365,8 +374,9 @@ impl CaptureEngine {
 
         let handle = tokio::spawn(async move {
             let total = program_ids.len();
+            let demo_mode = engine.ctrl.snapshot.read().await.demo_mode;
             info!(
-                "Starting batch telemetry capture for {} programs ({}m each, {}m cool-down)",
+                "Starting batch telemetry capture for {} programs ({}m each, {}m paused cool-down)",
                 total, per_mins, cool_mins
             );
 
@@ -378,15 +388,26 @@ impl CaptureEngine {
                 // Target duration: Demo (#199) is 8 min on the chair, otherwise per_mins.
                 let prog_mins = if pid == 199 { per_mins.min(8) } else { per_mins };
                 let target_secs = (prog_mins as u32) * 60;
+                let hw_timer = match prog_mins {
+                    0..=10 => 10,
+                    11..=15 => 15,
+                    16..=20 => 20,
+                    21..=25 => 25,
+                    _ => 30,
+                };
 
                 // Update UI immediately as we start preparing this program.
                 let prep_acc = LiveAccumulator::new(pid);
                 engine
-                    .publish_live_state("batch", &prep_acc, &program_ids, idx, total, target_secs, false, 0, 0)
+                    .publish_live_state("batch", &prep_acc, &program_ids, idx, total, target_secs, true, false, 0, 0, Some(0))
                     .await;
 
-                // Power on chair if currently in standby.
-                if !engine.ctrl.snapshot.read().await.status.powered_on {
+                // Resume from paused cool-down, or power on chair if currently in standby.
+                let (powered_now, paused_now) = {
+                    let s = &engine.ctrl.snapshot.read().await.status;
+                    (s.powered_on, s.paused)
+                };
+                if !powered_now {
                     if let Err(e) = engine
                         .ctrl
                         .send_command(ChairCommand::Power { on: true })
@@ -397,6 +418,12 @@ impl CaptureEngine {
                         break;
                     }
                     tokio::time::sleep(Duration::from_millis(2500)).await;
+                } else if paused_now {
+                    let _ = engine
+                        .ctrl
+                        .send_command(ChairCommand::Pause { paused: false })
+                        .await;
+                    tokio::time::sleep(Duration::from_millis(450)).await;
                 }
 
                 if stop.load(Ordering::SeqCst) {
@@ -417,13 +444,6 @@ impl CaptureEngine {
 
                 // Align hardware session timer ceiling (10 / 15 / 20 / 25 / 30).
                 if pid != 199 {
-                    let hw_timer = match prog_mins {
-                        0..=10 => 10,
-                        11..=15 => 15,
-                        16..=20 => 20,
-                        21..=25 => 25,
-                        _ => 30,
-                    };
                     let _ = engine
                         .ctrl
                         .send_command(ChairCommand::SessionTimer { minutes: hw_timer })
@@ -432,26 +452,25 @@ impl CaptureEngine {
 
                 let mut rx = engine.ctrl.telemetry_tx.subscribe();
                 let mut acc = LiveAccumulator::new(pid);
+                let wall_started = Instant::now();
+                let mut massage_started_at: Option<Instant> = if demo_mode { Some(Instant::now()) } else { None };
+                let mut skip_attempts: u8 = 0;
+                let mut last_skip_sent: Option<Instant> = None;
+                let mut timer_aligned_after_scan = false;
+
                 engine
-                    .publish_live_state("batch", &acc, &program_ids, idx, total, target_secs, false, 0, 0)
+                    .publish_live_state("batch", &acc, &program_ids, idx, total, target_secs, massage_started_at.is_none(), false, 0, 0, Some(0))
                     .await;
 
                 let mut ticker = tokio::time::interval(Duration::from_secs(1));
                 let mut pinch_aborted = false;
-                let mut seen_running = false;
+                let mut seen_running = demo_mode;
                 let mut idle_after_run_secs: u32 = 0;
 
                 loop {
                     tokio::select! {
                         _ = ticker.tick() => {
                             if stop.load(Ordering::SeqCst) {
-                                break;
-                            }
-                            let elapsed = acc.elapsed_secs();
-                            engine
-                                .publish_live_state("batch", &acc, &program_ids, idx, total, target_secs, false, 0, 0)
-                                .await;
-                            if elapsed >= target_secs {
                                 break;
                             }
                             let st = engine.ctrl.snapshot.read().await.status.clone();
@@ -461,13 +480,101 @@ impl CaptureEngine {
                                 pinch_aborted = true;
                                 break;
                             }
-                            if st.running_state == 2 {
+
+                            let wall_secs = wall_started.elapsed().as_secs() as u32;
+                            let adjusting_now = is_chair_adjusting(&st);
+
+                            // Actively skip the chair's shoulder-adjust countdown when detected.
+                            if massage_started_at.is_none() {
+                                let should_try_skip = st.shoulder_adjust_countdown > 0
+                                    || (adjusting_now && wall_secs >= 6);
+                                let cooled_skip = last_skip_sent
+                                    .map(|t| t.elapsed() >= Duration::from_secs(4))
+                                    .unwrap_or(true);
+                                if should_try_skip && cooled_skip && skip_attempts < 5 {
+                                    info!(
+                                        "Auto-adjust detected (running_state={}, scan={}, countdown={}) — sending SkipShoulderAdjust (0x21FE) attempt {}/5",
+                                        st.running_state, st.shoulder_scanning, st.shoulder_adjust_countdown, skip_attempts + 1
+                                    );
+                                    let _ = engine
+                                        .ctrl
+                                        .send_command(ChairCommand::SkipShoulderAdjust)
+                                        .await;
+                                    skip_attempts += 1;
+                                    last_skip_sent = Some(Instant::now());
+                                }
+
+                                // Transition to active massage timing once auto-adjust completes.
+                                let active_massage = st.running_state == 2 && !adjusting_now;
+                                if active_massage || wall_secs >= 240 {
+                                    info!(
+                                        "Auto Program #{pid} entered active massage after {wall_secs}s of auto-adjust"
+                                    );
+                                    massage_started_at = Some(Instant::now());
+                                    seen_running = true;
+                                    if pid != 199 && !timer_aligned_after_scan {
+                                        timer_aligned_after_scan = true;
+                                        let _ = engine
+                                            .ctrl
+                                            .send_command(ChairCommand::SessionTimer { minutes: hw_timer })
+                                            .await;
+                                    }
+                                }
+                            }
+
+                            let is_adjusting_phase = massage_started_at.is_none();
+                            let massage_elapsed = massage_started_at
+                                .map(|t| t.elapsed().as_secs() as u32)
+                                .unwrap_or(0);
+
+                            engine
+                                .publish_live_state(
+                                    "batch",
+                                    &acc,
+                                    &program_ids,
+                                    idx,
+                                    total,
+                                    target_secs,
+                                    is_adjusting_phase,
+                                    false,
+                                    0,
+                                    0,
+                                    Some(if is_adjusting_phase { wall_secs } else { massage_elapsed }),
+                                )
+                                .await;
+
+                            if massage_elapsed >= target_secs {
+                                break;
+                            }
+                            if wall_secs >= target_secs + 360 {
+                                warn!("Auto Program #{pid} hit hard wall-time cap ({wall_secs}s)");
+                                break;
+                            }
+
+                            // When another program follows in the queue, catch the chair ~5s before
+                            // its hardware timer hits 0:00 so we can Pause for cool-down while
+                            // staying reclined — avoiding a fresh 3-minute shoulder scan on the next program!
+                            if idx + 1 < total
+                                && seen_running
+                                && massage_elapsed >= 60
+                                && st.running_state == 2
+                                && st.remain_seconds > 0
+                                && st.remain_seconds <= 5
+                            {
+                                info!(
+                                    "Auto Program #{pid} reached final {}s (captured {}s massage) — pausing before auto-power-off to skip re-scan on next program",
+                                    st.remain_seconds, massage_elapsed
+                                );
+                                break;
+                            }
+
+                            if st.running_state == 2 && !adjusting_now {
                                 seen_running = true;
                                 idle_after_run_secs = 0;
-                            } else if seen_running && elapsed >= 60 {
+                            } else if seen_running && massage_elapsed >= 60 {
                                 idle_after_run_secs += 1;
                                 if idle_after_run_secs >= 6 {
-                                    info!("Auto Program #{pid} completed early at {elapsed}s");
+                                    info!("Auto Program #{pid} completed early at {massage_elapsed}s");
                                     break;
                                 }
                             }
@@ -497,11 +604,16 @@ impl CaptureEngine {
                     break;
                 }
 
-                // Rest motors & heaters between programs.
+                // Rest motors & heaters between programs using Pause (keeps chair reclined &
+                // powered on so the next Auto Program skips the 3-minute shoulder auto-adjust!).
                 if idx + 1 < total {
                     let _ = engine
                         .ctrl
-                        .send_command(ChairCommand::Power { on: false })
+                        .send_command(ChairCommand::Pause { paused: true })
+                        .await;
+                    let _ = engine
+                        .ctrl
+                        .send_command(ChairCommand::Heat { zone: HeatZone::All, level: 0 })
                         .await;
                     let cool_total = (cool_mins as u32) * 60;
                     let mut cool_left = cool_total;
@@ -518,16 +630,18 @@ impl CaptureEngine {
                                     idx + 1,
                                     total,
                                     0,
+                                    false,
                                     true,
                                     cool_left,
                                     cool_total,
+                                    Some(0),
                                 )
                                 .await;
                             cool_tick.tick().await;
                             cool_left = cool_left.saturating_sub(1);
                         }
                     } else {
-                        tokio::time::sleep(Duration::from_secs(3)).await;
+                        tokio::time::sleep(Duration::from_secs(2)).await;
                     }
                 }
             }
@@ -592,9 +706,11 @@ impl CaptureEngine {
         queue_index: usize,
         queue_total: usize,
         target_secs: u32,
+        adjusting: bool,
         cooling_down: bool,
         cooldown_remaining_secs: u32,
         cooldown_total_secs: u32,
+        elapsed_override: Option<u32>,
     ) {
         let phases = count_detected_phases(&acc.frames);
         let auto_passive = self.auto_passive.load(Ordering::SeqCst);
@@ -609,10 +725,15 @@ impl CaptureEngine {
                 queue_program_ids: queue_program_ids.to_vec(),
                 queue_index,
                 queue_total,
+                adjusting,
                 cooling_down,
                 cooldown_remaining_secs,
                 cooldown_total_secs,
-                elapsed_secs: if cooling_down { 0 } else { acc.elapsed_secs() },
+                elapsed_secs: if cooling_down {
+                    0
+                } else {
+                    elapsed_override.unwrap_or_else(|| acc.elapsed_secs())
+                },
                 target_secs,
                 frames_recorded: acc.sample_count,
                 phases_detected: phases,

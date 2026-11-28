@@ -514,8 +514,11 @@ fn AuthenticatedApp(
                     <div class="row-between" style="gap:10px">
                         <div style="display:flex;align-items:center;gap:8px;min-width:0">
                             {move || {
-                                if snapshot.get().capture_run.cooling_down {
+                                let c = snapshot.get().capture_run;
+                                if c.cooling_down {
                                     view! { <span>"❄️"</span> }.into_any()
+                                } else if c.adjusting {
+                                    view! { <span>"⚙️"</span> }.into_any()
                                 } else {
                                     view! { <span class="rec-dot"></span> }.into_any()
                                 }
@@ -526,7 +529,14 @@ fn AuthenticatedApp(
                                         let c = snapshot.get().capture_run;
                                         if c.cooling_down {
                                             format!(
-                                                "Cool-Down ({}/{}) · Next: {}",
+                                                "Paused Cool-Down ({}/{}) · Next: {}",
+                                                c.queue_index + 1,
+                                                c.queue_total.max(1),
+                                                c.current_program_name.unwrap_or_default()
+                                            )
+                                        } else if c.adjusting {
+                                            format!(
+                                                "Auto-Adjust / Skip Scan ({}/{}): {}",
                                                 c.queue_index + 1,
                                                 c.queue_total.max(1),
                                                 c.current_program_name.unwrap_or_default()
@@ -551,8 +561,13 @@ fn AuthenticatedApp(
                                         let c = snapshot.get().capture_run;
                                         if c.cooling_down {
                                             format!(
-                                                "{} remaining · {} frames saved so far",
-                                                format_mmss(c.cooldown_remaining_secs),
+                                                "{} remaining · motors & heaters paused reclined",
+                                                format_mmss(c.cooldown_remaining_secs)
+                                            )
+                                        } else if c.adjusting {
+                                            format!(
+                                                "Waiting for massage start ({}s) · 30m timer paused · {} frames",
+                                                c.elapsed_secs,
                                                 c.frames_recorded
                                             )
                                         } else if c.mode == "batch" && c.target_secs > 0 {
@@ -603,6 +618,10 @@ fn AuthenticatedApp(
                                 let pct = ((done as f64 / total as f64) * 100.0).clamp(0.0, 100.0);
                                 view! {
                                     <div class="progress-fill cool" style=format!("width:{pct:.1}%")></div>
+                                }.into_any()
+                            } else if c.adjusting {
+                                view! {
+                                    <div class="progress-fill adjust"></div>
                                 }.into_any()
                             } else if c.mode == "batch" && c.target_secs > 0 {
                                 let pct = ((c.elapsed_secs as f64 / c.target_secs as f64) * 100.0).clamp(0.0, 100.0);

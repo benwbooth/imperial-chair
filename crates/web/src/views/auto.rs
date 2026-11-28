@@ -28,7 +28,8 @@ fn estimate_batch_minutes(ids: &[u8], per_mins: u8, cooldown_mins: u8) -> u32 {
         })
         .sum();
     let cool_total = ((ids.len().saturating_sub(1)) as u32) * (cooldown_mins as u32);
-    run_mins + cool_total
+    // Initial chair auto-adjust (~3m) runs once on power-on; subsequent programs stay reclined during paused cool-down.
+    run_mins + cool_total + 3
 }
 
 fn format_hours_mins(total_mins: u32) -> String {
@@ -173,8 +174,11 @@ pub fn AutoView(
 
                     <Show when=move || snapshot.get().capture_run.active>
                         <div class=move || {
-                            if snapshot.get().capture_run.cooling_down {
+                            let c = snapshot.get().capture_run;
+                            if c.cooling_down {
                                 "capture-live-card cooling"
+                            } else if c.adjusting {
+                                "capture-live-card adjusting"
                             } else {
                                 "capture-live-card"
                             }
@@ -182,8 +186,11 @@ pub fn AutoView(
                             <div class="row-between" style="flex-wrap:wrap">
                                 <div style="display:flex;align-items:center;gap:8px;min-width:0">
                                     {move || {
-                                        if snapshot.get().capture_run.cooling_down {
+                                        let c = snapshot.get().capture_run;
+                                        if c.cooling_down {
                                             view! { <span style="font-size:1rem">"❄️"</span> }.into_any()
+                                        } else if c.adjusting {
+                                            view! { <span style="font-size:1rem">"⚙️"</span> }.into_any()
                                         } else {
                                             view! { <span class="rec-dot"></span> }.into_any()
                                         }
@@ -193,11 +200,18 @@ pub fn AutoView(
                                             let c = snapshot.get().capture_run;
                                             if c.cooling_down {
                                                 format!(
-                                                    "Motor Cool-Down ({}/{}) — Next: {} in {}",
+                                                    "Paused Motor Cool-Down ({}/{}) — Next: {} in {}",
                                                     c.queue_index + 1,
                                                     c.queue_total.max(1),
                                                     c.current_program_name.unwrap_or_default(),
                                                     format_mmss(c.cooldown_remaining_secs)
+                                                )
+                                            } else if c.adjusting {
+                                                format!(
+                                                    "Auto-Adjust / Skipping Scan ({}/{}): {}",
+                                                    c.queue_index + 1,
+                                                    c.queue_total.max(1),
+                                                    c.current_program_name.unwrap_or_default()
                                                 )
                                             } else if c.mode == "batch" {
                                                 format!(
@@ -218,7 +232,7 @@ pub fn AutoView(
                                 <div style="display:flex;align-items:center;gap:8px;flex-shrink:0">
                                     <span class=move || {
                                         let c = snapshot.get().capture_run;
-                                        if c.cooling_down { "badge accent" } else { "badge danger" }
+                                        if c.cooling_down || c.adjusting { "badge accent" } else { "badge danger" }
                                     }>
                                         {move || {
                                             let c = snapshot.get().capture_run;
@@ -227,6 +241,8 @@ pub fn AutoView(
                                                 let done = total.saturating_sub(c.cooldown_remaining_secs);
                                                 let pct = ((done as f64 / total as f64) * 100.0).clamp(0.0, 100.0);
                                                 format!("COOL · {:.0}%", pct)
+                                            } else if c.adjusting {
+                                                format!("ADJUSTING · {} (timer paused)", format_mmss(c.elapsed_secs))
                                             } else if c.mode == "batch" && c.target_secs > 0 {
                                                 let pct = ((c.elapsed_secs as f64 / c.target_secs as f64) * 100.0).clamp(0.0, 100.0);
                                                 format!("{} / {} · {:.0}%", format_mmss(c.elapsed_secs), format_mmss(c.target_secs), pct)
@@ -253,6 +269,10 @@ pub fn AutoView(
                                         let pct = ((done as f64 / total as f64) * 100.0).clamp(0.0, 100.0);
                                         view! {
                                             <div class="progress-fill cool" style=format!("width:{pct:.1}%")></div>
+                                        }.into_any()
+                                    } else if c.adjusting {
+                                        view! {
+                                            <div class="progress-fill adjust"></div>
                                         }.into_any()
                                     } else if c.mode == "batch" && c.target_secs > 0 {
                                         let pct = ((c.elapsed_secs as f64 / c.target_secs as f64) * 100.0).clamp(0.0, 100.0);
@@ -283,7 +303,7 @@ pub fn AutoView(
                                             {move || {
                                                 let c = snapshot.get().capture_run;
                                                 let total = c.queue_total.max(1) as f64;
-                                                let step_frac = if c.cooling_down {
+                                                let step_frac = if c.cooling_down || c.adjusting {
                                                     0.0
                                                 } else if c.target_secs > 0 {
                                                     (c.elapsed_secs as f64 / c.target_secs as f64).clamp(0.0, 1.0)
@@ -301,7 +321,7 @@ pub fn AutoView(
                                             style=move || {
                                                 let c = snapshot.get().capture_run;
                                                 let total = c.queue_total.max(1) as f64;
-                                                let step_frac = if c.cooling_down {
+                                                let step_frac = if c.cooling_down || c.adjusting {
                                                     0.0
                                                 } else if c.target_secs > 0 {
                                                     (c.elapsed_secs as f64 / c.target_secs as f64).clamp(0.0, 1.0)
@@ -427,7 +447,7 @@ pub fn AutoView(
                                     let ids = preset_program_ids(&batch_preset.get());
                                     let est = estimate_batch_minutes(&ids, per_program_mins.get(), cooldown_mins.get());
                                     format!(
-                                        "{} program(s) · Est. total {} · Records automatically (no need to press Record). Chair powers off upright during cool-downs & at completion, then converts each into a Custom Routine.",
+                                        "{} program(s) · Est. total {} · Automatically detects & skips shoulder auto-adjust, pauses motors/heaters reclined during cool-downs (skipping re-scan on programs 2–12), and powers off upright at completion.",
                                         ids.len(),
                                         format_hours_mins(est)
                                     )

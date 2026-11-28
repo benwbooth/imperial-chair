@@ -76,6 +76,7 @@ pub struct CaptureRunState {
     pub queue_program_ids: Vec<u8>,
     pub queue_index: usize,
     pub queue_total: usize,
+    pub adjusting: bool,
     pub cooling_down: bool,
     pub cooldown_remaining_secs: u32,
     pub cooldown_total_secs: u32,
@@ -266,10 +267,27 @@ fn build_raw_phases(frames: &[CapturedFrame]) -> Vec<RawPhase> {
         return Vec::new();
     }
 
+    // If real active massage frames exist, exclude initial/final auto-adjust & shoulder-scan frames
+    // so extracted routine stages start cleanly at massage time 00:00.
+    let has_active_massage = frames.iter().any(|f| {
+        f.status.powered_on
+            && !f.status.paused
+            && f.status.running_state == 2
+            && f.status.shoulder_scanning == 0
+            && f.status.shoulder_adjust_countdown == 0
+    });
+
     let mut spans: Vec<RawPhase> = Vec::new();
     for i in 0..frames.len() {
         let st = &frames[i].status;
         if !st.powered_on || st.paused {
+            continue;
+        }
+        if has_active_massage
+            && (st.running_state != 2
+                || st.shoulder_scanning > 0
+                || st.shoulder_adjust_countdown > 0)
+        {
             continue;
         }
         let sig = PhaseSignature::from_status(st);
@@ -606,5 +624,49 @@ mod tests {
         assert_eq!(deltas.len(), 1);
         assert_eq!(deltas[0].offset, 55);
         assert_eq!(deltas[0].values, vec![0x01, 0x09]);
+    }
+
+    #[test]
+    fn skips_auto_adjust_and_shoulder_scan_frames_when_extracting_routine() {
+        let mut frames = Vec::new();
+        // First 120s: chair auto-adjusting / shoulder scanning (running_state=3, scan=1)
+        for s in 0..120 {
+            let mut st = mk_status(0, 0, 1, 250);
+            st.running_state = 3;
+            st.shoulder_scanning = 1;
+            st.shoulder_adjust_countdown = 10;
+            frames.push(CapturedFrame {
+                t_ms: s * 1000,
+                status: st,
+                raw_hex: String::new(),
+            });
+        }
+        // Next 180s: actual massage (running_state=2, Knead)
+        for s in 120..300 {
+            frames.push(CapturedFrame {
+                t_ms: s * 1000,
+                status: mk_status(1, 1, 4, 40),
+                raw_hex: String::new(),
+            });
+        }
+
+        let rec = CaptureRecord {
+            id: "test-scan".into(),
+            program_id: 1,
+            program_name: "Morning".into(),
+            started_at_ms: 0,
+            duration_secs: 300,
+            sample_count: frames.len() as u32,
+            exposed_manual_telemetry: true,
+            min_walk_pct: 40,
+            max_walk_pct: 40,
+            unmapped_byte_changes: Vec::new(),
+            frames,
+            generated_routine_id: None,
+        };
+
+        let routine = capture_to_routine(&rec);
+        assert_eq!(routine.steps.len(), 1);
+        assert_eq!(routine.steps[0].duration_secs, 3 * 60);
     }
 }
