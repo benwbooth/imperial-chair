@@ -7,11 +7,12 @@ use futures::StreamExt;
 use imperial_protocol::{
     build_base_info_query, build_key_command, build_status_poll, build_version_query,
     bytes_to_hex, decode_base_info, decode_board_versions, AppSnapshot, BleConnectionState,
-    BleDeviceInfo, ChairCommand, ChairStatus, FrameReassembler, RawPacketEntry, CMD_ALL_VERSIONS,
-    CMD_BASE_INFO, CMD_STANDARD, FORBIDDEN_OTA_SERVICE_UUID, LOCAL_BLE, MANUFACTURER_COMPANY_ID,
-    MANUFACTURER_MAGIC, NOTIFY_CHAR_UUID, SERVICE_UUID, WRITE_CHAR_UUID,
+    BleDeviceInfo, BleLinkQuality, ChairCommand, ChairStatus, FrameReassembler, RawPacketEntry,
+    CMD_ALL_VERSIONS, CMD_BASE_INFO, CMD_STANDARD, FORBIDDEN_OTA_SERVICE_UUID, LOCAL_BLE,
+    MANUFACTURER_COMPANY_ID, MANUFACTURER_MAGIC, NOTIFY_CHAR_UUID, SERVICE_UUID, WRITE_CHAR_UUID,
 };
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{broadcast, Mutex, RwLock};
@@ -57,6 +58,14 @@ impl ChairController {
         if demo_mode {
             initial.connected_device_name = Some("Ultra Imperial-A00041 (Demo)".into());
             initial.connected_address = Some("5C:F8:38:42:A0:7D".into());
+            initial.link_quality = BleLinkQuality {
+                rssi_dbm: Some(-58),
+                rtt_ms: Some(24),
+                packet_success_pct: 100,
+                bars: 4,
+                label: "Excellent".into(),
+                rx_frames: 1,
+            };
             initial.hardware_info = Some(demo::demo_hardware_info());
             initial.board_versions = demo::demo_board_versions();
             initial.status.sleep_mode = true;
@@ -251,17 +260,37 @@ impl ChairController {
             }
         };
 
-        // Ensure device is discovered if BlueZ dropped it from cache.
+        // Ensure device is discovered and capture fresh RSSI before connecting
+        // (Linux BlueZ clears Device1.RSSI once the peripheral stops advertising after connect).
         let target_upper = target_address.to_uppercase();
         let mut found = Self::find_peripheral(&adapter, &target_upper).await?;
-        if found.is_none() {
-            info!("Peripheral {target_upper} not in cache; running brief BLE scan...");
+        let has_rssi = match &found {
+            Some(p) => p
+                .properties()
+                .await
+                .ok()
+                .flatten()
+                .and_then(|pr| pr.rssi)
+                .is_some(),
+            None => false,
+        };
+        if found.is_none() || !has_rssi {
+            info!("Scanning briefly for {target_upper} to capture fresh BLE RSSI...");
             let _ = adapter.start_scan(ScanFilter::default()).await;
-            for _ in 0..10 {
-                tokio::time::sleep(Duration::from_millis(500)).await;
+            let max_iters = if found.is_none() { 10 } else { 4 };
+            for _ in 0..max_iters {
+                tokio::time::sleep(Duration::from_millis(450)).await;
                 found = Self::find_peripheral(&adapter, &target_upper).await?;
-                if found.is_some() {
-                    break;
+                if let Some(p) = &found {
+                    let rssi_now = p
+                        .properties()
+                        .await
+                        .ok()
+                        .flatten()
+                        .and_then(|pr| pr.rssi);
+                    if rssi_now.is_some() {
+                        break;
+                    }
                 }
             }
             let _ = adapter.stop_scan().await;
@@ -274,15 +303,17 @@ impl ChairController {
             return Err(msg);
         };
 
-        let dev_name = peripheral
-            .properties()
-            .await
-            .ok()
-            .flatten()
-            .and_then(|p| p.local_name)
+        let init_props = peripheral.properties().await.ok().flatten();
+        let dev_name = init_props
+            .as_ref()
+            .and_then(|p| p.local_name.clone())
             .unwrap_or_else(|| target_upper.clone());
+        let initial_rssi = init_props.and_then(|p| p.rssi);
 
-        info!("Connecting to BLE chair {dev_name} ({target_upper})...");
+        info!(
+            "Connecting to BLE chair {dev_name} ({target_upper}, RSSI: {:?})...",
+            initial_rssi
+        );
         if let Err(e) = peripheral.connect().await {
             let msg = format!("BLE connect failed: {e}");
             self.snapshot.write().await.connection = BleConnectionState::Disconnected;
@@ -337,7 +368,13 @@ impl ChairController {
             .await
             .map_err(|e| format!("Failed to open BLE notification stream: {e}"))?;
 
+        let last_poll_tx_ms = Arc::new(AtomicU64::new(0));
+        let last_rx_ms = Arc::new(AtomicU64::new(0));
+        let poll_history = Arc::new(Mutex::new(VecDeque::<bool>::with_capacity(24)));
+
         let ctrl_notify = Arc::clone(self);
+        let notify_tx_ms = Arc::clone(&last_poll_tx_ms);
+        let notify_rx_ms = Arc::clone(&last_rx_ms);
         let notify_task = tokio::spawn(async move {
             let mut reassembler = FrameReassembler::new();
             while let Some(data) = notif_stream.next().await {
@@ -346,11 +383,27 @@ impl ChairController {
                     if frame.target != LOCAL_BLE {
                         continue;
                     }
+                    let rx_now = now_ms();
+                    notify_rx_ms.store(rx_now, Ordering::Relaxed);
                     match frame.cmd {
                         CMD_STANDARD => {
                             if let Some(status) = ChairStatus::decode_standard_payload(&frame.payload) {
+                                let tx_ts = notify_tx_ms.load(Ordering::Relaxed);
+                                let rtt = if tx_ts > 0 && rx_now >= tx_ts && rx_now - tx_ts < 5000 {
+                                    Some((rx_now - tx_ts) as u32)
+                                } else {
+                                    None
+                                };
                                 let mut snap = ctrl_notify.snapshot.write().await;
                                 snap.status = status;
+                                snap.link_quality.rx_frames += 1;
+                                if let Some(ms) = rtt {
+                                    snap.link_quality.rtt_ms = Some(ms);
+                                }
+                                if snap.link_quality.packet_success_pct == 0 {
+                                    snap.link_quality.packet_success_pct = 100;
+                                }
+                                snap.link_quality.recompute_bars(true);
                             }
                         }
                         CMD_ALL_VERSIONS => {
@@ -397,6 +450,7 @@ impl ChairController {
             {
                 let mut snap = ctrl_notify.snapshot.write().await;
                 snap.connection = BleConnectionState::Disconnected;
+                snap.link_quality = BleLinkQuality::default();
             }
             ctrl_notify.broadcast().await;
         });
@@ -404,6 +458,9 @@ impl ChairController {
         let ctrl_poll = Arc::clone(self);
         let poll_peripheral = peripheral.clone();
         let poll_char = write_char.clone();
+        let poll_tx_ms = Arc::clone(&last_poll_tx_ms);
+        let poll_rx_ms = Arc::clone(&last_rx_ms);
+        let poll_hist = Arc::clone(&poll_history);
         let poll_task = tokio::spawn(async move {
             // Initial read-only metadata queries on connect.
             tokio::time::sleep(Duration::from_millis(300)).await;
@@ -416,8 +473,47 @@ impl ChairController {
                 .await;
 
             let mut ticker = tokio::time::interval(Duration::from_millis(600));
+            let mut tick_count: u64 = 0;
             loop {
                 ticker.tick().await;
+                let prev_tx = poll_tx_ms.load(Ordering::Relaxed);
+                let prev_rx = poll_rx_ms.load(Ordering::Relaxed);
+                if prev_tx > 0 {
+                    let answered = prev_rx >= prev_tx;
+                    let pct = {
+                        let mut h = poll_hist.lock().await;
+                        h.push_back(answered);
+                        if h.len() > 20 {
+                            h.pop_front();
+                        }
+                        let ok = h.iter().filter(|&&b| b).count();
+                        ((ok * 100) / h.len().max(1)) as u8
+                    };
+                    let refreshed_rssi = if tick_count % 15 == 0 {
+                        poll_peripheral
+                            .properties()
+                            .await
+                            .ok()
+                            .flatten()
+                            .and_then(|p| p.rssi)
+                    } else {
+                        None
+                    };
+                    {
+                        let mut snap = ctrl_poll.snapshot.write().await;
+                        snap.link_quality.packet_success_pct = pct;
+                        if let Some(rssi) = refreshed_rssi {
+                            snap.link_quality.rssi_dbm = Some(rssi);
+                        }
+                        snap.link_quality.recompute_bars(true);
+                    }
+                    if !answered {
+                        ctrl_poll.broadcast().await;
+                    }
+                }
+                tick_count = tick_count.wrapping_add(1);
+
+                poll_tx_ms.store(now_ms(), Ordering::Relaxed);
                 let pkt = build_status_poll(ctrl_poll.next_seq());
                 if let Err(e) = ctrl_poll
                     .write_raw_internal(&poll_peripheral, &poll_char, &pkt, "Status poll", false)
@@ -443,6 +539,15 @@ impl ChairController {
             snap.connection = BleConnectionState::Connected;
             snap.connected_device_name = Some(dev_name);
             snap.connected_address = Some(target_upper);
+            snap.link_quality = BleLinkQuality {
+                rssi_dbm: initial_rssi,
+                rtt_ms: None,
+                packet_success_pct: 100,
+                bars: 0,
+                label: String::new(),
+                rx_frames: 0,
+            };
+            snap.link_quality.recompute_bars(true);
             snap.last_error = None;
         }
         self.broadcast().await;
@@ -476,6 +581,7 @@ impl ChairController {
             snap.connection = BleConnectionState::Disconnected;
             snap.connected_device_name = None;
             snap.connected_address = None;
+            snap.link_quality = BleLinkQuality::default();
         }
         drop(snap);
         self.broadcast().await;

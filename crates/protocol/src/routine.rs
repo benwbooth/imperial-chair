@@ -127,61 +127,84 @@ pub struct RoutineRunState {
     pub total_remaining_secs: u32,
 }
 
+#[allow(clippy::too_many_arguments)]
+fn manual_step(
+    title: &str,
+    mins: u32,
+    upper_technique: MassageTechnique,
+    lower_technique: Option<LowerMechTechnique>,
+    focus_zone: FocusZone,
+    width: MassageWidth,
+    speed: u8,
+    strength_4d: u8,
+    zero_gravity: u8,
+    heat_back: u8,
+    heat_foot: u8,
+    air_all: u8,
+    foot_rollers: u8,
+    calf_rollers: u8,
+) -> RoutineStep {
+    RoutineStep {
+        title: title.into(),
+        duration_secs: mins * 60,
+        mode: StepMode::Manual {
+            upper_technique,
+            lower_technique,
+            focus_zone,
+            width,
+            speed,
+            strength_4d,
+        },
+        zero_gravity,
+        heat_back,
+        heat_foot,
+        air_all,
+        foot_rollers,
+        calf_rollers,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn auto_step(
+    title: &str,
+    mins: u32,
+    program_id: u8,
+    zero_gravity: u8,
+    heat_back: u8,
+    heat_foot: u8,
+    air_all: u8,
+    foot_rollers: u8,
+    calf_rollers: u8,
+) -> RoutineStep {
+    RoutineStep {
+        title: title.into(),
+        duration_secs: mins * 60,
+        mode: StepMode::Auto { program_id },
+        zero_gravity,
+        heat_back,
+        heat_foot,
+        air_all,
+        foot_rollers,
+        calf_rollers,
+    }
+}
+
+/// Built-in 30-minute example routines:
+/// - The 3 original reference routines (30 min each)
+/// - 10 creative deep-tissue intense 30-minute routines with wide variation
+///   across neck/shoulders, lower back/lumbar, Syner-D dual-mech, and recovery.
 pub fn default_starter_routines() -> Vec<Routine> {
     vec![
+        // --- Original 3 Reference Routines (30 min each) ---
         Routine {
             id: "neck-back-recovery".into(),
             name: "Deep Neck & Back Recovery".into(),
             description: "Warm up with gentle kneading, transition into focused Syner-D shiatsu, and finish with decompression.".into(),
             power_off_at_end: false,
             steps: vec![
-                RoutineStep {
-                    title: "Warm-Up Full Back Knead".into(),
-                    duration_secs: 180,
-                    mode: StepMode::Manual {
-                        upper_technique: MassageTechnique::Knead,
-                        lower_technique: Some(LowerMechTechnique::Knead),
-                        focus_zone: FocusZone::Whole,
-                        width: MassageWidth::Medium,
-                        speed: 2,
-                        strength_4d: 2,
-                    },
-                    zero_gravity: 1,
-                    heat_back: 2,
-                    heat_foot: 1,
-                    air_all: 2,
-                    foot_rollers: 1,
-                    calf_rollers: 1,
-                },
-                RoutineStep {
-                    title: "Deep 4D Shiatsu Focus".into(),
-                    duration_secs: 360,
-                    mode: StepMode::Manual {
-                        upper_technique: MassageTechnique::Shiatsu4D,
-                        lower_technique: Some(LowerMechTechnique::Sync),
-                        focus_zone: FocusZone::Partial,
-                        width: MassageWidth::Narrow,
-                        speed: 3,
-                        strength_4d: 4,
-                    },
-                    zero_gravity: 2,
-                    heat_back: 3,
-                    heat_foot: 2,
-                    air_all: 3,
-                    foot_rollers: 2,
-                    calf_rollers: 2,
-                },
-                RoutineStep {
-                    title: "Gentle Cool-Down".into(),
-                    duration_secs: 180,
-                    mode: StepMode::Auto { program_id: 10 }, // Rest & Restore
-                    zero_gravity: 1,
-                    heat_back: 1,
-                    heat_foot: 1,
-                    air_all: 1,
-                    foot_rollers: 0,
-                    calf_rollers: 1,
-                },
+                manual_step("Warm-Up Full Back Knead", 8, MassageTechnique::Knead, Some(LowerMechTechnique::Knead), FocusZone::Whole, MassageWidth::Medium, 2, 2, 1, 2, 1, 2, 1, 1),
+                manual_step("Deep 4D Shiatsu Focus", 15, MassageTechnique::Shiatsu4D, Some(LowerMechTechnique::Sync), FocusZone::Partial, MassageWidth::Narrow, 3, 4, 2, 3, 2, 3, 2, 2),
+                auto_step("Gentle Cool-Down", 7, 10, 1, 1, 1, 1, 0, 1),
             ],
         },
         Routine {
@@ -190,39 +213,9 @@ pub fn default_starter_routines() -> Vec<Routine> {
             description: "Combines Extension stretch, Waist & Glutes mobility, and intense calf/foot reflexology.".into(),
             power_off_at_end: false,
             steps: vec![
-                RoutineStep {
-                    title: "Full-Body Extension Stretch".into(),
-                    duration_secs: 300,
-                    mode: StepMode::Auto { program_id: 4 }, // Extension
-                    zero_gravity: 2,
-                    heat_back: 2,
-                    heat_foot: 2,
-                    air_all: 4,
-                    foot_rollers: 2,
-                    calf_rollers: 3,
-                },
-                RoutineStep {
-                    title: "Waist, Hips & Lower Body".into(),
-                    duration_secs: 300,
-                    mode: StepMode::Auto { program_id: 11 }, // Waist & Glutes
-                    zero_gravity: 2,
-                    heat_back: 3,
-                    heat_foot: 3,
-                    air_all: 4,
-                    foot_rollers: 3,
-                    calf_rollers: 3,
-                },
-                RoutineStep {
-                    title: "Deep Vigor Finish".into(),
-                    duration_secs: 240,
-                    mode: StepMode::Auto { program_id: 6 }, // Vigor
-                    zero_gravity: 1,
-                    heat_back: 2,
-                    heat_foot: 2,
-                    air_all: 3,
-                    foot_rollers: 2,
-                    calf_rollers: 2,
-                },
+                auto_step("Full-Body Extension Stretch", 11, 4, 2, 2, 2, 4, 2, 3),
+                auto_step("Waist, Hips & Lower Body", 11, 11, 2, 3, 3, 4, 3, 3),
+                auto_step("Deep Vigor Finish", 8, 6, 1, 2, 2, 3, 2, 2),
             ],
         },
         Routine {
@@ -231,28 +224,150 @@ pub fn default_starter_routines() -> Vec<Routine> {
             description: "Slow rhythmic breathing program followed by Night mode with soothing warmth.".into(),
             power_off_at_end: false,
             steps: vec![
-                RoutineStep {
-                    title: "Breathe & Decompress".into(),
-                    duration_secs: 300,
-                    mode: StepMode::Auto { program_id: 2 }, // Breathe
-                    zero_gravity: 1,
-                    heat_back: 2,
-                    heat_foot: 2,
-                    air_all: 2,
-                    foot_rollers: 1,
-                    calf_rollers: 1,
-                },
-                RoutineStep {
-                    title: "Night Relaxation".into(),
-                    duration_secs: 420,
-                    mode: StepMode::Auto { program_id: 9 }, // Night
-                    zero_gravity: 2,
-                    heat_back: 1,
-                    heat_foot: 2,
-                    air_all: 1,
-                    foot_rollers: 0,
-                    calf_rollers: 0,
-                },
+                auto_step("Breathe & Decompress", 12, 2, 1, 2, 2, 2, 1, 1),
+                auto_step("Night Relaxation", 18, 9, 2, 1, 2, 1, 0, 0),
+            ],
+        },
+
+        // --- 10 New Creative Deep-Tissue Intense Routines + Glute Hammer (30 min each) ---
+        Routine {
+            id: "neck-trap-crusher".into(),
+            name: "Neck & Trap Trigger-Point Crusher".into(),
+            description: "Heavy upper-back, traps, and cervical release with narrow max-4D shiatsu, intense sync work, and percussive trap knocking.".into(),
+            power_off_at_end: false,
+            steps: vec![
+                auto_step("Upper Back Heat Prep", 4, 3, 1, 3, 1, 3, 1, 1),
+                manual_step("Narrow 4D Shiatsu — Neck & Traps", 8, MassageTechnique::Shiatsu4D, Some(LowerMechTechnique::Knead), FocusZone::Partial, MassageWidth::Narrow, 3, 5, 2, 3, 1, 4, 1, 1),
+                manual_step("High-Pressure Shoulder Blade Sync", 7, MassageTechnique::Sync, Some(LowerMechTechnique::Sync), FocusZone::Partial, MassageWidth::Medium, 4, 5, 2, 3, 2, 5, 2, 2),
+                manual_step("Deep Percussive Trap Knock", 7, MassageTechnique::Knock, Some(LowerMechTechnique::Knead), FocusZone::Point, MassageWidth::Narrow, 4, 5, 2, 3, 1, 4, 1, 1),
+                auto_step("Cervical Deep Flush & Release", 4, 3, 1, 2, 1, 2, 1, 1),
+            ],
+        },
+        Routine {
+            id: "lumbar-ironwork".into(),
+            name: "Lumbar & Lower Back Ironwork".into(),
+            description: "Relentless deep-tissue pressure targeting lumbar erectors, sacrum, hips, and glutes with full back heat and airbag anchoring.".into(),
+            power_off_at_end: false,
+            steps: vec![
+                auto_step("Heated Spinal Mobilization", 5, 7, 2, 3, 2, 3, 1, 2),
+                manual_step("Deep 4D Shiatsu — Lower Back", 9, MassageTechnique::Shiatsu4D, Some(LowerMechTechnique::Sync), FocusZone::Partial, MassageWidth::Narrow, 3, 5, 2, 3, 2, 4, 2, 2),
+                auto_step("Heavy Waist, Hips & Glutes", 7, 11, 2, 3, 2, 5, 2, 3),
+                manual_step("Syner-D Knead & Knock — Sacrum", 6, MassageTechnique::KneadRub, Some(LowerMechTechnique::Knock), FocusZone::Point, MassageWidth::Medium, 4, 5, 2, 3, 2, 4, 2, 2),
+                auto_step("Lumbar Decompression Finish", 3, 4, 1, 2, 1, 3, 1, 2),
+            ],
+        },
+        Routine {
+            id: "dual-zone-neck-lumbar".into(),
+            name: "Dual-Zone Assault: Neck + Lower Back".into(),
+            description: "Alternates maximum-depth 4D work between upper neck/shoulders and lower lumbar/glutes for total spine relief.".into(),
+            power_off_at_end: false,
+            steps: vec![
+                auto_step("Neck & Shoulder Deep Lock-In", 5, 3, 2, 3, 1, 4, 1, 2),
+                manual_step("Intense Upper Neck & Shoulders 4D", 7, MassageTechnique::Shiatsu4D, Some(LowerMechTechnique::Knead), FocusZone::Partial, MassageWidth::Narrow, 4, 5, 2, 3, 2, 4, 2, 2),
+                auto_step("Deep Back & Spine Lock-In", 5, 7, 2, 3, 2, 4, 2, 2),
+                manual_step("Intense Lower Back & Lumbar 4D", 7, MassageTechnique::Tuina, Some(LowerMechTechnique::Sync), FocusZone::Partial, MassageWidth::Narrow, 4, 5, 2, 3, 2, 5, 2, 2),
+                manual_step("Full-Spine Sync Hammer Finish", 6, MassageTechnique::Sync, Some(LowerMechTechnique::Knock), FocusZone::Whole, MassageWidth::Medium, 5, 5, 2, 3, 2, 4, 2, 2),
+            ],
+        },
+        Routine {
+            id: "desk-warrior-rescue".into(),
+            name: "Desk-Warrior Tech-Neck & Lumbar Rescue".into(),
+            description: "Counteracts hours of sitting: base-of-skull shiatsu, chest-opening stretch, and deep hip/lumbar decompression.".into(),
+            power_off_at_end: false,
+            steps: vec![
+                auto_step("Neck & Shoulder Tension Opener", 5, 3, 1, 3, 1, 3, 1, 1),
+                manual_step("Narrow Scapula & Cervical Shiatsu", 7, MassageTechnique::Shiatsu, Some(LowerMechTechnique::Knead), FocusZone::Point, MassageWidth::Narrow, 2, 5, 2, 3, 1, 4, 1, 2),
+                auto_step("Chest & Spine Extension Stretch", 6, 4, 2, 3, 2, 5, 2, 2),
+                manual_step("Wide-Track Glute & Lumbar Knead", 7, MassageTechnique::KneadReverse, Some(LowerMechTechnique::Sync), FocusZone::Partial, MassageWidth::Wide, 3, 5, 2, 3, 2, 5, 2, 2),
+                auto_step("Waist & Glutes Mobility Flush", 5, 11, 1, 2, 2, 3, 2, 2),
+            ],
+        },
+        Routine {
+            id: "zerog-shiatsu-slowburn".into(),
+            name: "Zero-G 4D Shiatsu Slow Burn".into(),
+            description: "Deliberate, ultra-slow maximum-depth 4D acupressure in full Zero-G 2 so bodyweight maximizes roller penetration.".into(),
+            power_off_at_end: false,
+            steps: vec![
+                manual_step("Slow Heated Full-Track Knead", 5, MassageTechnique::Knead, Some(LowerMechTechnique::Knead), FocusZone::Whole, MassageWidth::Medium, 2, 4, 2, 3, 2, 3, 1, 1),
+                manual_step("Ultra-Slow Deep 4D Trigger Hold", 8, MassageTechnique::Shiatsu4D, Some(LowerMechTechnique::Knead), FocusZone::Point, MassageWidth::Narrow, 1, 5, 2, 3, 2, 4, 1, 2),
+                manual_step("Ultra-Slow Full-Spine 4D Shiatsu", 9, MassageTechnique::Shiatsu4D, Some(LowerMechTechnique::Sync), FocusZone::Whole, MassageWidth::Narrow, 2, 5, 2, 3, 3, 4, 2, 2),
+                manual_step("Deep Partial Acupressure Hold", 8, MassageTechnique::Shiatsu, Some(LowerMechTechnique::Sync), FocusZone::Partial, MassageWidth::Medium, 1, 5, 2, 3, 3, 5, 2, 2),
+            ],
+        },
+        Routine {
+            id: "synerd-percussive-flush".into(),
+            name: "Syner-D Percussive Rhythm & Flush".into(),
+            description: "High-tempo tapping, heavy knocking, and synchronized dual-mech percussion to break up dense muscle knots and fascia.".into(),
+            power_off_at_end: false,
+            steps: vec![
+                auto_step("Energizing Vigor Warm-Up", 4, 6, 1, 2, 1, 3, 2, 2),
+                manual_step("Rapid Dual-Mech Tapping Blitz", 7, MassageTechnique::TappingRhythm, Some(LowerMechTechnique::Knock), FocusZone::Whole, MassageWidth::Wide, 5, 4, 1, 2, 2, 4, 2, 2),
+                manual_step("Heavy Partial-Zone Knocking", 7, MassageTechnique::Knock, Some(LowerMechTechnique::Knead), FocusZone::Partial, MassageWidth::Narrow, 5, 5, 2, 3, 2, 4, 2, 2),
+                manual_step("Deep Synced Knead+Tap Full Back", 7, MassageTechnique::Sync, Some(LowerMechTechnique::Sync), FocusZone::Whole, MassageWidth::Medium, 4, 5, 2, 3, 2, 5, 3, 3),
+                auto_step("Post-Workout Circulation Flush", 5, 8, 1, 2, 2, 3, 2, 2),
+            ],
+        },
+        Routine {
+            id: "athletic-leg-crusher".into(),
+            name: "Athletic Recovery & Leg Crusher".into(),
+            description: "Built for heavy training days: max airbag compression, intense calf/foot reflexology, and deep glute/lumbar recovery.".into(),
+            power_off_at_end: false,
+            steps: vec![
+                auto_step("Post-Workout Full Activation", 6, 8, 2, 2, 3, 4, 3, 3),
+                manual_step("Max Compression & Calf/Foot Drive", 8, MassageTechnique::Knead, Some(LowerMechTechnique::Sync), FocusZone::Partial, MassageWidth::Wide, 4, 5, 2, 3, 3, 5, 3, 3),
+                auto_step("Deep Vigor Total-Body Drive", 8, 6, 2, 3, 3, 5, 3, 3),
+                auto_step("Waist, Glutes & Leg Stretch", 8, 11, 2, 3, 2, 4, 3, 3),
+            ],
+        },
+        Routine {
+            id: "spinal-traction-deep".into(),
+            name: "Heavy-Duty Spinal Traction & Stretch".into(),
+            description: "Pairs aggressive airbag-anchored full-body stretching with deep narrow paraspinal 4D roller tracking.".into(),
+            power_off_at_end: false,
+            steps: vec![
+                auto_step("Anchored Extension Stretch", 7, 4, 2, 3, 2, 5, 2, 3),
+                manual_step("Narrow Paraspinal 4D Shiatsu", 8, MassageTechnique::Shiatsu4D, Some(LowerMechTechnique::Sync), FocusZone::Whole, MassageWidth::Narrow, 3, 5, 2, 3, 2, 4, 2, 2),
+                auto_step("Deep Back & Spine Decompression", 8, 7, 2, 3, 2, 5, 2, 2),
+                manual_step("Wide-Track Sync & Final Unwind", 7, MassageTechnique::Sync, Some(LowerMechTechnique::Knead), FocusZone::Whole, MassageWidth::Wide, 3, 5, 1, 2, 2, 4, 2, 2),
+            ],
+        },
+        Routine {
+            id: "hot-stone-deep-melt".into(),
+            name: "Hot-Stone Deep Tissue Melt".into(),
+            description: "Maximum back and foot heat throughout, progressively ramping from wide warm kneading to max-4D shiatsu and deep vigor.".into(),
+            power_off_at_end: false,
+            steps: vec![
+                manual_step("Thermal Saturation — Wide Knead", 6, MassageTechnique::Knead, Some(LowerMechTechnique::Knead), FocusZone::Whole, MassageWidth::Wide, 2, 3, 2, 3, 3, 3, 1, 1),
+                manual_step("Hot Deep 4D — Narrow Focus", 8, MassageTechnique::Shiatsu4D, Some(LowerMechTechnique::Knead), FocusZone::Partial, MassageWidth::Narrow, 2, 5, 2, 3, 3, 4, 2, 2),
+                manual_step("Hot Deep Tuina — Medium Track", 8, MassageTechnique::Tuina, Some(LowerMechTechnique::Sync), FocusZone::Whole, MassageWidth::Medium, 2, 5, 2, 3, 3, 5, 2, 2),
+                auto_step("Heated Vigor Full-Body Integration", 8, 6, 2, 3, 3, 4, 2, 2),
+            ],
+        },
+        Routine {
+            id: "synerd-contrast-wave".into(),
+            name: "Syner-D Contrast Wave (Fast / Slow)".into(),
+            description: "Alternates brisk wide-track flushing waves with slow max-depth 4D pressure so muscles stay responsive across the full 30 minutes.".into(),
+            power_off_at_end: false,
+            steps: vec![
+                manual_step("Brisk Wide-Track Sync Flush", 5, MassageTechnique::Sync, Some(LowerMechTechnique::Sync), FocusZone::Whole, MassageWidth::Wide, 5, 4, 1, 2, 2, 4, 2, 2),
+                manual_step("Slow Max-4D Trigger Shiatsu", 6, MassageTechnique::Shiatsu4D, Some(LowerMechTechnique::Knead), FocusZone::Point, MassageWidth::Narrow, 2, 5, 2, 3, 2, 4, 2, 2),
+                manual_step("Fast Percussive Full-Back Knock", 5, MassageTechnique::Knock, Some(LowerMechTechnique::Knock), FocusZone::Whole, MassageWidth::Medium, 5, 4, 1, 3, 2, 3, 2, 2),
+                manual_step("Slow Max-4D Partial Shiatsu", 6, MassageTechnique::Shiatsu4D, Some(LowerMechTechnique::Sync), FocusZone::Partial, MassageWidth::Narrow, 2, 5, 2, 3, 2, 5, 2, 2),
+                auto_step("Deep Extension Reset", 4, 4, 2, 3, 2, 5, 2, 3),
+                auto_step("High-Energy Vigor Finale", 4, 6, 1, 2, 2, 4, 2, 2),
+            ],
+        },
+        Routine {
+            id: "glute-hammer-intense".into(),
+            name: "Glute & Hip Hammer (Max Lower-Mech)".into(),
+            description: "All-out 30-minute glute, piriformis, and hip assault in Zero-G 2 using max lower-mech 4D shiatsu, heavy knocking, wide kneading, and max hip airbag compression.".into(),
+            power_off_at_end: false,
+            steps: vec![
+                auto_step("Heated Hip & Glute Opener", 5, 11, 2, 3, 2, 4, 2, 2),
+                manual_step("Max-4D Glute & Piriformis Shiatsu", 7, MassageTechnique::Shiatsu4D, Some(LowerMechTechnique::Sync), FocusZone::Partial, MassageWidth::Narrow, 3, 5, 2, 3, 2, 5, 2, 3),
+                manual_step("Heavy Lower-Mech Glute Knocking", 6, MassageTechnique::Knock, Some(LowerMechTechnique::Knock), FocusZone::Point, MassageWidth::Medium, 5, 5, 2, 3, 2, 5, 2, 3),
+                manual_step("Wide-Track Crushing Glute Knead", 7, MassageTechnique::Sync, Some(LowerMechTechnique::Knead), FocusZone::Partial, MassageWidth::Wide, 4, 5, 2, 3, 2, 5, 3, 3),
+                auto_step("Waist, Hips & Glutes Power Finish", 5, 11, 2, 3, 2, 5, 2, 3),
             ],
         },
     ]
@@ -280,7 +395,7 @@ pub fn routine_from_auto_program(program_id: u8) -> Option<Routine> {
     let prog = ULTRA_IMPERIAL_AUTO_PROGRAMS
         .iter()
         .find(|p| p.id == program_id)?;
-    let duration_secs = if prog.id == 199 { 480 } else { 900 };
+    let duration_secs = if prog.id == 199 { 480 } else { 1800 };
     Some(Routine {
         id: format!("auto-{}-copy", prog.id),
         name: format!("{} (Custom)", prog.name),
@@ -387,10 +502,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn all_builtin_routines_are_30_minutes_and_unique() {
+        let starters = default_starter_routines();
+        assert_eq!(starters.len(), 14);
+        let mut ids = std::collections::HashSet::new();
+        for r in &starters {
+            assert!(ids.insert(r.id.clone()), "duplicate built-in id {}", r.id);
+            assert_eq!(
+                r.total_secs(),
+                30 * 60,
+                "built-in '{}' should be 30 min, got {}s",
+                r.name,
+                r.total_secs()
+            );
+            assert!(!r.steps.is_empty());
+        }
+    }
+
+    #[test]
     fn builtin_routines_are_protected_and_preserved() {
         assert!(is_builtin_routine_id("neck-back-recovery"));
         assert!(is_builtin_routine_id("post-workout-stretch"));
         assert!(is_builtin_routine_id("evening-wind-down"));
+        assert!(is_builtin_routine_id("neck-trap-crusher"));
+        assert!(is_builtin_routine_id("lumbar-ironwork"));
         assert!(!is_builtin_routine_id("neck-back-recovery-copy-1"));
 
         let mut tampered_builtin = default_starter_routines().remove(0);
@@ -401,10 +536,10 @@ mod tests {
         custom.name = "My Custom Clone".into();
 
         let merged = ensure_builtin_routines(vec![tampered_builtin, custom.clone()]);
-        assert_eq!(merged.len(), 4);
+        assert_eq!(merged.len(), 15);
         assert_eq!(merged[0].name, "Deep Neck & Back Recovery");
-        assert_eq!(merged[3].id, "neck-back-recovery-copy-1");
-        assert_eq!(merged[3].name, "My Custom Clone");
+        assert_eq!(merged[14].id, "neck-back-recovery-copy-1");
+        assert_eq!(merged[14].name, "My Custom Clone");
     }
 
     #[test]
@@ -412,17 +547,18 @@ mod tests {
         let r = routine_from_auto_program(4).expect("Extension auto program");
         assert!(!is_builtin_routine_id(&r.id));
         assert_eq!(r.steps.len(), 1);
+        assert_eq!(r.total_secs(), 30 * 60);
         assert_eq!(r.steps[0].mode, StepMode::Auto { program_id: 4 });
     }
 
     #[test]
     fn proportional_scaling_hits_exact_window() {
-        // 3m + 6m + 3m (12m) -> 30m => 8m + 15m + 7m = 30m
+        // 8m + 15m + 7m (30m) -> 20m => 5m + 10m + 5m = 20m
         let mut r = default_starter_routines().remove(0);
-        scale_step_durations_to_minutes(&mut r.steps, 30);
+        scale_step_durations_to_minutes(&mut r.steps, 20);
         let mins: Vec<u32> = r.steps.iter().map(|s| s.duration_secs / 60).collect();
-        assert_eq!(mins, vec![8, 15, 7]);
-        assert_eq!(r.total_secs(), 30 * 60);
+        assert_eq!(mins, vec![5, 10, 5]);
+        assert_eq!(r.total_secs(), 20 * 60);
 
         // Exact 1:3 ratio (1m + 3m -> 20m => 5m + 15m)
         let mut two = default_starter_routines().remove(2);

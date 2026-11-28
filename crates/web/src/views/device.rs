@@ -38,6 +38,52 @@ pub fn DeviceView(
                     </button>
                 </div>
 
+                <div class="link-strip">
+                    <div style="display:flex;align-items:center;gap:10px">
+                        <span class=move || format!("sig-bars q{}", snapshot.get().link_quality.bars)>
+                            <span class={move || if snapshot.get().link_quality.bars >= 1 { "sig-bar b1 on" } else { "sig-bar b1" }}></span>
+                            <span class={move || if snapshot.get().link_quality.bars >= 2 { "sig-bar b2 on" } else { "sig-bar b2" }}></span>
+                            <span class={move || if snapshot.get().link_quality.bars >= 3 { "sig-bar b3 on" } else { "sig-bar b3" }}></span>
+                            <span class={move || if snapshot.get().link_quality.bars >= 4 { "sig-bar b4 on" } else { "sig-bar b4" }}></span>
+                        </span>
+                        <div>
+                            <div style="font-size:0.84rem;font-weight:700">
+                                {move || format!("BT Signal: {}", snapshot.get().link_quality.label)}
+                            </div>
+                            <div class="card-sub">
+                                {move || {
+                                    let lq = snapshot.get().link_quality;
+                                    let rssi = lq
+                                        .rssi_dbm
+                                        .map(|r| format!("{r} dBm"))
+                                        .unwrap_or_else(|| "RSSI pending".into());
+                                    let rtt = lq
+                                        .rtt_ms
+                                        .map(|m| format!("{m} ms"))
+                                        .unwrap_or_else(|| "—".into());
+                                    format!("{rssi} · Latency {rtt} · {}% link ({} frames)", lq.packet_success_pct, lq.rx_frames)
+                                }}
+                            </div>
+                        </div>
+                    </div>
+                    <span class=move || {
+                        match snapshot.get().link_quality.bars {
+                            4 => "badge success",
+                            3 => "badge teal",
+                            2 => "badge",
+                            1 => "badge danger",
+                            _ => "badge",
+                        }
+                    }>
+                        {move || {
+                            let lq = snapshot.get().link_quality;
+                            lq.rssi_dbm
+                                .map(|r| format!("{r} dBm"))
+                                .unwrap_or_else(|| lq.label)
+                        }}
+                    </span>
+                </div>
+
                 <div class="row-between" style="gap:8px">
                     <input
                         class="input"

@@ -337,16 +337,30 @@ fn AuthenticatedApp(
             return "Reconnecting to server...".to_string();
         }
         match s.connection {
-            BleConnectionState::Connected => s
-                .hardware_info
-                .as_ref()
-                .map(|h| format!("{} · {}", h.model, h.region))
-                .unwrap_or_else(|| "BLE Connected".into()),
-            BleConnectionState::Demo => "Demo Simulator".into(),
+            BleConnectionState::Connected => {
+                let base = s
+                    .hardware_info
+                    .as_ref()
+                    .map(|h| format!("{} · {}", h.model, h.region))
+                    .unwrap_or_else(|| "BLE Connected".into());
+                let lq = &s.link_quality;
+                match (lq.rssi_dbm, lq.rtt_ms) {
+                    (Some(rssi), Some(ms)) => format!("{base} · {rssi} dBm · {ms}ms"),
+                    (Some(rssi), None) => format!("{base} · {rssi} dBm"),
+                    (None, Some(ms)) => format!("{base} · {} ({ms}ms)", lq.label),
+                    (None, None) => base,
+                }
+            }
+            BleConnectionState::Demo => "Demo Simulator · -58 dBm".into(),
             BleConnectionState::Scanning => "Scanning BLE...".into(),
             BleConnectionState::Connecting => "Connecting BLE...".into(),
             BleConnectionState::Disconnected => "Chair Disconnected".into(),
         }
+    };
+
+    let sig_bars_class = move || {
+        let b = snapshot.get().link_quality.bars;
+        format!("sig-bars q{b}")
     };
 
     let nav_items = [
@@ -362,8 +376,27 @@ fn AuthenticatedApp(
             <header class="topbar">
                 <div class="brand" on:click=move |_| set_tab.set(Tab::Device) style="cursor:pointer">
                     <span class=conn_class></span>
-                    <div>
-                        <div class="brand-title">"Ultra Imperial"</div>
+                    <div style="min-width:0">
+                        <div style="display:flex;align-items:center;gap:8px">
+                            <div class="brand-title">"Ultra Imperial"</div>
+                            <span
+                                class=sig_bars_class
+                                title=move || {
+                                    let lq = snapshot.get().link_quality;
+                                    format!(
+                                        "BT Signal: {} ({} · {}% link)",
+                                        lq.label,
+                                        lq.rssi_dbm.map(|r| format!("{r} dBm")).unwrap_or_else(|| "RSSI n/a".into()),
+                                        lq.packet_success_pct
+                                    )
+                                }
+                            >
+                                <span class={move || if snapshot.get().link_quality.bars >= 1 { "sig-bar b1 on" } else { "sig-bar b1" }}></span>
+                                <span class={move || if snapshot.get().link_quality.bars >= 2 { "sig-bar b2 on" } else { "sig-bar b2" }}></span>
+                                <span class={move || if snapshot.get().link_quality.bars >= 3 { "sig-bar b3 on" } else { "sig-bar b3" }}></span>
+                                <span class={move || if snapshot.get().link_quality.bars >= 4 { "sig-bar b4 on" } else { "sig-bar b4" }}></span>
+                            </span>
+                        </div>
                         <div class="brand-sub">{conn_label}</div>
                     </div>
                 </div>

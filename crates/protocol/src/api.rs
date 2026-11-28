@@ -38,6 +38,83 @@ pub struct RawPacketEntry {
     pub hex: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BleLinkQuality {
+    /// Last measured Bluetooth RSSI in dBm (e.g. -62 dBm).
+    pub rssi_dbm: Option<i16>,
+    /// Latest round-trip latency (ms) from status poll TX to CRC-verified RX frame.
+    pub rtt_ms: Option<u32>,
+    /// Percentage (0..=100) of recent status polls answered with a valid CRC frame.
+    pub packet_success_pct: u8,
+    /// Signal / link strength bars (0 = offline, 1 = weak, 2 = fair, 3 = good, 4 = excellent).
+    pub bars: u8,
+    /// Human-readable quality label ("Excellent", "Good", "Fair", "Weak", "Offline").
+    pub label: String,
+    /// Total valid status frames received in current connection.
+    pub rx_frames: u64,
+}
+
+impl Default for BleLinkQuality {
+    fn default() -> Self {
+        Self {
+            rssi_dbm: None,
+            rtt_ms: None,
+            packet_success_pct: 0,
+            bars: 0,
+            label: "Offline".into(),
+            rx_frames: 0,
+        }
+    }
+}
+
+impl BleLinkQuality {
+    pub fn recompute_bars(&mut self, connected: bool) {
+        if !connected {
+            self.bars = 0;
+            self.label = "Offline".into();
+            return;
+        }
+        let live_bars = if self.rx_frames == 0 {
+            3
+        } else {
+            let rtt = self.rtt_ms.unwrap_or(100);
+            if self.packet_success_pct >= 95 && rtt <= 200 {
+                4
+            } else if self.packet_success_pct >= 85 && rtt <= 400 {
+                3
+            } else if self.packet_success_pct >= 60 {
+                2
+            } else {
+                1
+            }
+        };
+        let bars = match self.rssi_dbm {
+            Some(rssi) => {
+                let rssi_bars = if rssi >= -65 {
+                    4
+                } else if rssi >= -75 {
+                    3
+                } else if rssi >= -85 {
+                    2
+                } else {
+                    1
+                };
+                rssi_bars.min(live_bars)
+            }
+            None => live_bars,
+        };
+        self.bars = bars;
+        self.label = match bars {
+            4 => "Excellent",
+            3 => "Good",
+            2 => "Fair",
+            1 => "Weak",
+            _ => "Offline",
+        }
+        .into();
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppSnapshot {
     pub connection: BleConnectionState,
@@ -45,6 +122,7 @@ pub struct AppSnapshot {
     pub read_only: bool,
     pub connected_device_name: Option<String>,
     pub connected_address: Option<String>,
+    pub link_quality: BleLinkQuality,
     pub last_error: Option<String>,
     pub hardware_info: Option<ChairHardwareInfo>,
     pub board_versions: Vec<BoardVersion>,

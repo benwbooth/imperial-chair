@@ -581,3 +581,47 @@ button, input, select, textarea {
   font-size: 1.3rem;
   font-weight: 800;
 }
+
+/* Bluetooth Signal Bars */
+.sig-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.sig-bars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 14px;
+}
+
+.sig-bar {
+  width: 3px;
+  border-radius: 1.5px;
+  background: rgba(148, 163, 184, 0.25);
+  transition: background 0.15s ease;
+}
+.sig-bar.b1 { height: 4px; }
+.sig-bar.b2 { height: 7px; }
+.sig-bar.b3 { height: 10px; }
+.sig-bar.b4 { height: 14px; }
+
+.sig-bars.q4 .sig-bar.on { background: var(--success); }
+.sig-bars.q3 .sig-bar.on { background: var(--teal); }
+.sig-bars.q2 .sig-bar.on { background: var(--amber); }
+.sig-bars.q1 .sig-bar.on { background: var(--danger); }
+
+.link-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(10, 16, 29, 0.55);
+  border: 1px solid var(--border);
+}
