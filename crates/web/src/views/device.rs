@@ -1,9 +1,25 @@
 use crate::app::send_action;
+use gloo_net::http::Request;
 use imperial_protocol::{AppSnapshot, BleConnectionState, ClientAction};
+use leptos::ev::SubmitEvent;
 use leptos::prelude::*;
+use serde::Deserialize;
+use wasm_bindgen_futures::spawn_local;
+
+#[derive(Debug, Deserialize)]
+struct UpdateCredentialsResp {
+    ok: bool,
+    username: Option<String>,
+    error: Option<String>,
+}
 
 #[component]
-pub fn DeviceView(snapshot: ReadSignal<AppSnapshot>) -> impl IntoView {
+pub fn DeviceView(
+    snapshot: ReadSignal<AppSnapshot>,
+    auth_enabled: bool,
+    current_username: RwSignal<String>,
+    on_logout: Callback<()>,
+) -> impl IntoView {
     let (manual_mac, set_manual_mac) = signal("5C:F8:38:42:A0:7D".to_string());
 
     view! {
@@ -195,6 +211,214 @@ pub fn DeviceView(snapshot: ReadSignal<AppSnapshot>) -> impl IntoView {
                     }
                 />
             </div>
+        </section>
+
+        {if auth_enabled {
+            view! {
+                <AccountSecurityCard
+                    current_username=current_username
+                    on_logout=on_logout
+                />
+            }
+            .into_any()
+        } else {
+            view! { <div></div> }.into_any()
+        }}
+    }
+}
+
+#[component]
+fn AccountSecurityCard(
+    current_username: RwSignal<String>,
+    on_logout: Callback<()>,
+) -> impl IntoView {
+    let current_password = RwSignal::new(String::new());
+    let new_username = RwSignal::new(current_username.get_untracked());
+    let new_password = RwSignal::new(String::new());
+    let confirm_password = RwSignal::new(String::new());
+    let status_msg = RwSignal::new(Option::<(bool, String)>::None);
+    let busy = RwSignal::new(false);
+
+    let on_submit = move |ev: SubmitEvent| {
+        ev.prevent_default();
+        if busy.get_untracked() {
+            return;
+        }
+        let cur_pw = current_password.get_untracked();
+        let next_user = new_username.get_untracked().trim().to_string();
+        let next_pw = new_password.get_untracked();
+        let confirm_pw = confirm_password.get_untracked();
+
+        if cur_pw.is_empty() {
+            status_msg.set(Some((false, "Enter your current password.".into())));
+            return;
+        }
+        if next_user.is_empty() {
+            status_msg.set(Some((false, "Username cannot be empty.".into())));
+            return;
+        }
+        if !next_pw.is_empty() && next_pw != confirm_pw {
+            status_msg.set(Some((false, "New passwords do not match.".into())));
+            return;
+        }
+        if !next_pw.is_empty() && next_pw.len() < 4 {
+            status_msg.set(Some((
+                false,
+                "New password must be at least 4 characters.".into(),
+            )));
+            return;
+        }
+
+        busy.set(true);
+        status_msg.set(None);
+
+        spawn_local(async move {
+            let body = serde_json::json!({
+                "current_password": cur_pw,
+                "new_username": next_user,
+                "new_password": if next_pw.is_empty() { None } else { Some(next_pw) },
+            })
+            .to_string();
+
+            let req = Request::post("/api/auth/credentials")
+                .header("Content-Type", "application/json")
+                .body(body);
+
+            match req {
+                Ok(r) => match r.send().await {
+                    Ok(resp) => {
+                        let code = resp.status();
+                        match resp.json::<UpdateCredentialsResp>().await {
+                            Ok(parsed) if code == 200 && parsed.ok => {
+                                if let Some(u) = parsed.username {
+                                    current_username.set(u.clone());
+                                    new_username.set(u);
+                                }
+                                current_password.set(String::new());
+                                new_password.set(String::new());
+                                confirm_password.set(String::new());
+                                status_msg.set(Some((
+                                    true,
+                                    "Credentials saved. Other signed-in devices have been signed out.".into(),
+                                )));
+                            }
+                            Ok(parsed) => {
+                                status_msg.set(Some((
+                                    false,
+                                    parsed
+                                        .error
+                                        .unwrap_or_else(|| "Failed to update credentials.".into()),
+                                )));
+                            }
+                            Err(_) => {
+                                status_msg.set(Some((
+                                    false,
+                                    "Unexpected response from server.".into(),
+                                )));
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        status_msg.set(Some((false, "Failed to reach server.".into())));
+                    }
+                },
+                Err(_) => {
+                    status_msg.set(Some((false, "Failed to build request.".into())));
+                }
+            }
+            busy.set(false);
+        });
+    };
+
+    view! {
+        <section class="card">
+            <div class="card-header">
+                <div>
+                    <h2 class="card-title">"Account & Security"</h2>
+                    <p class="card-sub">
+                        {move || format!("Signed in as {} · Credentials persist across restarts", current_username.get())}
+                    </p>
+                </div>
+                <button
+                    class="btn danger sm"
+                    on:click=move |_| on_logout.run(())
+                >
+                    "Sign Out"
+                </button>
+            </div>
+
+            {move || {
+                status_msg.get().map(|(ok, msg)| {
+                    let cls = if ok { "banner info" } else { "banner danger" };
+                    view! {
+                        <div class=cls>
+                            <span>{msg}</span>
+                        </div>
+                    }
+                })
+            }}
+
+            <form style="display:flex;flex-direction:column;gap:10px" on:submit=on_submit>
+                <div class="grid-2">
+                    <div class="field">
+                        <label for="acct-cur-pw">"Current Password"</label>
+                        <input
+                            id="acct-cur-pw"
+                            class="input"
+                            type="password"
+                            autocomplete="current-password"
+                            placeholder="Enter current password"
+                            prop:value=move || current_password.get()
+                            on:input=move |ev| current_password.set(event_target_value(&ev))
+                        />
+                    </div>
+                    <div class="field">
+                        <label for="acct-new-user">"Username"</label>
+                        <input
+                            id="acct-new-user"
+                            class="input"
+                            type="text"
+                            autocomplete="username"
+                            autocapitalize="none"
+                            prop:value=move || new_username.get()
+                            on:input=move |ev| new_username.set(event_target_value(&ev))
+                        />
+                    </div>
+                </div>
+
+                <div class="grid-2">
+                    <div class="field">
+                        <label for="acct-new-pw">"New Password (optional)"</label>
+                        <input
+                            id="acct-new-pw"
+                            class="input"
+                            type="password"
+                            autocomplete="new-password"
+                            placeholder="Leave blank to keep current"
+                            prop:value=move || new_password.get()
+                            on:input=move |ev| new_password.set(event_target_value(&ev))
+                        />
+                    </div>
+                    <div class="field">
+                        <label for="acct-confirm-pw">"Confirm New Password"</label>
+                        <input
+                            id="acct-confirm-pw"
+                            class="input"
+                            type="password"
+                            autocomplete="new-password"
+                            placeholder="Repeat new password"
+                            prop:value=move || confirm_password.get()
+                            on:input=move |ev| confirm_password.set(event_target_value(&ev))
+                        />
+                    </div>
+                </div>
+
+                <div style="display:flex;justify-content:flex-end">
+                    <button class="btn primary sm" type="submit" disabled=move || busy.get()>
+                        {move || if busy.get() { "Saving..." } else { "Save Credentials" }}
+                    </button>
+                </div>
+            </form>
         </section>
     }
 }

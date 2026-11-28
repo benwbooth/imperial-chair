@@ -1,15 +1,18 @@
+mod auth;
 mod ble;
 mod demo;
 mod routes;
 mod sequencer;
 mod storage;
 
+use auth::AuthManager;
 use ble::ChairController;
 use clap::Parser;
 use routes::{build_router, AppState};
 use sequencer::RoutineSequencer;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::Arc;
 use tracing::{info, warn};
 
 #[derive(Debug, Parser)]
@@ -49,6 +52,18 @@ struct Args {
     /// Directory where custom routines.json is persisted.
     #[arg(long, env = "IMPERIAL_DATA_DIR")]
     data_dir: Option<PathBuf>,
+
+    /// Login username for the web UI and API.
+    #[arg(long, env = "IMPERIAL_USERNAME", default_value = "admin")]
+    username: String,
+
+    /// Login password for the web UI and API (defaults to "admin").
+    #[arg(long, env = "IMPERIAL_PASSWORD", default_value = "admin")]
+    password: String,
+
+    /// Disable login authentication entirely (not recommended on shared networks).
+    #[arg(long, env = "IMPERIAL_NO_AUTH")]
+    no_auth: bool,
 }
 
 #[tokio::main]
@@ -80,7 +95,16 @@ async fn main() {
         }
     }
 
-    let state = AppState { ctrl, seq };
+    let auth = Arc::new(AuthManager::new(
+        args.username.clone(),
+        if args.no_auth {
+            None
+        } else {
+            Some(args.password.clone())
+        },
+    ));
+
+    let state = AppState { ctrl, seq, auth: auth.clone() };
     let app = build_router(state, args.static_dir.clone());
 
     let addr: SocketAddr = format!("{}:{}", args.bind, args.port)
@@ -89,7 +113,11 @@ async fn main() {
 
     info!("Infinity Ultra Imperial Controller starting on http://{addr}");
     info!(
-        "Safety mode: {} | Demo: {} | Static dir: {} | Data file: {}",
+        "Auth: {} | Safety mode: {} | Demo: {} | Static dir: {} | Data file: {}",
+        match auth.configured_username().await {
+            Some(u) => format!("ENABLED (user '{u}')"),
+            None => "DISABLED".into(),
+        },
         if read_only {
             "READ-ONLY (unlock in UI to send commands)"
         } else {

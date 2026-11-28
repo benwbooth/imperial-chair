@@ -1,10 +1,18 @@
-use crate::views::{auto::AutoView, device::DeviceView, home::HomeView, manual::ManualView, routines::RoutinesView};
+use crate::views::{
+    auto::AutoView, device::DeviceView, home::HomeView, manual::ManualView, routines::RoutinesView,
+};
 use futures::StreamExt;
 use gloo_net::http::Request;
 use gloo_net::websocket::{futures::WebSocket, Message};
 use gloo_timers::future::TimeoutFuture;
 use imperial_protocol::{AppSnapshot, BleConnectionState, ChairCommand, ClientAction};
+use leptos::ev::SubmitEvent;
 use leptos::prelude::*;
+use serde::Deserialize;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 use wasm_bindgen_futures::spawn_local;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,14 +24,44 @@ pub enum Tab {
     Device,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum AuthState {
+    Checking,
+    Unauthenticated,
+    Authenticated {
+        auth_enabled: bool,
+        username: Option<String>,
+    },
+}
+
+#[derive(Debug, Deserialize)]
+struct AuthMeResponse {
+    auth_enabled: bool,
+    authenticated: bool,
+    username: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct LoginResponse {
+    ok: bool,
+    username: Option<String>,
+    error: Option<String>,
+}
+
 pub fn send_action(action: ClientAction) {
     spawn_local(async move {
-        let _ = Request::post("/api/action")
+        if let Ok(req) = Request::post("/api/action")
             .header("Content-Type", "application/json")
             .body(serde_json::to_string(&action).unwrap_or_default())
-            .expect("valid request")
-            .send()
-            .await;
+        {
+            if let Ok(resp) = req.send().await {
+                if resp.status() == 401 {
+                    if let Some(win) = web_sys::window() {
+                        let _ = win.location().reload();
+                    }
+                }
+            }
+        }
     });
 }
 
@@ -46,33 +84,245 @@ fn ws_url() -> String {
 
 #[component]
 pub fn App() -> impl IntoView {
+    let (auth_state, set_auth_state) = signal(AuthState::Checking);
+
+    Effect::new(move |_| {
+        spawn_local(async move {
+            match Request::get("/api/auth/me").send().await {
+                Ok(resp) => match resp.json::<AuthMeResponse>().await {
+                    Ok(me) => {
+                        if !me.auth_enabled || me.authenticated {
+                            set_auth_state.set(AuthState::Authenticated {
+                                auth_enabled: me.auth_enabled,
+                                username: me.username,
+                            });
+                        } else {
+                            set_auth_state.set(AuthState::Unauthenticated);
+                        }
+                    }
+                    Err(_) => set_auth_state.set(AuthState::Unauthenticated),
+                },
+                Err(_) => set_auth_state.set(AuthState::Unauthenticated),
+            }
+        });
+    });
+
+    view! {
+        {move || match auth_state.get() {
+            AuthState::Checking => view! {
+                <div class="auth-shell">
+                    <div class="auth-card">
+                        <div class="auth-header">
+                            <img src="/imperial.svg" alt="Ultra Imperial" class="auth-logo" />
+                            <h1 class="auth-title">"Ultra Imperial"</h1>
+                            <p class="card-sub">"Checking session..."</p>
+                        </div>
+                    </div>
+                </div>
+            }
+            .into_any(),
+            AuthState::Unauthenticated => view! {
+                <LoginView set_auth_state=set_auth_state />
+            }
+            .into_any(),
+            AuthState::Authenticated {
+                auth_enabled,
+                username,
+            } => view! {
+                <AuthenticatedApp
+                    auth_enabled=auth_enabled
+                    username=username
+                    set_auth_state=set_auth_state
+                />
+            }
+            .into_any(),
+        }}
+    }
+}
+
+#[component]
+fn LoginView(set_auth_state: WriteSignal<AuthState>) -> impl IntoView {
+    let username = RwSignal::new(String::new());
+    let password = RwSignal::new(String::new());
+    let error = RwSignal::new(Option::<String>::None);
+    let busy = RwSignal::new(false);
+
+    let on_submit = move |ev: SubmitEvent| {
+        ev.prevent_default();
+        if busy.get_untracked() {
+            return;
+        }
+        let u = username.get_untracked();
+        let p = password.get_untracked();
+        if u.trim().is_empty() || p.is_empty() {
+            error.set(Some("Enter both username and password.".into()));
+            return;
+        }
+        busy.set(true);
+        error.set(None);
+
+        spawn_local(async move {
+            let body = serde_json::json!({ "username": u, "password": p }).to_string();
+            let result = Request::post("/api/auth/login")
+                .header("Content-Type", "application/json")
+                .body(body);
+            match result {
+                Ok(req) => match req.send().await {
+                    Ok(resp) => {
+                        let status = resp.status();
+                        match resp.json::<LoginResponse>().await {
+                            Ok(parsed) if status == 200 && parsed.ok => {
+                                set_auth_state.set(AuthState::Authenticated {
+                                    auth_enabled: true,
+                                    username: parsed.username,
+                                });
+                            }
+                            Ok(parsed) => {
+                                error.set(Some(
+                                    parsed
+                                        .error
+                                        .unwrap_or_else(|| "Invalid username or password".into()),
+                                ));
+                                busy.set(false);
+                            }
+                            Err(_) => {
+                                error.set(Some("Unexpected response from server".into()));
+                                busy.set(false);
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        error.set(Some("Unable to reach server. Please try again.".into()));
+                        busy.set(false);
+                    }
+                },
+                Err(_) => {
+                    error.set(Some("Failed to build login request.".into()));
+                    busy.set(false);
+                }
+            }
+        });
+    };
+
+    view! {
+        <div class="auth-shell">
+            <form class="auth-card" on:submit=on_submit>
+                <div class="auth-header">
+                    <img src="/imperial.svg" alt="Ultra Imperial" class="auth-logo" />
+                    <h1 class="auth-title">"Ultra Imperial"</h1>
+                    <p class="card-sub">"Sign in to control your massage chair"</p>
+                </div>
+
+                {move || {
+                    error.get().map(|msg| {
+                        view! {
+                            <div class="banner danger">
+                                <span>{msg}</span>
+                            </div>
+                        }
+                    })
+                }}
+
+                <div class="field">
+                    <label for="login-username">"Username"</label>
+                    <input
+                        id="login-username"
+                        name="username"
+                        class="input"
+                        type="text"
+                        autocomplete="username"
+                        autocapitalize="none"
+                        placeholder="admin"
+                        prop:value=move || username.get()
+                        on:input=move |ev| username.set(event_target_value(&ev))
+                    />
+                </div>
+
+                <div class="field">
+                    <label for="login-password">"Password"</label>
+                    <input
+                        id="login-password"
+                        name="password"
+                        class="input"
+                        type="password"
+                        autocomplete="current-password"
+                        placeholder="••••••••"
+                        prop:value=move || password.get()
+                        on:input=move |ev| password.set(event_target_value(&ev))
+                    />
+                </div>
+
+                <button class="btn primary" type="submit" disabled=move || busy.get()>
+                    {move || if busy.get() { "Signing in..." } else { "Sign In" }}
+                </button>
+            </form>
+        </div>
+    }
+}
+
+#[component]
+fn AuthenticatedApp(
+    auth_enabled: bool,
+    username: Option<String>,
+    set_auth_state: WriteSignal<AuthState>,
+) -> impl IntoView {
     let (snapshot, set_snapshot) = signal(AppSnapshot::default());
     let (tab, set_tab) = signal(Tab::Home);
     let (ws_connected, set_ws_connected) = signal(false);
 
-    // Connect live WebSocket with automatic reconnect.
-    Effect::new(move |_| {
-        spawn_local(async move {
-            loop {
-                if let Ok(mut ws) = WebSocket::open(&ws_url()) {
-                    set_ws_connected.set(true);
-                    while let Some(msg) = ws.next().await {
-                        match msg {
-                            Ok(Message::Text(txt)) => {
-                                if let Ok(snap) = serde_json::from_str::<AppSnapshot>(&txt) {
-                                    set_snapshot.set(snap);
+    let alive = Arc::new(AtomicBool::new(true));
+    {
+        let alive = Arc::clone(&alive);
+        on_cleanup(move || {
+            alive.store(false, Ordering::SeqCst);
+        });
+    }
+
+    // Connect live WebSocket with automatic reconnect while authenticated.
+    Effect::new({
+        let alive = Arc::clone(&alive);
+        move |_| {
+            let alive = Arc::clone(&alive);
+            spawn_local(async move {
+                while alive.load(Ordering::SeqCst) {
+                    if let Ok(mut ws) = WebSocket::open(&ws_url()) {
+                        set_ws_connected.set(true);
+                        while alive.load(Ordering::SeqCst) {
+                            match ws.next().await {
+                                Some(Ok(Message::Text(txt))) => {
+                                    if let Ok(snap) = serde_json::from_str::<AppSnapshot>(&txt) {
+                                        set_snapshot.set(snap);
+                                    }
                                 }
+                                Some(Ok(Message::Bytes(_))) => {}
+                                Some(Err(_)) | None => break,
                             }
-                            Ok(Message::Bytes(_)) => {}
-                            Err(_) => break,
+                        }
+                        if alive.load(Ordering::SeqCst) {
+                            set_ws_connected.set(false);
                         }
                     }
-                    set_ws_connected.set(false);
+                    if !alive.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    TimeoutFuture::new(1500).await;
                 }
-                TimeoutFuture::new(1500).await;
-            }
-        });
+            });
+        }
     });
+
+    let current_username = RwSignal::new(username.unwrap_or_else(|| "admin".into()));
+
+    let do_logout = {
+        let alive = Arc::clone(&alive);
+        Callback::new(move |_: ()| {
+            alive.store(false, Ordering::SeqCst);
+            spawn_local(async move {
+                let _ = Request::post("/api/auth/logout").send().await;
+                set_auth_state.set(AuthState::Unauthenticated);
+            });
+        })
+    };
 
     let conn_class = move || match snapshot.get().connection {
         BleConnectionState::Connected => "status-dot connected",
@@ -122,7 +372,7 @@ pub fn App() -> impl IntoView {
                     <button
                         class=move || if snapshot.get().read_only { "pill-btn safe-locked" } else { "pill-btn safe-unlocked" }
                         on:click=move |_| {
-                            let next = !snapshot.get().read_only;
+                            let next = !snapshot.get_untracked().read_only;
                             send_action(ClientAction::SetReadOnly { read_only: next });
                         }
                     >
@@ -134,6 +384,20 @@ pub fn App() -> impl IntoView {
                     >
                         "STOP"
                     </button>
+                    {if auth_enabled {
+                        view! {
+                            <button
+                                class="pill-btn"
+                                title=move || format!("Sign out ({})", current_username.get())
+                                on:click=move |_| do_logout.run(())
+                            >
+                                "Sign Out"
+                            </button>
+                        }
+                        .into_any()
+                    } else {
+                        view! { <span></span> }.into_any()
+                    }}
                 </div>
             </header>
 
@@ -185,7 +449,15 @@ pub fn App() -> impl IntoView {
                         Tab::Auto => view! { <AutoView snapshot=snapshot /> }.into_any(),
                         Tab::Manual => view! { <ManualView snapshot=snapshot /> }.into_any(),
                         Tab::Routines => view! { <RoutinesView snapshot=snapshot /> }.into_any(),
-                        Tab::Device => view! { <DeviceView snapshot=snapshot /> }.into_any(),
+                        Tab::Device => view! {
+                            <DeviceView
+                                snapshot=snapshot
+                                auth_enabled=auth_enabled
+                                current_username=current_username
+                                on_logout=do_logout
+                            />
+                        }
+                        .into_any(),
                     }}
                 </main>
             </div>
@@ -219,7 +491,7 @@ pub fn App() -> impl IntoView {
                         <button
                             class="btn sm"
                             on:click=move |_| {
-                                if snapshot.get().routine_run.paused {
+                                if snapshot.get_untracked().routine_run.paused {
                                     send_action(ClientAction::ResumeRoutine);
                                 } else {
                                     send_action(ClientAction::PauseRoutine);

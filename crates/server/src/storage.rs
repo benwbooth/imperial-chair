@@ -14,13 +14,24 @@ pub fn init_data_dir(dir: Option<PathBuf>) {
     let _ = DATA_DIR.set(resolved);
 }
 
-pub fn routines_file_path() -> PathBuf {
-    let dir = DATA_DIR.get().cloned().unwrap_or_else(|| {
+pub fn data_dir() -> PathBuf {
+    DATA_DIR.get().cloned().unwrap_or_else(|| {
         dirs::config_dir()
             .unwrap_or_else(|| PathBuf::from("."))
             .join("imperial-chair")
-    });
-    dir.join("routines.json")
+    })
+}
+
+pub fn routines_file_path() -> PathBuf {
+    data_dir().join("routines.json")
+}
+
+pub fn sessions_file_path() -> PathBuf {
+    data_dir().join("sessions.json")
+}
+
+pub fn auth_file_path() -> PathBuf {
+    data_dir().join("auth.json")
 }
 
 pub fn load_routines() -> Vec<Routine> {

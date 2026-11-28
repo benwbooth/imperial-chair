@@ -1,3 +1,4 @@
+use crate::auth::{build_session_cookie, is_https_request, AuthManager, SESSION_TTL_SECS};
 use crate::ble::ChairController;
 use crate::sequencer::RoutineSequencer;
 use crate::storage;
@@ -6,37 +7,177 @@ use axum::{
         ws::{Message, WebSocket, WebSocketUpgrade},
         Request, State,
     },
-    http::{header, HeaderValue, StatusCode},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
 use imperial_protocol::{is_builtin_routine_id, AppSnapshot, ChairCommand, ClientAction};
+use serde::Deserialize;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 use tower_http::cors::CorsLayer;
 use tower_http::services::{ServeDir, ServeFile};
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 #[derive(Clone)]
 pub struct AppState {
     pub ctrl: Arc<ChairController>,
     pub seq: Arc<RoutineSequencer>,
+    pub auth: Arc<AuthManager>,
 }
 
 pub fn build_router(state: AppState, static_dir: PathBuf) -> Router {
     let index_html = static_dir.join("index.html");
     let spa_service = ServeDir::new(static_dir).fallback(ServeFile::new(index_html));
 
-    Router::new()
+    let protected = Router::new()
         .route("/ws", get(ws_handler))
         .route("/api/snapshot", get(get_snapshot))
         .route("/api/action", post(post_action))
+        .route("/api/auth/credentials", post(post_update_credentials))
+        .layer(middleware::from_fn_with_state(state.clone(), require_auth));
+
+    Router::new()
+        .route("/api/auth/me", get(get_auth_me))
+        .route("/api/auth/login", post(post_login))
+        .route("/api/auth/logout", post(post_logout))
+        .merge(protected)
         .fallback_service(spa_service)
         .layer(middleware::from_fn(no_stale_nix_cache))
         .layer(CorsLayer::permissive())
         .with_state(state)
+}
+
+async fn require_auth(
+    State(state): State<AppState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if state.auth.validate_headers(req.headers()).await.is_some() {
+        return next.run(req).await;
+    }
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(serde_json::json!({ "ok": false, "error": "Authentication required" })),
+    )
+        .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct LoginRequest {
+    username: String,
+    password: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct UpdateCredentialsRequest {
+    current_password: String,
+    new_username: String,
+    new_password: Option<String>,
+}
+
+async fn get_auth_me(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    let auth_enabled = state.auth.is_enabled().await;
+    let username = state.auth.validate_headers(&headers).await;
+    let authenticated = username.is_some();
+    Json(serde_json::json!({
+        "auth_enabled": auth_enabled,
+        "authenticated": authenticated,
+        "username": if auth_enabled { username } else { None },
+    }))
+}
+
+async fn post_login(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<LoginRequest>,
+) -> impl IntoResponse {
+    if !state.auth.is_enabled().await {
+        return (
+            StatusCode::OK,
+            HeaderMap::new(),
+            Json(serde_json::json!({ "ok": true, "username": "local" })),
+        );
+    }
+
+    if let Some(username) = state
+        .auth
+        .verify_credentials(&payload.username, &payload.password)
+        .await
+    {
+        let token = state.auth.create_session(username.clone()).await;
+        let cookie = build_session_cookie(&token, SESSION_TTL_SECS, is_https_request(&headers));
+        let mut resp_headers = HeaderMap::new();
+        if let Ok(val) = HeaderValue::from_str(&cookie) {
+            resp_headers.insert(header::SET_COOKIE, val);
+        }
+        info!("User '{username}' signed in");
+        return (
+            StatusCode::OK,
+            resp_headers,
+            Json(serde_json::json!({ "ok": true, "username": username })),
+        );
+    }
+
+    tokio::time::sleep(Duration::from_millis(450)).await;
+    warn!("Failed login attempt for username '{}'", payload.username.trim());
+    (
+        StatusCode::UNAUTHORIZED,
+        HeaderMap::new(),
+        Json(serde_json::json!({ "ok": false, "error": "Invalid username or password" })),
+    )
+}
+
+async fn post_update_credentials(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<UpdateCredentialsRequest>,
+) -> impl IntoResponse {
+    match state
+        .auth
+        .update_credentials(
+            &headers,
+            &payload.current_password,
+            &payload.new_username,
+            payload.new_password.as_deref(),
+        )
+        .await
+    {
+        Ok(username) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "ok": true, "username": username })),
+        ),
+        Err(e) => {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "ok": false, "error": e })),
+            )
+        }
+    }
+}
+
+async fn post_logout(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    state.auth.revoke_headers(&headers).await;
+    let cookie = build_session_cookie("", 0, is_https_request(&headers));
+    let mut resp_headers = HeaderMap::new();
+    if let Ok(val) = HeaderValue::from_str(&cookie) {
+        resp_headers.insert(header::SET_COOKIE, val);
+    }
+    (
+        StatusCode::OK,
+        resp_headers,
+        Json(serde_json::json!({ "ok": true })),
+    )
 }
 
 async fn no_stale_nix_cache(req: Request, next: Next) -> Response {
