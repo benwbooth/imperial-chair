@@ -2,6 +2,11 @@
 
 Cross-platform, mobile-friendly web app and custom routine sequencer for the **Infinity Ultra Imperial Syner-D** (`RT8801A` / `US047`, Rongtai `RTMSG` BLE protocol).
 
+The completed batch's [telemetry analysis](docs/telemetry-analysis.md) explains the
+decoder corrections and replay limits. Its [12 editable routine copies](docs/telemetry-routines.json)
+preserve the recorded timing and leave the original routines intact. These copies
+approximate exposed controls; they do not reproduce hidden firmware choreography.
+
 ## Warranty-Safety Architecture
 
 * **Zero hardware or firmware modifications:** Speaks the exact same standard BLE GATT control protocol as Rongtai's official mobile app.

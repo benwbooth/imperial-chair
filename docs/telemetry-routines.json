@@ -1,0 +1,3290 @@
+[
+  {
+    "id": "captured-auto-1-1795906442",
+    "name": "Telemetry: Morning",
+    "description": "Editable approximation from Morning (2992 samples, 22 unmapped bytes changed, manual techniques exposed). Stages are debounced and limited to 16. Track movement, separate lower speed, 3D depth and per-zone air choreography are not reproduced; lower technique 0 leaves the lower mechanism unchanged.",
+    "power_off_at_end": false,
+    "steps": [
+      {
+        "title": "Sync (4D 2 \u00b7 Track 88\u201398%)",
+        "duration_secs": 62,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "sync",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 2
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 122,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0 \u00b7 Track 65\u201389%)",
+        "duration_secs": 67,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Tap (4D 0)",
+        "duration_secs": 217,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "tap",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0 \u00b7 Track 65\u201389%)",
+        "duration_secs": 146,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Tap (4D 0)",
+        "duration_secs": 76,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "tap",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Tap (4D 0)",
+        "duration_secs": 257,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "tap",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0 \u00b7 Track 65\u201399%)",
+        "duration_secs": 122,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "wide",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0 \u00b7 Track 65\u201389%)",
+        "duration_secs": 67,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "wide",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Tap (4D 0)",
+        "duration_secs": 213,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "tap",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "wide",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0 \u00b7 Track 65\u201389%)",
+        "duration_secs": 123,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0 \u00b7 Track 65\u201389%)",
+        "duration_secs": 25,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Tap (4D 0)",
+        "duration_secs": 87,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "tap",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 41,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 132,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 2,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 35,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "medium",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 1,
+        "calf_rollers": 3
+      }
+    ]
+  },
+  {
+    "id": "captured-auto-2-1795908537",
+    "name": "Telemetry: Breathe",
+    "description": "Editable approximation from Breathe (2993 samples, 22 unmapped bytes changed, manual techniques exposed). Stages are debounced and limited to 16. Track movement, separate lower speed, 3D depth and per-zone air choreography are not reproduced; lower technique 0 leaves the lower mechanism unchanged.",
+    "power_off_at_end": false,
+    "steps": [
+      {
+        "title": "Knead (4D 0)",
+        "duration_secs": 125,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "knead",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "medium",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 1,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Bone Relax (4D 0)",
+        "duration_secs": 40,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "bone_relax",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Bone Relax (4D 0)",
+        "duration_secs": 72,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "bone_relax",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 2,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 38,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 1,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0 \u00b7 Track 65\u201384%)",
+        "duration_secs": 21,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 2,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Bone Relax (4D 0)",
+        "duration_secs": 822,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "bone_relax",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 1,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 25,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "medium",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 2,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 1)",
+        "duration_secs": 185,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "medium",
+          "speed": 1,
+          "strength_4d": 1
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 1,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Bone Relax (4D 0)",
+        "duration_secs": 70,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "bone_relax",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Bone Relax (4D 0)",
+        "duration_secs": 283,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "bone_relax",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 2,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0 \u00b7 Track 68\u201383%)",
+        "duration_secs": 18,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Bone Relax (4D 0)",
+        "duration_secs": 97,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "bone_relax",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      }
+    ]
+  },
+  {
+    "id": "captured-auto-3-1795910632",
+    "name": "Telemetry: Neck & Shoulder",
+    "description": "Editable approximation from Neck & Shoulder (2993 samples, 24 unmapped bytes changed, manual techniques exposed). Stages are debounced and limited to 16. Track movement, separate lower speed, 3D depth and per-zone air choreography are not reproduced; lower technique 0 leaves the lower mechanism unchanged.",
+    "power_off_at_end": false,
+    "steps": [
+      {
+        "title": "Knead (4D 2)",
+        "duration_secs": 88,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "knead",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 2
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 1,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 119,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0 \u00b7 Track 65\u201398%)",
+        "duration_secs": 153,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 3,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Knock (4D 0 \u00b7 Track 65\u201384%)",
+        "duration_secs": 81,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "knock",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Tap (4D 0)",
+        "duration_secs": 382,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "tap",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 123,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0 \u00b7 Track 65\u201398%)",
+        "duration_secs": 167,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 3,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Knock (4D 0 \u00b7 Track 65\u201389%)",
+        "duration_secs": 84,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "knock",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Tap (4D 0)",
+        "duration_secs": 387,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "tap",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 120,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0 \u00b7 Track 65\u201393%)",
+        "duration_secs": 89,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 3,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      }
+    ]
+  },
+  {
+    "id": "captured-auto-4-1795912728",
+    "name": "Telemetry: Extension",
+    "description": "Editable approximation from Extension (2994 samples, 22 unmapped bytes changed, manual techniques exposed). Stages are debounced and limited to 16. Track movement, separate lower speed, 3D depth and per-zone air choreography are not reproduced; lower technique 0 leaves the lower mechanism unchanged.",
+    "power_off_at_end": false,
+    "steps": [
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 147,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0 \u00b7 Track 65\u201398%)",
+        "duration_secs": 143,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 3,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Knock (4D 0 \u00b7 Track 65\u201384%)",
+        "duration_secs": 84,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "knock",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Tap (4D 0)",
+        "duration_secs": 173,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "tap",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Bone Relax (4D 0)",
+        "duration_secs": 187,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "bone_relax",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Bone Relax (4D 0)",
+        "duration_secs": 61,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "bone_relax",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 1,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 84,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 1,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 60,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 2,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 69,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 2,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 128,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0 \u00b7 Track 65\u201398%)",
+        "duration_secs": 151,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 3,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Knock (4D 0 \u00b7 Track 65\u201384%)",
+        "duration_secs": 82,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "knock",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Tap (4D 0)",
+        "duration_secs": 100,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "tap",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Bone Relax (4D 0)",
+        "duration_secs": 187,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "bone_relax",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 2,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 44,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 96,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 2,
+        "calf_rollers": 3
+      }
+    ]
+  },
+  {
+    "id": "captured-auto-5-1795914824",
+    "name": "Telemetry: Mid-day",
+    "description": "Editable approximation from Mid-day (2994 samples, 20 unmapped bytes changed, manual techniques exposed). Stages are debounced and limited to 16. Track movement, separate lower speed, 3D depth and per-zone air choreography are not reproduced; lower technique 0 leaves the lower mechanism unchanged.",
+    "power_off_at_end": false,
+    "steps": [
+      {
+        "title": "Knead & Rub (4D 2)",
+        "duration_secs": 149,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "knead_rub",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 2
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Bone Relax (4D 0)",
+        "duration_secs": 76,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "bone_relax",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 2,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0 \u00b7 Track 79\u201395%)",
+        "duration_secs": 48,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 1,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0 \u00b7 Track 79\u201397%)",
+        "duration_secs": 52,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 1,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Bone Relax (4D 0)",
+        "duration_secs": 62,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "bone_relax",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 1,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 407,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 179,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 2,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Bone Relax (4D 0)",
+        "duration_secs": 91,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "bone_relax",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0 \u00b7 Track 74\u201399%)",
+        "duration_secs": 88,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 1,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Bone Relax (4D 0)",
+        "duration_secs": 54,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "bone_relax",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 1,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Bone Relax (4D 0)",
+        "duration_secs": 93,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "bone_relax",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 1,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 47,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 2,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Bone Relax (4D 0)",
+        "duration_secs": 237,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "bone_relax",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0 \u00b7 Track 79\u201397%)",
+        "duration_secs": 67,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 122,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 1,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0 \u00b7 Track 82\u201396%)",
+        "duration_secs": 24,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      }
+    ]
+  },
+  {
+    "id": "captured-auto-6-1795916921",
+    "name": "Telemetry: Vigor",
+    "description": "Editable approximation from Vigor (2994 samples, 23 unmapped bytes changed, manual techniques exposed). Stages are debounced and limited to 16. Track movement, separate lower speed, 3D depth and per-zone air choreography are not reproduced; lower technique 0 leaves the lower mechanism unchanged.",
+    "power_off_at_end": false,
+    "steps": [
+      {
+        "title": "Shiatsu (4D 1)",
+        "duration_secs": 94,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "wide",
+          "speed": 2,
+          "strength_4d": 1
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 39,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 3,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 1 \u00b7 Track 66\u201398%)",
+        "duration_secs": 59,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "wide",
+          "speed": 3,
+          "strength_4d": 1
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 382,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 3,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 1,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 31,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 2,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 48,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 132,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 81,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "medium",
+          "speed": 2,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0 \u00b7 Track 65\u201389%)",
+        "duration_secs": 35,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "medium",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 2,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 153,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "medium",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 82,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 131,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 1,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Knead (4D 0)",
+        "duration_secs": 209,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "knead",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 2,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 1,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 62,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 3,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 2,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 1)",
+        "duration_secs": 59,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "wide",
+          "speed": 1,
+          "strength_4d": 1
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 1,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 199,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 3,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      }
+    ]
+  },
+  {
+    "id": "captured-auto-7-1795919018",
+    "name": "Telemetry: Back & Spine",
+    "description": "Editable approximation from Back & Spine (2993 samples, 22 unmapped bytes changed, manual techniques exposed). Stages are debounced and limited to 16. Track movement, separate lower speed, 3D depth and per-zone air choreography are not reproduced; lower technique 0 leaves the lower mechanism unchanged.",
+    "power_off_at_end": false,
+    "steps": [
+      {
+        "title": "Shiatsu (4D 1)",
+        "duration_secs": 234,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "medium",
+          "speed": 1,
+          "strength_4d": 1
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 1,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Knead (4D 2)",
+        "duration_secs": 106,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "knead",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 5,
+          "strength_4d": 2
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 1,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 121,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "medium",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 1,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 45,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 1)",
+        "duration_secs": 14,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "medium",
+          "speed": 1,
+          "strength_4d": 1
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 2,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 1)",
+        "duration_secs": 30,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "medium",
+          "speed": 1,
+          "strength_4d": 1
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 2)",
+        "duration_secs": 111,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "medium",
+          "speed": 1,
+          "strength_4d": 2
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 1,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 47,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 2,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 300,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Bone Relax (4D 2)",
+        "duration_secs": 18,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "bone_relax",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 4,
+          "strength_4d": 2
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Bone Relax (4D 1)",
+        "duration_secs": 150,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "bone_relax",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "medium",
+          "speed": 4,
+          "strength_4d": 1
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Sync (4D 1)",
+        "duration_secs": 132,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "sync",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "medium",
+          "speed": 1,
+          "strength_4d": 1
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 2,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 1)",
+        "duration_secs": 252,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "medium",
+          "speed": 1,
+          "strength_4d": 1
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 1,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Knead (4D 2)",
+        "duration_secs": 92,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "knead",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 5,
+          "strength_4d": 2
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 1,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 20,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "medium",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 1,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 123,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "medium",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      }
+    ]
+  },
+  {
+    "id": "captured-auto-8-1795921113",
+    "name": "Telemetry: Post Workout",
+    "description": "Editable approximation from Post Workout (2993 samples, 22 unmapped bytes changed, manual techniques exposed). Stages are debounced and limited to 16. Track movement, separate lower speed, 3D depth and per-zone air choreography are not reproduced; lower technique 0 leaves the lower mechanism unchanged.",
+    "power_off_at_end": false,
+    "steps": [
+      {
+        "title": "Bone Relax (4D 2)",
+        "duration_secs": 211,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "bone_relax",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "medium",
+          "speed": 3,
+          "strength_4d": 2
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0 \u00b7 Track 65\u201391%)",
+        "duration_secs": 56,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 1,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Bone Relax (4D 0 \u00b7 Track 65\u201390%)",
+        "duration_secs": 66,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "bone_relax",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 1,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Bone Relax (4D 0 \u00b7 Track 65\u201390%)",
+        "duration_secs": 158,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "bone_relax",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 1,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 1 \u00b7 Track 65\u201388%)",
+        "duration_secs": 59,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "wide",
+          "speed": 1,
+          "strength_4d": 1
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 2,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0 \u00b7 Track 75\u201394%)",
+        "duration_secs": 39,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 64,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 2,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Knead (4D 1)",
+        "duration_secs": 35,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "knead",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "wide",
+          "speed": 3,
+          "strength_4d": 1
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 2,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Knead (4D 1)",
+        "duration_secs": 244,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "knead",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "wide",
+          "speed": 3,
+          "strength_4d": 1
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Knead (4D 1)",
+        "duration_secs": 235,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "knead",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "wide",
+          "speed": 3,
+          "strength_4d": 1
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Knead (4D 1)",
+        "duration_secs": 104,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "knead",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "wide",
+          "speed": 3,
+          "strength_4d": 1
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 1,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Knead (4D 1)",
+        "duration_secs": 115,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "knead",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "wide",
+          "speed": 3,
+          "strength_4d": 1
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 1,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Knead (4D 0 \u00b7 Track 71\u201397%)",
+        "duration_secs": 113,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "knead",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 2,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 1 \u00b7 Track 66\u201388%)",
+        "duration_secs": 52,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "wide",
+          "speed": 1,
+          "strength_4d": 1
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 2,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0 \u00b7 Track 66\u201390%)",
+        "duration_secs": 122,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Bone Relax (4D 0)",
+        "duration_secs": 122,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "bone_relax",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      }
+    ]
+  },
+  {
+    "id": "captured-auto-9-1795923209",
+    "name": "Telemetry: Night",
+    "description": "Editable approximation from Night (2991 samples, 22 unmapped bytes changed, manual techniques exposed). Stages are debounced and limited to 16. Track movement, separate lower speed, 3D depth and per-zone air choreography are not reproduced; lower technique 0 leaves the lower mechanism unchanged.",
+    "power_off_at_end": false,
+    "steps": [
+      {
+        "title": "Shiatsu (4D 1)",
+        "duration_secs": 170,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "wide",
+          "speed": 3,
+          "strength_4d": 1
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 44,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 2,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 73,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 1,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 13,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 3,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 2,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 874,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 3,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 1,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 1 \u00b7 Track 67\u201388%)",
+        "duration_secs": 16,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "wide",
+          "speed": 1,
+          "strength_4d": 1
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 1,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0 \u00b7 Track 66\u201388%)",
+        "duration_secs": 15,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 1,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 1 \u00b7 Track 67\u201388%)",
+        "duration_secs": 16,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "wide",
+          "speed": 1,
+          "strength_4d": 1
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 1,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0 \u00b7 Track 66\u201389%)",
+        "duration_secs": 29,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 2,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Tap (4D 0)",
+        "duration_secs": 134,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "tap",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 2,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 1,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 1)",
+        "duration_secs": 35,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "wide",
+          "speed": 1,
+          "strength_4d": 1
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 2,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 1)",
+        "duration_secs": 269,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "wide",
+          "speed": 1,
+          "strength_4d": 1
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 21,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Knead (4D 1)",
+        "duration_secs": 27,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "knead",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "medium",
+          "speed": 2,
+          "strength_4d": 1
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 1)",
+        "duration_secs": 45,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "medium",
+          "speed": 1,
+          "strength_4d": 1
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 2)",
+        "duration_secs": 13,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "medium",
+          "speed": 1,
+          "strength_4d": 2
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      }
+    ]
+  },
+  {
+    "id": "captured-auto-10-1795925305",
+    "name": "Telemetry: Rest & Restore",
+    "description": "Editable approximation from Rest & Restore (2992 samples, 22 unmapped bytes changed, manual techniques exposed). Stages are debounced and limited to 16. Track movement, separate lower speed, 3D depth and per-zone air choreography are not reproduced; lower technique 0 leaves the lower mechanism unchanged.",
+    "power_off_at_end": false,
+    "steps": [
+      {
+        "title": "Shiatsu (4D 2)",
+        "duration_secs": 70,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "medium",
+          "speed": 1,
+          "strength_4d": 2
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 1,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0 \u00b7 Track 69\u2013100%)",
+        "duration_secs": 43,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0 \u00b7 Track 65\u201398%)",
+        "duration_secs": 154,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 3,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Knock (4D 0 \u00b7 Track 65\u201384%)",
+        "duration_secs": 77,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "knock",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Tap (4D 0)",
+        "duration_secs": 145,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "tap",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0 \u00b7 Track 70\u2013100%)",
+        "duration_secs": 38,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0 \u00b7 Track 65\u201398%)",
+        "duration_secs": 153,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 3,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Knock (4D 0 \u00b7 Track 65\u201384%)",
+        "duration_secs": 81,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "knock",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Tap (4D 0)",
+        "duration_secs": 326,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "tap",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0 \u00b7 Track 78\u2013100%)",
+        "duration_secs": 31,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0 \u00b7 Track 65\u201398%)",
+        "duration_secs": 157,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 3,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Knock (4D 0 \u00b7 Track 65\u201384%)",
+        "duration_secs": 77,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "knock",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Tap (4D 0)",
+        "duration_secs": 150,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "tap",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0 \u00b7 Track 70\u2013100%)",
+        "duration_secs": 39,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0 \u00b7 Track 65\u201398%)",
+        "duration_secs": 164,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 3,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Knock (4D 0 \u00b7 Track 65\u201384%)",
+        "duration_secs": 88,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "knock",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      }
+    ]
+  },
+  {
+    "id": "captured-auto-11-1795927400",
+    "name": "Telemetry: Waist & Glutes",
+    "description": "Editable approximation from Waist & Glutes (2995 samples, 22 unmapped bytes changed, manual techniques exposed). Stages are debounced and limited to 16. Track movement, separate lower speed, 3D depth and per-zone air choreography are not reproduced; lower technique 0 leaves the lower mechanism unchanged.",
+    "power_off_at_end": false,
+    "steps": [
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 80,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Bone Relax (4D 0)",
+        "duration_secs": 174,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "bone_relax",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Knock (4D 1)",
+        "duration_secs": 84,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "knock",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "medium",
+          "speed": 4,
+          "strength_4d": 1
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Bone Relax (4D 0)",
+        "duration_secs": 113,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "bone_relax",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 134,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Bone Relax (4D 0)",
+        "duration_secs": 176,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "bone_relax",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Knock (4D 1)",
+        "duration_secs": 86,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "knock",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "medium",
+          "speed": 4,
+          "strength_4d": 1
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Bone Relax (4D 0)",
+        "duration_secs": 110,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "bone_relax",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 131,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Bone Relax (4D 0)",
+        "duration_secs": 177,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "bone_relax",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Knock (4D 1)",
+        "duration_secs": 84,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "knock",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "medium",
+          "speed": 4,
+          "strength_4d": 1
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Bone Relax (4D 0)",
+        "duration_secs": 77,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "bone_relax",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Knock (4D 0)",
+        "duration_secs": 219,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "knock",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 4,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Knead (4D 0)",
+        "duration_secs": 54,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "knead",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 2,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 1,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 52,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      },
+      {
+        "title": "Shiatsu (4D 0)",
+        "duration_secs": 45,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "shiatsu",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 3,
+        "calf_rollers": 3
+      }
+    ]
+  },
+  {
+    "id": "captured-auto-199-1795929497",
+    "name": "Telemetry: Demo",
+    "description": "Editable approximation from Demo (807 samples, 8 unmapped bytes changed, manual techniques exposed). Stages are debounced and limited to 16. Track movement, separate lower speed, 3D depth and per-zone air choreography are not reproduced; lower technique 0 leaves the lower mechanism unchanged.",
+    "power_off_at_end": false,
+    "steps": [
+      {
+        "title": "Bone Relax (4D 0 \u00b7 Track 94\u201398%)",
+        "duration_secs": 482,
+        "mode": {
+          "kind": "manual",
+          "upper_technique": "bone_relax",
+          "lower_technique": null,
+          "focus_zone": "whole",
+          "width": "narrow",
+          "speed": 1,
+          "strength_4d": 0
+        },
+        "zero_gravity": 0,
+        "heat_back": 0,
+        "heat_foot": 0,
+        "air_all": 0,
+        "foot_rollers": 0,
+        "calf_rollers": 0
+      }
+    ]
+  }
+]

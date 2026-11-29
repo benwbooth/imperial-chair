@@ -679,6 +679,9 @@ impl CaptureEngine {
     pub async fn retransform_capture(&self, capture_id: &str) -> Result<(), String> {
         let mut rec = storage::load_capture(capture_id)?;
         let routine = capture_to_routine(&rec);
+        if routine.steps.is_empty() {
+            return Err("Capture has no convertible active massage frames".into());
+        }
         rec.generated_routine_id = Some(routine.id.clone());
         storage::save_capture(&rec)?;
         Self::upsert_generated_routine(&self.ctrl, routine).await?;
@@ -766,9 +769,13 @@ impl CaptureEngine {
     ) -> Result<(), String> {
         let mut rec = acc.into_record();
         let routine = capture_to_routine(&rec);
-        rec.generated_routine_id = Some(routine.id.clone());
+        if !routine.steps.is_empty() {
+            rec.generated_routine_id = Some(routine.id.clone());
+        }
         storage::save_capture(&rec)?;
-        Self::upsert_generated_routine(ctrl, routine).await?;
+        if !routine.steps.is_empty() {
+            Self::upsert_generated_routine(ctrl, routine).await?;
+        }
         let summaries = storage::load_capture_summaries();
         {
             let mut snap = ctrl.snapshot.write().await;

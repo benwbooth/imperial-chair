@@ -158,19 +158,22 @@ pub fn compute_unmapped_byte_deltas(payloads: &[Vec<u8>]) -> Vec<UnmappedByteDel
 }
 
 pub fn decode_upper_mode(code: u8) -> Option<MassageTechnique> {
+    // Vendor StandardBleOrderConsumer reads byte 18 as the skill value.
+    // Values match the skill portion of our Standard.json 0x2040+N commands,
+    // not the ordinal position in the Rust enum. See docs/telemetry-analysis.md.
     match code {
         1 => Some(MassageTechnique::Knead),
-        2 => Some(MassageTechnique::Tap),
-        3 => Some(MassageTechnique::Knock),
-        4 => Some(MassageTechnique::Shiatsu),
+        2 => Some(MassageTechnique::KneadReverse),
+        3 => Some(MassageTechnique::Tap),
+        4 => Some(MassageTechnique::Knock),
         5 => Some(MassageTechnique::Sync),
-        6 => Some(MassageTechnique::Shiatsu4D),
-        7 => Some(MassageTechnique::KneadReverse),
-        8 => Some(MassageTechnique::KneadRub),
-        9 => Some(MassageTechnique::TappingRhythm),
-        10 => Some(MassageTechnique::TappingVariable),
-        11 => Some(MassageTechnique::Tuina),
-        12 => Some(MassageTechnique::BoneRelax),
+        7 => Some(MassageTechnique::KneadRub),
+        10 => Some(MassageTechnique::Shiatsu),
+        11 => Some(MassageTechnique::BoneRelax),
+        13 => Some(MassageTechnique::TappingRhythm),
+        14 => Some(MassageTechnique::Tuina),
+        25 => Some(MassageTechnique::TappingVariable),
+        26 => Some(MassageTechnique::Shiatsu4D),
         _ => None,
     }
 }
@@ -178,9 +181,9 @@ pub fn decode_upper_mode(code: u8) -> Option<MassageTechnique> {
 pub fn decode_lower_mode(code: u8) -> Option<LowerMechTechnique> {
     match code {
         1 => Some(LowerMechTechnique::Knead),
-        2 => Some(LowerMechTechnique::Tap),
-        3 => Some(LowerMechTechnique::Knock),
-        4 => Some(LowerMechTechnique::Sync),
+        3 => Some(LowerMechTechnique::Tap),
+        4 => Some(LowerMechTechnique::Knock),
+        5 => Some(LowerMechTechnique::Sync),
         _ => None,
     }
 }
@@ -202,17 +205,8 @@ fn decode_width(code: u8) -> MassageWidth {
 }
 
 fn effective_air_level(st: &ChairStatus) -> u8 {
-    if st.air_all_level > 0 {
-        st.air_all_level.min(5)
-    } else {
-        st.air_shoulder_level
-            .max(st.air_arm_level)
-            .max(st.air_back_level)
-            .max(st.air_hip_level)
-            .max(st.air_leg_level)
-            .max(st.air_foot_level)
-            .min(5)
-    }
+    // Per-zone pressure cannot be reproduced with one global strength command.
+    st.air_all_level.min(5)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -238,8 +232,8 @@ impl PhaseSignature {
             lower_mode: st.lower_manual_mode,
             focus_zone: st.upper_focus_zone,
             width: st.width_level,
-            speed: st.upper_speed.max(st.lower_speed),
-            strength_4d: st.strength_4d.max(st.strength_3d),
+            speed: st.upper_speed,
+            strength_4d: st.strength_4d,
             zero_gravity: st.zero_gravity.min(2),
             heat_back: st.heat_back.max(st.heat_all).min(3),
             heat_foot: st.heat_foot.min(3),
@@ -267,33 +261,24 @@ fn build_raw_phases(frames: &[CapturedFrame]) -> Vec<RawPhase> {
         return Vec::new();
     }
 
-    // If real active massage frames exist, exclude initial/final auto-adjust & shoulder-scan frames
+    // Exclude initial/final auto-adjust & shoulder-scan frames
     // so extracted routine stages start cleanly at massage time 00:00.
     // On RT8801A, running_state is 2 or 3 during active massage (0=standby, 1=resetting).
-    let has_active_massage = frames.iter().any(|f| {
-        f.status.powered_on
-            && !f.status.paused
-            && f.status.running_state >= 2
-            && f.status.shoulder_scanning == 0
-            && f.status.shoulder_adjust_countdown == 0
-    });
-
     let mut spans: Vec<RawPhase> = Vec::new();
     for i in 0..frames.len() {
         let st = &frames[i].status;
         if !st.powered_on || st.paused {
             continue;
         }
-        if has_active_massage
-            && (st.running_state < 2
-                || st.shoulder_scanning > 0
-                || st.shoulder_adjust_countdown > 0)
-        {
+        if st.running_state < 2 || st.shoulder_scanning > 0 || st.shoulder_adjust_countdown > 0 {
             continue;
         }
         let sig = PhaseSignature::from_status(st);
         let dt = if i + 1 < frames.len() {
-            frames[i + 1].t_ms.saturating_sub(frames[i].t_ms).clamp(600, 15_000)
+            frames[i + 1]
+                .t_ms
+                .saturating_sub(frames[i].t_ms)
+                .min(15_000)
         } else {
             600
         };
@@ -373,16 +358,22 @@ fn tech_short_name(t: MassageTechnique) -> &'static str {
 /// Transforms a captured telemetry log into an editable Custom Routine.
 pub fn capture_to_routine(rec: &CaptureRecord) -> Routine {
     let phases = build_raw_phases(&rec.frames);
-    let routine_id = if rec.program_id > 0 {
-        format!("captured-auto-{}", rec.program_id)
-    } else {
-        format!("captured-{}", rec.id)
-    };
+    // Each recording gets its own copy; never replace another recording or a built-in.
+    let routine_id = format!("captured-{}", rec.id);
 
     let mut steps = Vec::new();
-    for (idx, p) in phases.iter().enumerate() {
-        let mins = ((p.duration_ms + 30_000) / 60_000).max(1) as u32;
-        let walk_suffix = if p.max_walk > 0 {
+    let mut elapsed_ms = 0;
+    let mut elapsed_secs = 0;
+    for p in &phases {
+        // Round cumulative timestamps once, avoiding per-frame or per-minute inflation.
+        elapsed_ms += p.duration_ms;
+        let rounded_secs = (elapsed_ms + 500) / 1000;
+        let duration_secs = rounded_secs.saturating_sub(elapsed_secs) as u32;
+        elapsed_secs = rounded_secs;
+        if duration_secs == 0 {
+            continue;
+        }
+        let walk_suffix = if p.max_walk <= 100 && p.min_walk <= 100 && p.max_walk > 0 {
             format!(" · Track {}–{}%", p.min_walk, p.max_walk)
         } else {
             String::new()
@@ -403,38 +394,19 @@ pub fn capture_to_routine(rec: &CaptureRecord) -> Routine {
                     speed,
                     strength_4d,
                 },
-                format!("{} (4D {}{walk_suffix})", tech_short_name(upper_tech), strength_4d),
-            )
-        } else if rec.program_id > 0 {
-            (
-                StepMode::Auto {
-                    program_id: rec.program_id,
-                },
                 format!(
-                    "{} Phase {} (ZG {} · Air {}{walk_suffix})",
-                    rec.program_name,
-                    idx + 1,
-                    p.sig.zero_gravity,
-                    p.sig.air_all
+                    "{} (4D {}{walk_suffix})",
+                    tech_short_name(upper_tech),
+                    strength_4d
                 ),
             )
         } else {
-            (
-                StepMode::Manual {
-                    upper_technique: MassageTechnique::Knead,
-                    lower_technique: Some(LowerMechTechnique::Knead),
-                    focus_zone: FocusZone::Whole,
-                    width: MassageWidth::Medium,
-                    speed: p.sig.speed.clamp(1, 5),
-                    strength_4d: p.sig.strength_4d.clamp(1, 5),
-                },
-                format!("Captured Phase {}{walk_suffix}", idx + 1),
-            )
+            continue;
         };
 
         steps.push(RoutineStep {
             title,
-            duration_secs: mins * 60,
+            duration_secs,
             mode,
             zero_gravity: p.sig.zero_gravity,
             heat_back: p.sig.heat_back,
@@ -445,40 +417,35 @@ pub fn capture_to_routine(rec: &CaptureRecord) -> Routine {
         });
     }
 
-    if steps.is_empty() {
-        let fallback_mins = ((rec.duration_secs + 59) / 60).max(1);
-        steps.push(RoutineStep {
-            title: rec.program_name.clone(),
-            duration_secs: fallback_mins * 60,
-            mode: if rec.program_id > 0 {
-                StepMode::Auto {
+    // Unknown techniques cannot be translated into manual commands. A single native
+    // program stage is preferable to repeatedly restarting it for invented phases.
+    if !phases.is_empty()
+        && phases
+            .iter()
+            .any(|p| decode_upper_mode(p.sig.upper_mode).is_none())
+    {
+        steps.clear();
+        if rec.program_id > 0 {
+            steps.push(RoutineStep {
+                title: format!("{} — native program (unmapped telemetry)", rec.program_name),
+                duration_secs: elapsed_secs.max(1) as u32,
+                mode: StepMode::Auto {
                     program_id: rec.program_id,
-                }
-            } else {
-                StepMode::Manual {
-                    upper_technique: MassageTechnique::Knead,
-                    lower_technique: Some(LowerMechTechnique::Knead),
-                    focus_zone: FocusZone::Whole,
-                    width: MassageWidth::Medium,
-                    speed: 3,
-                    strength_4d: 3,
-                }
-            },
-            zero_gravity: 1,
-            heat_back: 2,
-            heat_foot: 1,
-            air_all: 3,
-            foot_rollers: 2,
-            calf_rollers: 2,
-        });
+                },
+                zero_gravity: phases[0].sig.zero_gravity,
+                heat_back: phases[0].sig.heat_back,
+                heat_foot: phases[0].sig.heat_foot,
+                air_all: phases[0].sig.air_all,
+                foot_rollers: phases[0].sig.foot_rollers,
+                calf_rollers: phases[0].sig.calf_rollers,
+            });
+        }
     }
 
     let desc = format!(
-        "Captured from {} ({} samples, track {}–{}%, {} hidden firmware bytes changed{}).",
+        "Editable approximation from {} ({} samples, {} unmapped bytes changed{}). Stages are debounced and limited to 16. Track movement, separate lower speed, 3D depth and per-zone air choreography are not reproduced; lower technique 0 leaves the lower mechanism unchanged.",
         rec.program_name,
         rec.sample_count,
-        rec.min_walk_pct,
-        rec.max_walk_pct,
         rec.unmapped_byte_changes.len(),
         if rec.exposed_manual_telemetry {
             ", manual techniques exposed"
@@ -489,7 +456,7 @@ pub fn capture_to_routine(rec: &CaptureRecord) -> Routine {
 
     Routine {
         id: routine_id,
-        name: format!("Captured: {}", rec.program_name),
+        name: format!("Telemetry: {}", rec.program_name),
         description: desc,
         power_off_at_end: false,
         steps,
@@ -520,6 +487,110 @@ pub fn record_unmapped_bytes(map: &mut BTreeMap<usize, Vec<u8>>, payload: &[u8])
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn record(frames: Vec<CapturedFrame>) -> CaptureRecord {
+        CaptureRecord {
+            id: "timing".into(),
+            program_id: 3,
+            program_name: "Neck & Shoulder".into(),
+            started_at_ms: 0,
+            duration_secs: 60,
+            sample_count: frames.len() as u32,
+            exposed_manual_telemetry: true,
+            min_walk_pct: 0,
+            max_walk_pct: 100,
+            unmapped_byte_changes: Vec::new(),
+            frames,
+            generated_routine_id: None,
+        }
+    }
+
+    #[test]
+    fn dense_samples_do_not_inflate_time_and_empty_scans_do_not_invent_a_massage() {
+        let frames = (0..600)
+            .map(|i| CapturedFrame {
+                t_ms: i * 100,
+                status: mk_status(if i < 233 { 10 } else { 5 }, 0, 0, 50),
+                raw_hex: String::new(),
+            })
+            .collect();
+        let mut rec = record(frames);
+        let routine = capture_to_routine(&rec);
+        assert_eq!(routine.total_secs(), 61); // 59.9s plus the 600ms final sample tail
+        assert_eq!(routine.steps[0].duration_secs, 23);
+        assert!(matches!(
+            routine.steps[0].mode,
+            StepMode::Manual {
+                upper_technique: MassageTechnique::Shiatsu,
+                ..
+            }
+        ));
+        for frame in &mut rec.frames {
+            frame.status.shoulder_scanning = 1;
+        }
+        assert!(capture_to_routine(&rec).steps.is_empty());
+    }
+
+    #[test]
+    fn unknown_skill_uses_one_native_program_and_recordings_have_distinct_ids() {
+        let frames = (0..60)
+            .map(|i| CapturedFrame {
+                t_ms: i * 1000,
+                status: mk_status(if i < 30 { 1 } else { 255 }, 0, 0, 50),
+                raw_hex: String::new(),
+            })
+            .collect();
+        let mut rec = record(frames);
+        let routine = capture_to_routine(&rec);
+        assert_eq!(routine.steps.len(), 1);
+        assert_eq!(routine.total_secs(), 60);
+        assert!(matches!(
+            routine.steps[0].mode,
+            StepMode::Auto { program_id: 3 }
+        ));
+        rec.id = "another-recording".into();
+        assert_ne!(routine.id, capture_to_routine(&rec).id);
+        rec.program_id = 0;
+        assert!(capture_to_routine(&rec).steps.is_empty());
+    }
+
+    #[test]
+    fn telemetry_skill_codes_round_trip_to_runtime_commands() {
+        use crate::commands::ChairCommand;
+        for code in [1, 2, 3, 4, 5, 7, 10, 11, 13, 14, 25, 26] {
+            let technique = decode_upper_mode(code).unwrap();
+            assert_eq!(
+                ChairCommand::UpperTechnique { technique }.to_key_code(),
+                Some(0x2040 + code as u16)
+            );
+        }
+        for code in [1, 3, 4, 5] {
+            let technique = decode_lower_mode(code).unwrap();
+            assert_eq!(
+                ChairCommand::LowerTechnique { technique }.to_key_code(),
+                Some(0x2080 + code as u16)
+            );
+        }
+        assert_eq!(decode_upper_mode(6), None);
+        assert_eq!(decode_upper_mode(0), None);
+        assert_eq!(decode_lower_mode(2), None);
+    }
+
+    #[test]
+    fn independent_fields_do_not_raise_upper_pressure_or_global_air() {
+        let st = ChairStatus {
+            upper_speed: 1,
+            lower_speed: 5,
+            strength_4d: 0,
+            strength_3d: 5,
+            air_shoulder_level: 5,
+            ..Default::default()
+        };
+        let sig = PhaseSignature::from_status(&st);
+        assert_eq!(sig.speed, 1);
+        assert_eq!(sig.strength_4d, 0);
+        assert_eq!(sig.air_all, 0);
+    }
 
     fn mk_status(mode: u8, zg: u8, air: u8, walk: u8) -> ChairStatus {
         ChairStatus {
@@ -560,11 +631,11 @@ mod tests {
                 raw_hex: String::new(),
             });
         }
-        // Phase 2: 4 minutes of 4D Shiatsu (mode=6)
+        // Phase 2: 4 minutes of 4D Shiatsu (mode=26)
         for s in 183..423 {
             frames.push(CapturedFrame {
                 t_ms: s * 1000,
-                status: mk_status(6, 2, 5, 70),
+                status: mk_status(26, 2, 5, 70),
                 raw_hex: String::new(),
             });
         }
@@ -588,9 +659,9 @@ mod tests {
         };
 
         let routine = capture_to_routine(&rec);
-        assert_eq!(routine.id, "captured-auto-3");
+        assert_eq!(routine.id, "captured-test-cap");
         assert_eq!(routine.steps.len(), 2);
-        assert_eq!(routine.steps[0].duration_secs, 3 * 60);
+        assert_eq!(routine.steps[0].duration_secs, 183);
         assert_eq!(routine.steps[1].duration_secs, 4 * 60);
         assert!(matches!(
             routine.steps[0].mode,
