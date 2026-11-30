@@ -471,6 +471,43 @@ fn build_raw_phases(frames: &[CapturedFrame], air: &[(u64, [bool; 5])]) -> Vec<R
     merged
 }
 
+fn lower_short_name(t: LowerMechTechnique) -> &'static str {
+    match t {
+        LowerMechTechnique::Knead => "Knead",
+        LowerMechTechnique::Tap => "Tap",
+        LowerMechTechnique::Knock => "Knock",
+        LowerMechTechnique::Sync => "Sync",
+    }
+}
+
+/// Built-in programs never report their lower-mech technique (byte 19 stays 0), and no live
+/// telemetry separates the lower mech from the upper (lower-mech probe, 2026-11-30). This fills
+/// it in from the owner's manual program descriptions (pp. 12–13):
+/// - Neck & Shoulder targets neck, shoulders and upper back only → lower mech off.
+/// - Night ("mild") and Rest & Restore ("light kneading on the back, waist and hips") → Knead.
+/// - Everything else uses both mechs "in choreographed rhythm" (Syner-D, p. 14) → the lower
+///   mech mirrors the stage's upper technique family.
+pub fn infer_lower_from_manual(program_id: u8, upper: MassageTechnique) -> Option<LowerMechTechnique> {
+    match program_id {
+        0 | 3 => None,
+        9 | 10 => Some(LowerMechTechnique::Knead),
+        _ => Some(match upper {
+            MassageTechnique::Tap | MassageTechnique::TappingRhythm | MassageTechnique::TappingVariable => {
+                LowerMechTechnique::Tap
+            }
+            MassageTechnique::Knock => LowerMechTechnique::Knock,
+            MassageTechnique::Sync => LowerMechTechnique::Sync,
+            MassageTechnique::Knead
+            | MassageTechnique::KneadReverse
+            | MassageTechnique::KneadRub
+            | MassageTechnique::Shiatsu
+            | MassageTechnique::Shiatsu4D
+            | MassageTechnique::Tuina
+            | MassageTechnique::BoneRelax => LowerMechTechnique::Knead,
+        }),
+    }
+}
+
 fn tech_short_name(t: MassageTechnique) -> &'static str {
     match t {
         MassageTechnique::Knead => "Knead",
@@ -514,7 +551,18 @@ pub fn capture_to_routine(rec: &CaptureRecord) -> Routine {
         };
 
         let (mode, title) = if let Some(upper_tech) = decode_upper_mode(p.sig.upper_mode) {
-            let lower_tech = decode_lower_mode(p.sig.lower_mode);
+            let reported_lower = decode_lower_mode(p.sig.lower_mode);
+            let inferred_lower = if reported_lower.is_none() {
+                infer_lower_from_manual(rec.program_id, upper_tech)
+            } else {
+                None
+            };
+            let lower_tech = reported_lower.or(inferred_lower);
+            let lower_suffix = match (reported_lower, inferred_lower) {
+                (Some(l), _) => format!(" + Lower {}", lower_short_name(l)),
+                (None, Some(l)) => format!(" + Lower {} (inferred)", lower_short_name(l)),
+                _ => String::new(),
+            };
             let zone = decode_focus_zone(p.sig.focus_zone);
             let width = decode_width(p.sig.width);
             let speed = p.sig.speed.clamp(1, 5);
@@ -529,7 +577,7 @@ pub fn capture_to_routine(rec: &CaptureRecord) -> Routine {
                     strength_4d,
                 },
                 format!(
-                    "{} (4D {}{walk_suffix})",
+                    "{}{lower_suffix} (4D {}{walk_suffix})",
                     tech_short_name(upper_tech),
                     strength_4d
                 ),
@@ -579,7 +627,7 @@ pub fn capture_to_routine(rec: &CaptureRecord) -> Routine {
     }
 
     let desc = format!(
-        "Editable approximation from {} ({} samples, {} unmapped bytes changed{}). Stages are debounced and limited to 16. Airbag zones are those that inflated during each stage (the chair cycles them itself); track movement, separate lower speed and 3D depth are not reproduced; lower technique 0 leaves the lower mechanism unchanged.",
+        "Editable approximation from {} ({} samples, {} unmapped bytes changed{}). Stages are debounced and limited to 16. Airbag zones are those that inflated during each stage (the chair cycles them itself). Built-ins don't report the lower mech, so stages marked '(inferred)' take it from the owner's manual descriptions; track movement, separate lower speed and 3D depth are not reproduced; lower technique 0 leaves the lower mechanism unchanged.",
         rec.program_name,
         rec.sample_count,
         rec.unmapped_byte_changes.len(),
@@ -944,5 +992,19 @@ mod toggle_tests {
         assert!(!command_already_active(&st, &ChairCommand::LowerTechnique { technique: LowerMechTechnique::Knead }));
         st.powered_on = false;
         assert!(!command_already_active(&st, &ChairCommand::UpperTechnique { technique: MassageTechnique::Knead }));
+    }
+}
+
+#[cfg(test)]
+mod lower_inference_tests {
+    use super::*;
+
+    #[test]
+    fn lower_mech_follows_manual_descriptions() {
+        assert_eq!(infer_lower_from_manual(3, MassageTechnique::Knead), None);
+        assert_eq!(infer_lower_from_manual(10, MassageTechnique::Tap), Some(LowerMechTechnique::Knead));
+        assert_eq!(infer_lower_from_manual(11, MassageTechnique::Knock), Some(LowerMechTechnique::Knock));
+        assert_eq!(infer_lower_from_manual(11, MassageTechnique::BoneRelax), Some(LowerMechTechnique::Knead));
+        assert_eq!(infer_lower_from_manual(6, MassageTechnique::TappingVariable), Some(LowerMechTechnique::Tap));
     }
 }
