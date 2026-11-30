@@ -709,6 +709,17 @@ impl CaptureEngine {
     /// every status frame with a label per step, so the undocumented live bytes (9–11, 48–51,
     /// 68–79) can be matched to the hardware that moved. Takes ~11 minutes.
     pub async fn start_probe(self: &Arc<Self>) -> Result<(), String> {
+        self.start_probe_plan(probe_plan(), "Telemetry map probe").await
+    }
+
+    /// Lower-mech probe: each lower technique alone at two speeds, then a power cycle so the
+    /// lower mech is really stopped, then upper techniques alone. Looks for bytes that only
+    /// respond to the lower mech. Takes ~12 minutes.
+    pub async fn start_lower_probe(self: &Arc<Self>) -> Result<(), String> {
+        self.start_probe_plan(lower_mech_probe_plan(), "Lower-mech probe").await
+    }
+
+    async fn start_probe_plan(self: &Arc<Self>, plan: Vec<ProbeStep>, name: &'static str) -> Result<(), String> {
         {
             let snap = self.ctrl.snapshot.read().await;
             if snap.read_only {
@@ -724,20 +735,19 @@ impl CaptureEngine {
         let engine = Arc::clone(self);
         let stop = Arc::clone(&self.stop_flag);
         let handle = tokio::spawn(async move {
-            let plan = probe_plan();
             let total = plan.len();
             let mut acc = LiveAccumulator::new(0);
             acc.id_prefix = "probe";
             let mut rx = engine.ctrl.telemetry_tx.subscribe();
             let mut pinch_aborted = false;
             let mut last_skip_sent: Option<Instant> = None;
-            info!("Starting telemetry-map probe ({total} steps)");
+            info!("Starting {name} ({total} steps)");
 
             'steps: for (idx, step) in plan.iter().enumerate() {
                 if stop.load(Ordering::SeqCst) {
                     break;
                 }
-                acc.program_name = format!("Telemetry map · {}", step.label);
+                acc.program_name = format!("{name} · {}", step.label);
                 engine
                     .publish_live_state("probe", &acc, &[], idx, total, step.hold_secs, false, false, 0, 0, Some(0))
                     .await;
@@ -801,7 +811,7 @@ impl CaptureEngine {
             } else if !engine.ctrl.snapshot.read().await.read_only {
                 let _ = engine.ctrl.send_command(ChairCommand::Power { on: false }).await;
             }
-            acc.program_name = "Telemetry map probe".into();
+            acc.program_name = name.into();
             if acc.sample_count > 0 {
                 let rec = acc.into_record();
                 match storage::save_capture(&rec) {
@@ -1030,5 +1040,68 @@ fn probe_plan() -> Vec<ProbeStep> {
         hold_secs: 40,
         end: vec![],
     });
+    plan
+}
+
+/// Lower mech alone (two speeds per technique), power cycle to stop it, then upper alone.
+/// The first probe's "upper reference" still had the lower mech selected (byte 19 stayed 5).
+fn lower_mech_probe_plan() -> Vec<ProbeStep> {
+    use imperial_protocol::MechSelector;
+    let mut plan = vec![ProbeStep {
+        label: "Baseline (powered on, idle)".into(),
+        start: vec![ChairCommand::Power { on: true }],
+        hold_secs: 15,
+        end: vec![],
+    }];
+    let lowers = [
+        (LowerMechTechnique::Knead, "Knead"),
+        (LowerMechTechnique::Tap, "Tap"),
+        (LowerMechTechnique::Knock, "Knock"),
+        (LowerMechTechnique::Sync, "Sync"),
+    ];
+    for (technique, name) in lowers {
+        for level in [1u8, 5] {
+            plan.push(ProbeStep {
+                label: format!("Lower only: {name} speed {level}"),
+                start: vec![
+                    ChairCommand::LowerTechnique { technique },
+                    ChairCommand::Speed { mech: MechSelector::Lower, level },
+                ],
+                hold_secs: 35,
+                end: vec![],
+            });
+        }
+    }
+    plan.push(ProbeStep {
+        label: "Power off (lower mech stops, chair resets)".into(),
+        start: vec![ChairCommand::Power { on: false }],
+        hold_secs: 45,
+        end: vec![],
+    });
+    plan.push(ProbeStep {
+        label: "Baseline 2 (powered on, idle)".into(),
+        start: vec![ChairCommand::Power { on: true }],
+        hold_secs: 15,
+        end: vec![],
+    });
+    let uppers = [
+        (MassageTechnique::Knead, "Knead"),
+        (MassageTechnique::Tap, "Tap"),
+        (MassageTechnique::Knock, "Knock"),
+        (MassageTechnique::Shiatsu, "Shiatsu"),
+    ];
+    for (technique, name) in uppers {
+        for level in [1u8, 5] {
+            plan.push(ProbeStep {
+                label: format!("Upper only: {name} speed {level}"),
+                start: vec![
+                    ChairCommand::UpperTechnique { technique },
+                    ChairCommand::Speed { mech: MechSelector::Upper, level },
+                ],
+                hold_secs: 35,
+                end: vec![],
+            });
+        }
+    }
     plan
 }
