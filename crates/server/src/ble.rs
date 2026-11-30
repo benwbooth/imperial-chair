@@ -41,7 +41,17 @@ pub struct ChairController {
     seq: Arc<AtomicU8>,
     active: Arc<Mutex<Option<ActiveConnection>>>,
     write_lock: Arc<Mutex<()>>,
+    /// Status poll period. Normal UI use polls gently; telemetry captures raise the rate.
+    poll_interval_ms: Arc<AtomicU64>,
 }
+
+/// Poll period for everyday UI use.
+pub const POLL_INTERVAL_IDLE_MS: u64 = 600;
+/// Poll period while recording telemetry. The chair answers in ~40–60 ms, so ~6–7 Hz is safe.
+pub const POLL_INTERVAL_CAPTURE_MS: u64 = 150;
+/// Telemetry-driven snapshot broadcasts to web clients are capped at this period so fast
+/// capture polling doesn't flood phones with full snapshots (routines included).
+const TELEMETRY_BROADCAST_MIN_MS: u64 = 450;
 
 impl ChairController {
     pub fn new(
@@ -88,7 +98,20 @@ impl ChairController {
             seq: Arc::new(AtomicU8::new(1)),
             active: Arc::new(Mutex::new(None)),
             write_lock: Arc::new(Mutex::new(())),
+            poll_interval_ms: Arc::new(AtomicU64::new(POLL_INTERVAL_IDLE_MS)),
         })
+    }
+
+    /// Change the status poll period (takes effect on the next poll).
+    pub fn set_poll_interval_ms(&self, ms: u64) {
+        let ms = ms.clamp(100, 2000);
+        if self.poll_interval_ms.swap(ms, Ordering::Relaxed) != ms {
+            info!("BLE status poll interval set to {ms} ms");
+        }
+    }
+
+    pub fn poll_interval_ms(&self) -> u64 {
+        self.poll_interval_ms.load(Ordering::Relaxed)
     }
 
     pub async fn broadcast(&self) {
@@ -386,6 +409,7 @@ impl ChairController {
         let notify_rx_ms = Arc::clone(&last_rx_ms);
         let notify_task = tokio::spawn(async move {
             let mut reassembler = FrameReassembler::new();
+            let mut last_telemetry_broadcast_ms: u64 = 0;
             while let Some(data) = notif_stream.next().await {
                 let frames = reassembler.push(&data.value);
                 for frame in frames {
@@ -394,6 +418,23 @@ impl ChairController {
                     }
                     let rx_now = now_ms();
                     notify_rx_ms.store(rx_now, Ordering::Relaxed);
+                    if frame.cmd == CMD_STANDARD
+                        && rx_now.saturating_sub(last_telemetry_broadcast_ms) < TELEMETRY_BROADCAST_MIN_MS
+                    {
+                        // Recorders still get every frame; only the UI snapshot push is throttled.
+                        if let Some(status) = ChairStatus::decode_standard_payload(&frame.payload) {
+                            let _ = ctrl_notify
+                                .telemetry_tx
+                                .send((status.clone(), frame.payload.clone()));
+                            let mut snap = ctrl_notify.snapshot.write().await;
+                            snap.status = status;
+                            snap.link_quality.rx_frames += 1;
+                        }
+                        continue;
+                    }
+                    if frame.cmd == CMD_STANDARD {
+                        last_telemetry_broadcast_ms = rx_now;
+                    }
                     match frame.cmd {
                         CMD_STANDARD => {
                             if let Some(status) = ChairStatus::decode_standard_payload(&frame.payload) {
@@ -484,10 +525,9 @@ impl ChairController {
                 .write_raw_internal(&poll_peripheral, &poll_char, &build_version_query(ctrl_poll.next_seq()), "Query board versions (0x2003)", true)
                 .await;
 
-            let mut ticker = tokio::time::interval(Duration::from_millis(600));
-            let mut tick_count: u64 = 0;
+            let mut last_rssi_ms: u64 = 0;
             loop {
-                ticker.tick().await;
+                tokio::time::sleep(Duration::from_millis(ctrl_poll.poll_interval_ms())).await;
                 let prev_tx = poll_tx_ms.load(Ordering::Relaxed);
                 let prev_rx = poll_rx_ms.load(Ordering::Relaxed);
                 if prev_tx > 0 {
@@ -501,7 +541,8 @@ impl ChairController {
                         let ok = h.iter().filter(|&&b| b).count();
                         ((ok * 100) / h.len().max(1)) as u8
                     };
-                    let refreshed_rssi = if tick_count % 15 == 0 {
+                    let refreshed_rssi = if now_ms().saturating_sub(last_rssi_ms) >= 9_000 {
+                        last_rssi_ms = now_ms();
                         poll_peripheral
                             .properties()
                             .await
@@ -523,7 +564,6 @@ impl ChairController {
                         ctrl_poll.broadcast().await;
                     }
                 }
-                tick_count = tick_count.wrapping_add(1);
 
                 poll_tx_ms.store(now_ms(), Ordering::Relaxed);
                 let pkt = build_status_poll(ctrl_poll.next_seq());

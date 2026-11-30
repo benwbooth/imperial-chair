@@ -4,8 +4,10 @@ use crate::storage;
 use imperial_protocol::{
     auto_program_display_name, bytes_to_hex, capture_to_routine, count_detected_phases,
     finalize_unmapped_map, is_builtin_routine_id, record_unmapped_bytes, CaptureRecord,
-    CaptureRunState, CapturedFrame, ChairCommand, ChairStatus, HeatZone, PhaseSignature,
+    AirbagZone, CaptureRunState, CaptureSegment, CapturedFrame, ChairCommand, ChairStatus,
+    HeatZone, LowerMechTechnique, MassageTechnique, PhaseSignature, RawFrame,
 };
+use crate::ble::{POLL_INTERVAL_CAPTURE_MS, POLL_INTERVAL_IDLE_MS};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -46,6 +48,10 @@ struct LiveAccumulator {
     last_walk: u8,
     last_saved_t_ms: u64,
     last_unmapped_count: usize,
+    raw_frames: Vec<RawFrame>,
+    segments: Vec<CaptureSegment>,
+    id_prefix: &'static str,
+    poll_interval_ms: u32,
 }
 
 impl LiveAccumulator {
@@ -65,6 +71,34 @@ impl LiveAccumulator {
             last_walk: 0,
             last_saved_t_ms: 0,
             last_unmapped_count: 0,
+            raw_frames: Vec::new(),
+            segments: Vec::new(),
+            id_prefix: "auto",
+            poll_interval_ms: POLL_INTERVAL_CAPTURE_MS as u32,
+        }
+    }
+
+    fn t_ms(&self) -> u64 {
+        now_ms().saturating_sub(self.started_at_ms)
+    }
+
+    /// Close the open segment (if any) and start a new labeled one.
+    fn begin_segment(&mut self, label: impl Into<String>) {
+        let t = self.t_ms();
+        self.end_segment();
+        self.segments.push(CaptureSegment {
+            start_ms: t,
+            end_ms: t,
+            label: label.into(),
+        });
+    }
+
+    fn end_segment(&mut self) {
+        let t = self.t_ms();
+        if let Some(last) = self.segments.last_mut() {
+            if last.end_ms == last.start_ms {
+                last.end_ms = t;
+            }
         }
     }
 
@@ -72,6 +106,7 @@ impl LiveAccumulator {
         let now = now_ms();
         let t_ms = now.saturating_sub(self.started_at_ms);
         self.sample_count += 1;
+        self.raw_frames.push(RawFrame::new(t_ms, payload));
 
         if status.upper_manual_mode > 0 || status.lower_manual_mode > 0 {
             self.exposed_manual_telemetry = true;
@@ -112,9 +147,10 @@ impl LiveAccumulator {
         (now_ms().saturating_sub(self.started_at_ms) / 1000) as u32
     }
 
-    fn into_record(self) -> CaptureRecord {
+    fn into_record(mut self) -> CaptureRecord {
+        self.end_segment();
         let duration_secs = self.elapsed_secs().max(1);
-        let id = format!("auto-{}-{}", self.program_id, self.started_at_ms / 1000);
+        let id = format!("{}-{}-{}", self.id_prefix, self.program_id, self.started_at_ms / 1000);
         let unmapped_byte_changes = finalize_unmapped_map(self.unmapped);
         CaptureRecord {
             id,
@@ -129,6 +165,9 @@ impl LiveAccumulator {
             unmapped_byte_changes,
             frames: self.frames,
             generated_routine_id: None,
+            poll_interval_ms: self.poll_interval_ms,
+            raw_frames: self.raw_frames,
+            segments: self.segments,
         }
     }
 }
@@ -666,6 +705,118 @@ impl CaptureEngine {
         Ok(())
     }
 
+    /// Telemetry-map probe: fires one airbag zone / lower-mech technique at a time and records
+    /// every status frame with a label per step, so the undocumented live bytes (9–11, 48–51,
+    /// 68–79) can be matched to the hardware that moved. Takes ~11 minutes.
+    pub async fn start_probe(self: &Arc<Self>) -> Result<(), String> {
+        {
+            let snap = self.ctrl.snapshot.read().await;
+            if snap.read_only {
+                return Err("Unlock Control Mode before running the telemetry-map probe.".into());
+            }
+            if snap.routine_run.active {
+                return Err("Stop the running routine before starting the telemetry-map probe.".into());
+            }
+        }
+        self.stop().await;
+        self.stop_flag.store(false, Ordering::SeqCst);
+
+        let engine = Arc::clone(self);
+        let stop = Arc::clone(&self.stop_flag);
+        let handle = tokio::spawn(async move {
+            let plan = probe_plan();
+            let total = plan.len();
+            let mut acc = LiveAccumulator::new(0);
+            acc.id_prefix = "probe";
+            let mut rx = engine.ctrl.telemetry_tx.subscribe();
+            let mut pinch_aborted = false;
+            let mut last_skip_sent: Option<Instant> = None;
+            info!("Starting telemetry-map probe ({total} steps)");
+
+            'steps: for (idx, step) in plan.iter().enumerate() {
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                acc.program_name = format!("Telemetry map · {}", step.label);
+                engine
+                    .publish_live_state("probe", &acc, &[], idx, total, step.hold_secs, false, false, 0, 0, Some(0))
+                    .await;
+                for cmd in &step.start {
+                    if let Err(e) = engine.ctrl.send_command(cmd.clone()).await {
+                        warn!("Probe step '{}' command failed: {e}", step.label);
+                        engine.ctrl.set_error(format!("Telemetry probe stopped — command failed: {e}")).await;
+                        break 'steps;
+                    }
+                    tokio::time::sleep(Duration::from_millis(350)).await;
+                }
+                acc.begin_segment(step.label.clone());
+                let started = Instant::now();
+                let mut ticker = tokio::time::interval(Duration::from_secs(1));
+                loop {
+                    tokio::select! {
+                        _ = ticker.tick() => {
+                            if stop.load(Ordering::SeqCst) {
+                                break 'steps;
+                            }
+                            let st = engine.ctrl.snapshot.read().await.status.clone();
+                            if st.pinch.any_triggered() {
+                                pinch_aborted = true;
+                                break 'steps;
+                            }
+                            // Manual starts can trigger the 3-minute shoulder scan; skip it.
+                            if st.shoulder_adjust_countdown > 0
+                                && last_skip_sent.map(|t| t.elapsed() >= Duration::from_secs(8)).unwrap_or(true)
+                            {
+                                let _ = engine.ctrl.send_command(ChairCommand::SkipShoulderAdjust).await;
+                                last_skip_sent = Some(Instant::now());
+                            }
+                            let held = started.elapsed().as_secs() as u32;
+                            engine
+                                .publish_live_state("probe", &acc, &[], idx, total, step.hold_secs, is_chair_adjusting(&st), false, 0, 0, Some(held))
+                                .await;
+                            if held >= step.hold_secs {
+                                break;
+                            }
+                        }
+                        msg = rx.recv() => {
+                            if let Ok((status, payload)) = msg {
+                                if status.pinch.any_triggered() {
+                                    pinch_aborted = true;
+                                    break 'steps;
+                                }
+                                acc.push(status, &payload);
+                            }
+                        }
+                    }
+                }
+                for cmd in &step.end {
+                    let _ = engine.ctrl.send_command(cmd.clone()).await;
+                    tokio::time::sleep(Duration::from_millis(350)).await;
+                }
+            }
+
+            if pinch_aborted {
+                warn!("Pinch sensor triggered during telemetry probe — pausing & aborting!");
+                let _ = engine.ctrl.send_command(ChairCommand::Pause { paused: true }).await;
+            } else if !engine.ctrl.snapshot.read().await.read_only {
+                let _ = engine.ctrl.send_command(ChairCommand::Power { on: false }).await;
+            }
+            acc.program_name = "Telemetry map probe".into();
+            if acc.sample_count > 0 {
+                let rec = acc.into_record();
+                match storage::save_capture(&rec) {
+                    Ok(()) => engine.refresh_summaries().await,
+                    Err(e) => warn!("Saving telemetry probe failed: {e}"),
+                }
+            }
+            info!("Telemetry-map probe finished");
+            engine.update_idle_state().await;
+            *engine.task.lock().await = None;
+        });
+        *self.task.lock().await = Some(handle);
+        Ok(())
+    }
+
     pub async fn stop(&self) {
         self.stop_flag.store(true, Ordering::SeqCst);
         let handle = self.task.lock().await.take();
@@ -719,6 +870,8 @@ impl CaptureEngine {
         cooldown_total_secs: u32,
         elapsed_override: Option<u32>,
     ) {
+        // Any active recording polls the chair fast so short airbag / lower-mech pulses are caught.
+        self.ctrl.set_poll_interval_ms(POLL_INTERVAL_CAPTURE_MS);
         let phases = count_detected_phases(&acc.frames);
         let auto_passive = self.auto_passive.load(Ordering::SeqCst);
         {
@@ -750,6 +903,7 @@ impl CaptureEngine {
     }
 
     async fn update_idle_state(&self) {
+        self.ctrl.set_poll_interval_ms(POLL_INTERVAL_IDLE_MS);
         let auto_passive = self.auto_passive.load(Ordering::SeqCst);
         {
             let mut snap = self.ctrl.snapshot.write().await;
@@ -804,4 +958,77 @@ impl CaptureEngine {
         storage::save_routines(&updated)?;
         Ok(())
     }
+}
+
+struct ProbeStep {
+    label: String,
+    start: Vec<ChairCommand>,
+    hold_secs: u32,
+    end: Vec<ChairCommand>,
+}
+
+/// Ordered telemetry-map probe: idle baseline, each airbag zone alone, all airbags, each lower
+/// technique alone, then an upper-only reference. Every action step is followed by a short settle.
+fn probe_plan() -> Vec<ProbeStep> {
+    let mut plan = vec![ProbeStep {
+        label: "Baseline (powered on, idle)".into(),
+        start: vec![ChairCommand::Power { on: true }],
+        hold_secs: 20,
+        end: vec![],
+    }];
+    let settle = |label: &str| ProbeStep {
+        label: format!("Settle after {label}"),
+        start: vec![],
+        hold_secs: 10,
+        end: vec![],
+    };
+    let zones = [
+        (AirbagZone::Shoulder, "Shoulder"),
+        (AirbagZone::Arm, "Arm"),
+        (AirbagZone::Back, "Back"),
+        (AirbagZone::Hips, "Hips"),
+        (AirbagZone::CalfLeg, "Calf/Leg"),
+        (AirbagZone::Foot, "Foot"),
+        (AirbagZone::All, "All zones"),
+    ];
+    for (zone, name) in zones {
+        let label = format!("Airbag: {name}");
+        plan.push(ProbeStep {
+            label: label.clone(),
+            start: vec![
+                ChairCommand::AirbagToggle { zone, on: true },
+                ChairCommand::AirbagStrength { zone, level: 3 },
+            ],
+            hold_secs: 45,
+            end: vec![ChairCommand::AirbagToggle { zone, on: false }],
+        });
+        plan.push(settle(&label));
+    }
+    let lowers = [
+        (LowerMechTechnique::Knead, "Knead"),
+        (LowerMechTechnique::Tap, "Tap"),
+        (LowerMechTechnique::Knock, "Knock"),
+        (LowerMechTechnique::Sync, "Sync"),
+    ];
+    for (technique, name) in lowers {
+        plan.push(ProbeStep {
+            label: format!("Lower mech: {name}"),
+            start: vec![ChairCommand::LowerTechnique { technique }],
+            hold_secs: 40,
+            end: vec![],
+        });
+    }
+    plan.push(ProbeStep {
+        label: "Pause (mechs stopped)".into(),
+        start: vec![ChairCommand::Pause { paused: true }],
+        hold_secs: 10,
+        end: vec![ChairCommand::Pause { paused: false }],
+    });
+    plan.push(ProbeStep {
+        label: "Upper mech: Knead (reference)".into(),
+        start: vec![ChairCommand::UpperTechnique { technique: MassageTechnique::Knead }],
+        hold_secs: 40,
+        end: vec![],
+    });
+    plan
 }

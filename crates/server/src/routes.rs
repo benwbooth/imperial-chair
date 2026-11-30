@@ -213,7 +213,11 @@ async fn get_snapshot(State(state): State<AppState>) -> Json<AppSnapshot> {
 
 async fn get_capture_detail(Path(id): Path<String>) -> impl IntoResponse {
     match storage::load_capture(&id) {
-        Ok(rec) => (StatusCode::OK, Json(serde_json::json!(rec))).into_response(),
+        Ok(mut rec) => {
+            // Raw frames are for offline analysis; keep the phone payload small.
+            rec.raw_frames.clear();
+            (StatusCode::OK, Json(serde_json::json!(rec))).into_response()
+        }
         Err(e) => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "ok": false, "error": e })),
@@ -390,6 +394,9 @@ pub async fn handle_action(state: &AppState, action: ClientAction) -> Result<(),
                 .cap
                 .start_batch(program_ids, per_program_mins, cooldown_mins)
                 .await?;
+        }
+        ClientAction::StartTelemetryProbe => {
+            state.cap.start_probe().await?;
         }
         ClientAction::TransformCapture { capture_id } => {
             state.cap.retransform_capture(&capture_id).await?;

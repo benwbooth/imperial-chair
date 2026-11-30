@@ -25,6 +25,35 @@ pub struct CapturedFrame {
     pub raw_hex: String,
 }
 
+/// One raw `0x2001` status payload exactly as received: `[t_ms, "hex"]` (no spaces).
+/// Every received frame is kept so fast-cycling airbag / lower-mech bytes are never lost.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RawFrame(pub u64, pub String);
+
+impl RawFrame {
+    pub fn new(t_ms: u64, payload: &[u8]) -> Self {
+        Self(t_ms, payload.iter().map(|b| format!("{b:02x}")).collect())
+    }
+
+    pub fn t_ms(&self) -> u64 {
+        self.0
+    }
+
+    pub fn bytes(&self) -> Vec<u8> {
+        (0..self.1.len() / 2)
+            .filter_map(|i| u8::from_str_radix(self.1.get(i * 2..i * 2 + 2)?, 16).ok())
+            .collect()
+    }
+}
+
+/// A labeled stretch of a capture (e.g. a telemetry-map probe step "Airbag: Shoulder").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaptureSegment {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub label: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnmappedByteDelta {
     pub offset: usize,
@@ -45,6 +74,15 @@ pub struct CaptureRecord {
     pub unmapped_byte_changes: Vec<UnmappedByteDelta>,
     pub frames: Vec<CapturedFrame>,
     pub generated_routine_id: Option<String>,
+    /// Status poll period used while recording (0 = older capture, ~600 ms).
+    #[serde(default)]
+    pub poll_interval_ms: u32,
+    /// Every received status payload (older captures only kept deduplicated `frames`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub raw_frames: Vec<RawFrame>,
+    /// Labeled stretches (telemetry-map probe steps).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub segments: Vec<CaptureSegment>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -488,6 +526,25 @@ pub fn record_unmapped_bytes(map: &mut BTreeMap<usize, Vec<u8>>, payload: &[u8])
 mod tests {
     use super::*;
 
+    #[test]
+    fn raw_frame_round_trips_and_old_captures_still_load() {
+        let payload: Vec<u8> = (0..128u8).collect();
+        let f = RawFrame::new(1234, &payload);
+        assert_eq!(f.t_ms(), 1234);
+        assert_eq!(f.bytes(), payload);
+        let json = serde_json::to_string(&f).unwrap();
+        assert!(json.starts_with("[1234,\"000102"));
+
+        let mut old = serde_json::to_value(record(Vec::new())).unwrap();
+        let obj = old.as_object_mut().unwrap();
+        obj.remove("poll_interval_ms");
+        obj.remove("raw_frames");
+        obj.remove("segments");
+        let rec: CaptureRecord = serde_json::from_value(old).unwrap();
+        assert!(rec.raw_frames.is_empty() && rec.segments.is_empty());
+        assert_eq!(rec.poll_interval_ms, 0);
+    }
+
     fn record(frames: Vec<CapturedFrame>) -> CaptureRecord {
         CaptureRecord {
             id: "timing".into(),
@@ -502,6 +559,9 @@ mod tests {
             unmapped_byte_changes: Vec::new(),
             frames,
             generated_routine_id: None,
+            poll_interval_ms: 0,
+            raw_frames: Vec::new(),
+            segments: Vec::new(),
         }
     }
 
@@ -656,6 +716,9 @@ mod tests {
             }],
             frames,
             generated_routine_id: None,
+            poll_interval_ms: 0,
+            raw_frames: Vec::new(),
+            segments: Vec::new(),
         };
 
         let routine = capture_to_routine(&rec);
@@ -737,6 +800,9 @@ mod tests {
             unmapped_byte_changes: Vec::new(),
             frames,
             generated_routine_id: None,
+            poll_interval_ms: 0,
+            raw_frames: Vec::new(),
+            segments: Vec::new(),
         };
 
         let routine = capture_to_routine(&rec);

@@ -541,7 +541,7 @@ fn AuthenticatedApp(
                                                 c.queue_total.max(1),
                                                 c.current_program_name.unwrap_or_default()
                                             )
-                                        } else if c.mode == "batch" {
+                                        } else if c.mode == "batch" || c.mode == "probe" {
                                             format!(
                                                 "Batch Capture {}/{}: {}",
                                                 c.queue_index + 1,
@@ -570,7 +570,7 @@ fn AuthenticatedApp(
                                                 c.elapsed_secs,
                                                 c.frames_recorded
                                             )
-                                        } else if c.mode == "batch" && c.target_secs > 0 {
+                                        } else if (c.mode == "batch" || c.mode == "probe") && c.target_secs > 0 {
                                             let pct = ((c.elapsed_secs as f64 / c.target_secs as f64) * 100.0).clamp(0.0, 100.0);
                                             format!(
                                                 "{} / {} ({:.0}%) · {} frames · {} phases",
@@ -623,7 +623,7 @@ fn AuthenticatedApp(
                                 view! {
                                     <div class="progress-fill adjust"></div>
                                 }.into_any()
-                            } else if c.mode == "batch" && c.target_secs > 0 {
+                            } else if (c.mode == "batch" || c.mode == "probe") && c.target_secs > 0 {
                                 let pct = ((c.elapsed_secs as f64 / c.target_secs as f64) * 100.0).clamp(0.0, 100.0);
                                 view! {
                                     <div class="progress-fill" style=format!("width:{pct:.1}%")></div>

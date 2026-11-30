@@ -227,7 +227,7 @@ pub fn AutoView(
                                                     c.queue_total.max(1),
                                                     c.current_program_name.unwrap_or_default()
                                                 )
-                                            } else if c.mode == "batch" {
+                                            } else if c.mode == "batch" || c.mode == "probe" {
                                                 format!(
                                                     "Capturing {}/{}: {}",
                                                     c.queue_index + 1,
@@ -257,7 +257,7 @@ pub fn AutoView(
                                                 format!("COOL · {:.0}%", pct)
                                             } else if c.adjusting {
                                                 format!("ADJUSTING · {} (timer paused)", format_mmss(c.elapsed_secs))
-                                            } else if c.mode == "batch" && c.target_secs > 0 {
+                                            } else if (c.mode == "batch" || c.mode == "probe") && c.target_secs > 0 {
                                                 let pct = ((c.elapsed_secs as f64 / c.target_secs as f64) * 100.0).clamp(0.0, 100.0);
                                                 format!("{} / {} · {:.0}%", format_mmss(c.elapsed_secs), format_mmss(c.target_secs), pct)
                                             } else {
@@ -288,7 +288,7 @@ pub fn AutoView(
                                         view! {
                                             <div class="progress-fill adjust"></div>
                                         }.into_any()
-                                    } else if c.mode == "batch" && c.target_secs > 0 {
+                                    } else if (c.mode == "batch" || c.mode == "probe") && c.target_secs > 0 {
                                         let pct = ((c.elapsed_secs as f64 / c.target_secs as f64) * 100.0).clamp(0.0, 100.0);
                                         view! {
                                             <div class="progress-fill" style=format!("width:{pct:.1}%")></div>
@@ -303,7 +303,7 @@ pub fn AutoView(
 
                             <Show when=move || {
                                 let c = snapshot.get().capture_run;
-                                c.mode == "batch" && c.queue_total > 1
+                                (c.mode == "batch" || c.mode == "probe") && c.queue_total > 1
                             }>
                                 <div style="display:flex;flex-direction:column;gap:5px">
                                     <div class="row-between" style="font-size:0.76rem;color:var(--muted)">
@@ -540,6 +540,24 @@ pub fn AutoView(
                                             format!("▶ Resume Batch ({} left)", ids.len())
                                         } else {
                                             "🤖 Start Batch Capture".to_string()
+                                        }
+                                    }}
+                                </button>
+                                <button
+                                    class="btn sm"
+                                    title="Runs ~11 min: each airbag zone alone, then each lower-mech technique alone, recording every status frame with a label so the live airbag and lower-mech bytes can be decoded. Safe with nobody in the chair."
+                                    disabled=move || {
+                                        let snap = snapshot.get();
+                                        snap.read_only || snap.capture_run.active
+                                    }
+                                    on:click=move |_| send_action(ClientAction::StartTelemetryProbe)
+                                >
+                                    {move || {
+                                        let snap = snapshot.get();
+                                        if snap.capture_run.active && snap.capture_run.mode == "probe" {
+                                            "🧭 Mapping Airbags & Lower…".to_string()
+                                        } else {
+                                            "🧭 Map Airbag & Lower Telemetry (~11 min)".to_string()
                                         }
                                     }}
                                 </button>
