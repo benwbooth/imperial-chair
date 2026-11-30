@@ -4,6 +4,7 @@ use imperial_protocol::{
     scale_step_durations_to_minutes, AppSnapshot, ClientAction, FocusZone, LowerMechTechnique,
     MassageTechnique, MassageWidth, Routine, RoutineStep, StepMode, ULTRA_IMPERIAL_AUTO_PROGRAMS,
 };
+use imperial_protocol::AirbagLevels;
 use leptos::prelude::*;
 
 fn blank_step(n: usize) -> RoutineStep {
@@ -24,6 +25,7 @@ fn blank_step(n: usize) -> RoutineStep {
         air_all: 3,
         foot_rollers: 2,
         calf_rollers: 2,
+        airbags: None,
     }
 }
 
@@ -561,7 +563,10 @@ fn RoutineViewer(
                                 <span class="badge">{format!("Zero-G {}", step.zero_gravity)}</span>
                                 <span class="badge">{format!("Back Heat {}/3", step.heat_back)}</span>
                                 <span class="badge">{format!("Foot Heat {}/3", step.heat_foot)}</span>
-                                <span class="badge">{format!("Airbags {}/5", step.air_all)}</span>
+                                <span class="badge">{match &step.airbags {
+                                    Some(a) => format!("Airbags: {}", a.summary()),
+                                    None => format!("Airbags {}/5", step.air_all),
+                                }}</span>
                                 <span class="badge">{format!("Foot Rollers {}/3", step.foot_rollers)}</span>
                                 <span class="badge">{format!("Calf Rollers {}/3", step.calf_rollers)}</span>
                             </div>
@@ -1119,20 +1124,72 @@ fn StageCard(
                     />
                 </div>
                 <div class="field">
-                    <label>"Airbags (0-5)"</label>
-                    <input
+                    <label title="One level for every zone, or set each zone separately">"Airbags"</label>
+                    <select
                         class="input"
-                        type="number"
-                        min="0"
-                        max="5"
-                        prop:value=move || step_sig.with(|s| s.air_all.to_string())
-                        on:input=move |ev| {
-                            if let Ok(v) = event_target_value(&ev).parse::<u8>() {
-                                step_sig.update(|s| s.air_all = v.min(5));
-                            }
+                        title="All zones: one pressure everywhere. Per zone: choose which zones squeeze and how hard; the chair cycles between the chosen zones."
+                        on:change=move |ev| {
+                            let per_zone = event_target_value(&ev) == "zones";
+                            step_sig.update(|s| {
+                                if per_zone && s.airbags.is_none() {
+                                    let l = s.air_all.min(5);
+                                    s.airbags = Some(AirbagLevels { shoulder: l, back: l, hips: l, calf_leg: l, foot: l });
+                                } else if !per_zone {
+                                    s.airbags = None;
+                                }
+                            });
                         }
-                    />
+                    >
+                        <option value="all" selected=move || step_sig.with(|s| s.airbags.is_none())>"All zones"</option>
+                        <option value="zones" selected=move || step_sig.with(|s| s.airbags.is_some())>"Per zone"</option>
+                    </select>
                 </div>
+                <Show when=move || step_sig.with(|s| s.airbags.is_none())>
+                    <div class="field">
+                        <label>"Airbags, all zones (0-5)"</label>
+                        <input
+                            class="input"
+                            type="number"
+                            min="0"
+                            max="5"
+                            prop:value=move || step_sig.with(|s| s.air_all.to_string())
+                            on:input=move |ev| {
+                                if let Ok(v) = event_target_value(&ev).parse::<u8>() {
+                                    step_sig.update(|s| s.air_all = v.min(5));
+                                }
+                            }
+                        />
+                    </div>
+                </Show>
+                {AirbagLevels::ZONES
+                    .into_iter()
+                    .map(|(zone, name)| {
+                        view! {
+                            <Show when=move || step_sig.with(|s| s.airbags.is_some())>
+                                <div class="field">
+                                    <label>{format!("{name} airbag (0-5)")}</label>
+                                    <input
+                                        class="input"
+                                        type="number"
+                                        min="0"
+                                        max="5"
+                                        title="0 = off for this zone"
+                                        prop:value=move || step_sig.with(|s| s.airbags.map(|a| a.get(zone)).unwrap_or(0).to_string())
+                                        on:input=move |ev| {
+                                            if let Ok(v) = event_target_value(&ev).parse::<u8>() {
+                                                step_sig.update(|s| {
+                                                    if let Some(a) = s.airbags.as_mut() {
+                                                        a.set(zone, v);
+                                                    }
+                                                });
+                                            }
+                                        }
+                                    />
+                                </div>
+                            </Show>
+                        }
+                    })
+                    .collect_view()}
                 <div class="field">
                     <label>"Foot Rollers (0-3)"</label>
                     <input

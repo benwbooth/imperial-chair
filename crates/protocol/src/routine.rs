@@ -7,6 +7,68 @@ use crate::commands::{
 };
 use serde::{Deserialize, Serialize};
 
+/// Per-zone airbag levels for a stage (0 = off, 1–5). Zones combine on the chair, and each
+/// keeps its own pressure. Shoulder includes the arm bags.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AirbagLevels {
+    pub shoulder: u8,
+    pub back: u8,
+    pub hips: u8,
+    pub calf_leg: u8,
+    pub foot: u8,
+}
+
+impl AirbagLevels {
+    pub const ZONES: [(AirbagZone, &'static str); 5] = [
+        (AirbagZone::Shoulder, "Shoulder/Arm"),
+        (AirbagZone::Back, "Back"),
+        (AirbagZone::Hips, "Hips"),
+        (AirbagZone::CalfLeg, "Calf/Leg"),
+        (AirbagZone::Foot, "Foot"),
+    ];
+
+    pub fn as_array(&self) -> [u8; 5] {
+        [self.shoulder, self.back, self.hips, self.calf_leg, self.foot]
+    }
+
+    pub fn get(&self, zone: AirbagZone) -> u8 {
+        match zone {
+            AirbagZone::Shoulder | AirbagZone::Arm => self.shoulder,
+            AirbagZone::Back => self.back,
+            AirbagZone::Hips => self.hips,
+            AirbagZone::CalfLeg => self.calf_leg,
+            AirbagZone::Foot => self.foot,
+            AirbagZone::All => 0,
+        }
+    }
+
+    pub fn set(&mut self, zone: AirbagZone, level: u8) {
+        let level = level.min(5);
+        match zone {
+            AirbagZone::Shoulder | AirbagZone::Arm => self.shoulder = level,
+            AirbagZone::Back => self.back = level,
+            AirbagZone::Hips => self.hips = level,
+            AirbagZone::CalfLeg => self.calf_leg = level,
+            AirbagZone::Foot => self.foot = level,
+            AirbagZone::All => {}
+        }
+    }
+
+    /// Short label like "Shoulder/Arm 5 · Back 3", or "off".
+    pub fn summary(&self) -> String {
+        let parts: Vec<String> = Self::ZONES
+            .iter()
+            .filter(|(z, _)| self.get(*z) > 0)
+            .map(|(z, name)| format!("{name} {}", self.get(*z)))
+            .collect();
+        if parts.is_empty() {
+            "off".into()
+        } else {
+            parts.join(" · ")
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StepMode {
@@ -34,6 +96,9 @@ pub struct RoutineStep {
     pub air_all: u8,
     pub foot_rollers: u8,
     pub calf_rollers: u8,
+    /// Per-zone airbags. When set it replaces `air_all` for this stage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub airbags: Option<AirbagLevels>,
 }
 
 impl RoutineStep {
@@ -85,10 +150,25 @@ impl RoutineStep {
             zone: HeatZone::Foot,
             level: self.heat_foot.min(3),
         });
-        cmds.push(ChairCommand::AirbagStrength {
-            zone: AirbagZone::All,
-            level: self.air_all.min(5),
-        });
+        if let Some(air) = &self.airbags {
+            // 0x250F clears every zone; each zone toggle then adds to the set.
+            cmds.push(ChairCommand::AirbagToggle {
+                zone: AirbagZone::All,
+                on: false,
+            });
+            for (zone, _) in AirbagLevels::ZONES {
+                let level = air.get(zone);
+                if level > 0 {
+                    cmds.push(ChairCommand::AirbagToggle { zone, on: true });
+                    cmds.push(ChairCommand::AirbagStrength { zone, level });
+                }
+            }
+        } else {
+            cmds.push(ChairCommand::AirbagStrength {
+                zone: AirbagZone::All,
+                level: self.air_all.min(5),
+            });
+        }
         cmds.push(ChairCommand::FootRollers {
             speed: self.foot_rollers.min(3),
         });
@@ -161,6 +241,7 @@ fn manual_step(
         air_all,
         foot_rollers,
         calf_rollers,
+        airbags: None,
     }
 }
 
@@ -186,6 +267,7 @@ fn auto_step(
         air_all,
         foot_rollers,
         calf_rollers,
+        airbags: None,
     }
 }
 
@@ -413,6 +495,7 @@ pub fn routine_from_auto_program(program_id: u8) -> Option<Routine> {
             air_all: 3,
             foot_rollers: 2,
             calf_rollers: 2,
+            airbags: None,
         }],
     })
 }
@@ -579,5 +662,32 @@ mod tests {
         scale_step_durations_to_minutes(&mut r.steps, 1);
         let mins4: Vec<u32> = r.steps.iter().map(|s| s.duration_secs / 60).collect();
         assert_eq!(mins4, vec![1, 1, 1]);
+    }
+}
+
+#[cfg(test)]
+mod airbag_tests {
+    use super::*;
+
+    #[test]
+    fn per_zone_airbags_clear_then_add_each_zone() {
+        let mut step = routine_from_auto_program(3).unwrap().steps[0].clone();
+        step.airbags = Some(AirbagLevels { shoulder: 5, back: 0, hips: 2, calf_leg: 0, foot: 0 });
+        let air: Vec<ChairCommand> = step
+            .to_commands()
+            .into_iter()
+            .filter(|c| matches!(c, ChairCommand::AirbagToggle { .. } | ChairCommand::AirbagStrength { .. }))
+            .collect();
+        assert_eq!(
+            air,
+            vec![
+                ChairCommand::AirbagToggle { zone: AirbagZone::All, on: false },
+                ChairCommand::AirbagToggle { zone: AirbagZone::Shoulder, on: true },
+                ChairCommand::AirbagStrength { zone: AirbagZone::Shoulder, level: 5 },
+                ChairCommand::AirbagToggle { zone: AirbagZone::Hips, on: true },
+                ChairCommand::AirbagStrength { zone: AirbagZone::Hips, level: 2 },
+            ]
+        );
+        assert_eq!(step.airbags.unwrap().summary(), "Shoulder/Arm 5 · Hips 2");
     }
 }

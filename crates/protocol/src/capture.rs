@@ -5,8 +5,8 @@
 use crate::commands::{
     FocusZone, LowerMechTechnique, MassageTechnique, MassageWidth, ULTRA_IMPERIAL_AUTO_PROGRAMS,
 };
-use crate::routine::{Routine, RoutineStep, StepMode};
-use crate::status::ChairStatus;
+use crate::routine::{AirbagLevels, Routine, RoutineStep, StepMode};
+use crate::status::{ChairStatus, LiveAirbags};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -284,7 +284,7 @@ impl PhaseSignature {
 
 /// Counts distinct debounced phases currently observed in a list of frames.
 pub fn count_detected_phases(frames: &[CapturedFrame]) -> usize {
-    build_raw_phases(frames).len()
+    build_raw_phases(frames, &[]).len()
 }
 
 struct RawPhase {
@@ -292,9 +292,70 @@ struct RawPhase {
     duration_ms: u64,
     min_walk: u8,
     max_walk: u8,
+    /// Live-airbag samples in this phase where each zone was inflating, and total samples.
+    air_on: [u32; 5],
+    air_n: u32,
+    /// Configured pressure per zone (shoulder, back, hips, calf/leg, foot) at phase start.
+    air_levels: [u8; 5],
 }
 
-fn build_raw_phases(frames: &[CapturedFrame]) -> Vec<RawPhase> {
+impl RawPhase {
+    fn absorb(&mut self, other: &RawPhase) {
+        self.duration_ms += other.duration_ms;
+        self.min_walk = self.min_walk.min(other.min_walk);
+        self.max_walk = self.max_walk.max(other.max_walk);
+        for z in 0..5 {
+            self.air_on[z] += other.air_on[z];
+        }
+        self.air_n += other.air_n;
+    }
+
+    /// Zones that inflated in at least 10% of this phase's samples, at their configured level.
+    fn airbags(&self) -> Option<AirbagLevels> {
+        if self.air_n == 0 {
+            return None;
+        }
+        let lvl = |z: usize| {
+            if self.air_on[z] * 10 >= self.air_n {
+                if self.air_levels[z] == 0 { 3 } else { self.air_levels[z].min(5) }
+            } else {
+                0
+            }
+        };
+        Some(AirbagLevels {
+            shoulder: lvl(0),
+            back: lvl(1),
+            hips: lvl(2),
+            calf_leg: lvl(3),
+            foot: lvl(4),
+        })
+    }
+}
+
+/// Time-ordered live-airbag samples: every raw frame when the capture kept them, otherwise
+/// the raw payload stored with each (deduplicated) frame of older captures.
+fn airbag_samples(rec: &CaptureRecord) -> Vec<(u64, [bool; 5])> {
+    if !rec.raw_frames.is_empty() {
+        return rec
+            .raw_frames
+            .iter()
+            .map(|f| (f.t_ms(), LiveAirbags::decode(&f.bytes()).as_array()))
+            .collect();
+    }
+    rec.frames
+        .iter()
+        .filter_map(|f| {
+            let bytes: Vec<u8> = f
+                .raw_hex
+                .split_whitespace()
+                .filter_map(|h| u8::from_str_radix(h, 16).ok())
+                .collect();
+            (bytes.len() >= 72).then(|| (f.t_ms, LiveAirbags::decode(&bytes).as_array()))
+        })
+        .collect()
+}
+
+fn build_raw_phases(frames: &[CapturedFrame], air: &[(u64, [bool; 5])]) -> Vec<RawPhase> {
     if frames.is_empty() {
         return Vec::new();
     }
@@ -320,20 +381,38 @@ fn build_raw_phases(frames: &[CapturedFrame]) -> Vec<RawPhase> {
         } else {
             600
         };
-        if let Some(last) = spans.last_mut() {
-            if last.sig == sig {
-                last.duration_ms += dt;
-                last.min_walk = last.min_walk.min(st.walk_percent);
-                last.max_walk = last.max_walk.max(st.walk_percent);
-                continue;
+        // Airbag samples recorded between this frame and the next.
+        let t0 = frames[i].t_ms;
+        let lo = air.partition_point(|s| s.0 < t0);
+        let hi = air.partition_point(|s| s.0 < t0 + dt.max(1));
+        let mut air_on = [0u32; 5];
+        for s in &air[lo..hi] {
+            for z in 0..5 {
+                air_on[z] += s.1[z] as u32;
             }
         }
-        spans.push(RawPhase {
+        let span = RawPhase {
             sig,
             duration_ms: dt,
             min_walk: st.walk_percent,
             max_walk: st.walk_percent,
-        });
+            air_on,
+            air_n: (hi - lo) as u32,
+            air_levels: [
+                st.air_shoulder_level,
+                st.air_back_level,
+                st.air_hip_level,
+                st.air_leg_level,
+                st.air_foot_level,
+            ],
+        };
+        if let Some(last) = spans.last_mut() {
+            if last.sig == sig {
+                last.absorb(&span);
+                continue;
+            }
+        }
+        spans.push(span);
     }
 
     // Merge brief transient spikes (< 12s) into their neighbor when multiple phases exist.
@@ -341,17 +420,13 @@ fn build_raw_phases(frames: &[CapturedFrame]) -> Vec<RawPhase> {
     for phase in spans {
         if phase.duration_ms < 12_000 {
             if let Some(prev) = merged.last_mut() {
-                prev.duration_ms += phase.duration_ms;
-                prev.min_walk = prev.min_walk.min(phase.min_walk);
-                prev.max_walk = prev.max_walk.max(phase.max_walk);
+                prev.absorb(&phase);
                 continue;
             }
         }
         if let Some(prev) = merged.last_mut() {
             if prev.sig == phase.sig {
-                prev.duration_ms += phase.duration_ms;
-                prev.min_walk = prev.min_walk.min(phase.min_walk);
-                prev.max_walk = prev.max_walk.max(phase.max_walk);
+                prev.absorb(&phase);
                 continue;
             }
         }
@@ -368,9 +443,7 @@ fn build_raw_phases(frames: &[CapturedFrame]) -> Vec<RawPhase> {
         }
         let removed = merged.remove(min_idx);
         let target = if min_idx > 0 { min_idx - 1 } else { 0 };
-        merged[target].duration_ms += removed.duration_ms;
-        merged[target].min_walk = merged[target].min_walk.min(removed.min_walk);
-        merged[target].max_walk = merged[target].max_walk.max(removed.max_walk);
+        merged[target].absorb(&removed);
     }
 
     merged
@@ -395,7 +468,8 @@ fn tech_short_name(t: MassageTechnique) -> &'static str {
 
 /// Transforms a captured telemetry log into an editable Custom Routine.
 pub fn capture_to_routine(rec: &CaptureRecord) -> Routine {
-    let phases = build_raw_phases(&rec.frames);
+    let air = airbag_samples(rec);
+    let phases = build_raw_phases(&rec.frames, &air);
     // Each recording gets its own copy; never replace another recording or a built-in.
     let routine_id = format!("captured-{}", rec.id);
 
@@ -452,6 +526,7 @@ pub fn capture_to_routine(rec: &CaptureRecord) -> Routine {
             air_all: p.sig.air_all,
             foot_rollers: p.sig.foot_rollers,
             calf_rollers: p.sig.calf_rollers,
+            airbags: p.airbags(),
         });
     }
 
@@ -476,12 +551,13 @@ pub fn capture_to_routine(rec: &CaptureRecord) -> Routine {
                 air_all: phases[0].sig.air_all,
                 foot_rollers: phases[0].sig.foot_rollers,
                 calf_rollers: phases[0].sig.calf_rollers,
+                airbags: None,
             });
         }
     }
 
     let desc = format!(
-        "Editable approximation from {} ({} samples, {} unmapped bytes changed{}). Stages are debounced and limited to 16. Track movement, separate lower speed, 3D depth and per-zone air choreography are not reproduced; lower technique 0 leaves the lower mechanism unchanged.",
+        "Editable approximation from {} ({} samples, {} unmapped bytes changed{}). Stages are debounced and limited to 16. Airbag zones are those that inflated during each stage (the chair cycles them itself); track movement, separate lower speed and 3D depth are not reproduced; lower technique 0 leaves the lower mechanism unchanged.",
         rec.program_name,
         rec.sample_count,
         rec.unmapped_byte_changes.len(),
@@ -808,5 +884,26 @@ mod tests {
         let routine = capture_to_routine(&rec);
         assert_eq!(routine.steps.len(), 1);
         assert_eq!(routine.steps[0].duration_secs, 3 * 60);
+    }
+}
+
+#[cfg(test)]
+mod real_capture_tests {
+    use super::*;
+
+    /// `IMPERIAL_CAPTURE=/path/auto-3-....json cargo test -p imperial-protocol -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn print_routine_for_real_capture() {
+        let Ok(path) = std::env::var("IMPERIAL_CAPTURE") else { return };
+        for p in path.split(':') {
+            let rec: CaptureRecord = serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap();
+            let r = capture_to_routine(&rec);
+            println!("== {} ({} steps)", rec.program_name, r.steps.len());
+            for s in &r.steps {
+                println!("  {:4}s {:40} air: {}", s.duration_secs, s.title,
+                    s.airbags.map(|a| a.summary()).unwrap_or_else(|| format!("all {}", s.air_all)));
+            }
+        }
     }
 }

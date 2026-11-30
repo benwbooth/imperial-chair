@@ -255,7 +255,22 @@ pub fn ManualView(snapshot: ReadSignal<AppSnapshot>) -> impl IntoView {
                                 <div class="zone-row">
                                     <div class="row-between">
                                         <span style="font-size:0.84rem;font-weight:600">{label}</span>
-                                        <span class="badge">{move || format!("{}", getter(&status()))}</span>
+                                        <span style="display:flex;gap:6px;align-items:center">
+                                            <Show when=move || {
+                                                let a = status().air_live;
+                                                match zone {
+                                                    AirbagZone::All => a.any(),
+                                                    AirbagZone::Shoulder | AirbagZone::Arm => a.shoulder,
+                                                    AirbagZone::Back => a.back,
+                                                    AirbagZone::Hips => a.hips,
+                                                    AirbagZone::CalfLeg => a.calf_leg,
+                                                    AirbagZone::Foot => a.foot,
+                                                }
+                                            }>
+                                                <span class="badge teal" title="Valves for this zone are open right now">"● inflating"</span>
+                                            </Show>
+                                            <span class="badge">{move || format!("{}", getter(&status()))}</span>
+                                        </span>
                                     </div>
                                     <div class="seg-row">
                                         {(0u8..=5).map(|lvl| {

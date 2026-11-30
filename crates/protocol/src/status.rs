@@ -44,6 +44,42 @@ impl PinchSensors {
     }
 }
 
+/// Which airbag zones are inflating right now (valve flags in status bytes 68–71).
+/// Mapped with the telemetry-map probe on an RT8801A: each zone fired alone set only its pair.
+/// Shoulder includes the arm bags (the chair drives them as one zone).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveAirbags {
+    pub shoulder: bool,
+    pub back: bool,
+    pub hips: bool,
+    pub calf_leg: bool,
+    pub foot: bool,
+}
+
+impl LiveAirbags {
+    pub fn decode(data: &[u8]) -> Self {
+        if data.len() < 72 {
+            return Self::default();
+        }
+        Self {
+            shoulder: data[71] & 0x03 != 0 || data[70] & 0x09 != 0,
+            back: data[70] & 0xF0 != 0,
+            hips: data[69] & 0x05 != 0,
+            calf_leg: data[68] & 0x30 != 0,
+            foot: data[68] & 0x03 != 0,
+        }
+    }
+
+    /// Zones in order shoulder, back, hips, calf/leg, foot.
+    pub fn as_array(&self) -> [bool; 5] {
+        [self.shoulder, self.back, self.hips, self.calf_leg, self.foot]
+    }
+
+    pub fn any(&self) -> bool {
+        self.as_array().iter().any(|&b| b)
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChairStatus {
     /// Raw running state from byte 24 (`0=standby, 1=resetting, 2=running, 3=idle/ready`).
@@ -92,6 +128,9 @@ pub struct ChairStatus {
     pub timer_setting_code: u8,
     pub shoulder_scanning: u8,
     pub pinch: PinchSensors,
+    /// Airbag zones inflating right now (live, unlike the `air_*_level` settings).
+    #[serde(default)]
+    pub air_live: LiveAirbags,
 }
 
 impl ChairStatus {
@@ -245,6 +284,7 @@ impl ChairStatus {
             timer_setting_code,
             shoulder_scanning,
             pinch,
+            air_live: LiveAirbags::decode(data),
         })
     }
 
@@ -369,5 +409,24 @@ mod tests {
         assert!(versions.iter().any(|v| v.addr == 0x01 && v.version == "v1.1.14"));
         assert!(versions.iter().any(|v| v.addr == 0xA4 && v.version == "v2.11.0"));
         assert!(versions.iter().any(|v| v.addr == 0xA6 && v.version == "v2.11.1"));
+    }
+}
+
+#[cfg(test)]
+mod live_airbag_tests {
+    use super::*;
+
+    #[test]
+    fn decodes_probe_mapped_valve_bits() {
+        let mut d = [0u8; 128];
+        assert!(!LiveAirbags::decode(&d).any());
+        d[71] = 0x03;
+        d[69] = 0x05;
+        d[68] = 0x01;
+        let a = LiveAirbags::decode(&d);
+        assert_eq!(a.as_array(), [true, false, true, false, true]);
+        d[70] = 0x10;
+        d[68] = 0x20;
+        assert!(LiveAirbags::decode(&d).back && LiveAirbags::decode(&d).calf_leg);
     }
 }
