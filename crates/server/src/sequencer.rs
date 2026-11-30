@@ -1,5 +1,5 @@
 use crate::ble::ChairController;
-use imperial_protocol::{ChairCommand, Routine, RoutineRunState};
+use imperial_protocol::{command_already_active, ChairCommand, Routine, RoutineRunState};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
@@ -72,6 +72,11 @@ impl RoutineSequencer {
 
                 // Send this stage's verified runtime commands spaced safely (350ms).
                 for cmd in step.to_commands() {
+                    // Technique keys toggle: re-sending the running one would switch it off.
+                    if command_already_active(&ctrl.snapshot.read().await.status, &cmd) {
+                        info!("Stage {}: {:?} already running — not re-sending", idx + 1, cmd);
+                        continue;
+                    }
                     if let Err(e) = ctrl.send_command(cmd).await {
                         warn!("Routine step command failed: {e}");
                         Self::clear_state(&ctrl).await;

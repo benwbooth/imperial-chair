@@ -216,6 +216,28 @@ pub fn decode_upper_mode(code: u8) -> Option<MassageTechnique> {
     }
 }
 
+/// True when `cmd` would re-select what the chair is already doing. Technique keys toggle on
+/// the RT8801A: sending the running technique again switches it off (seen for upper and lower
+/// in the lower-mech probe), so a sequencer must skip these.
+pub fn command_already_active(status: &ChairStatus, cmd: &crate::commands::ChairCommand) -> bool {
+    use crate::commands::ChairCommand;
+    if !status.powered_on {
+        return false;
+    }
+    match cmd {
+        ChairCommand::UpperTechnique { technique } => {
+            decode_upper_mode(status.upper_manual_mode) == Some(*technique)
+        }
+        ChairCommand::LowerTechnique { technique } => {
+            decode_lower_mode(status.lower_manual_mode) == Some(*technique)
+        }
+        ChairCommand::AutoProgram { program_id } => {
+            status.auto_program_id == *program_id && status.running_state >= 2 && !status.paused
+        }
+        _ => false,
+    }
+}
+
 pub fn decode_lower_mode(code: u8) -> Option<LowerMechTechnique> {
     match code {
         1 => Some(LowerMechTechnique::Knead),
@@ -905,5 +927,22 @@ mod real_capture_tests {
                     s.airbags.map(|a| a.summary()).unwrap_or_else(|| format!("all {}", s.air_all)));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod toggle_tests {
+    use super::*;
+    use crate::commands::ChairCommand;
+
+    #[test]
+    fn running_technique_is_not_resent() {
+        let mut st = ChairStatus { powered_on: true, running_state: 3, upper_manual_mode: 1, lower_manual_mode: 3, ..Default::default() };
+        assert!(command_already_active(&st, &ChairCommand::UpperTechnique { technique: MassageTechnique::Knead }));
+        assert!(!command_already_active(&st, &ChairCommand::UpperTechnique { technique: MassageTechnique::Tap }));
+        assert!(command_already_active(&st, &ChairCommand::LowerTechnique { technique: LowerMechTechnique::Tap }));
+        assert!(!command_already_active(&st, &ChairCommand::LowerTechnique { technique: LowerMechTechnique::Knead }));
+        st.powered_on = false;
+        assert!(!command_already_active(&st, &ChairCommand::UpperTechnique { technique: MassageTechnique::Knead }));
     }
 }
