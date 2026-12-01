@@ -1,0 +1,26 @@
+[package]
+name = "imperial-client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Native client for imperial-server (login, live snapshots, actions), shared by the iOS app (acorn) through UniFFI"
+
+[lib]
+crate-type = ["lib"]
+
+[dependencies]
+imperial-protocol = { path = "../protocol" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+uniffi = { workspace = true, optional = true, features = ["tokio"] }
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+# rustls with ring and Mozilla's roots: builds for iOS from Linux (no system
+# TLS library, no cmake).
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider", "webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+
+[features]
+uniffi = ["dep:uniffi", "imperial-protocol/uniffi"]

@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PinchSensors {
     pub back: bool,
     pub cabinet: bool,
@@ -48,6 +49,7 @@ impl PinchSensors {
 /// Mapped with the telemetry-map probe on an RT8801A: each zone fired alone set only its pair.
 /// Shoulder includes the arm bags (the chair drives them as one zone).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct LiveAirbags {
     pub shoulder: bool,
     pub back: bool,
@@ -88,6 +90,7 @@ impl LiveAirbags {
 /// Earlier probes missed this because a technique selected right after power-on leaves an
 /// empty chair in the scan state, where both mechs run the same scan choreography.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct LiveMechs {
     /// Upper mech position on the track (byte 8): ~65 at the neck end, up to ~250 at the
     /// bottom of its travel.
@@ -307,6 +310,7 @@ impl MechMotionTracker {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ChairStatus {
     /// Raw running state from byte 24 (`0=standby, 1=resetting, 2=running, 3=idle/ready`).
     pub running_state: u8,
@@ -535,6 +539,7 @@ impl ChairStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct BoardVersion {
     pub addr: u8,
     pub name: String,
@@ -584,6 +589,7 @@ pub fn decode_board_versions(payload: &[u8]) -> Vec<BoardVersion> {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ChairHardwareInfo {
     pub model: String,
     pub sub_model: String,
@@ -594,6 +600,7 @@ pub struct ChairHardwareInfo {
 /// and the flash layout. This is everything the chair will say about its firmware; the update
 /// protocol has no command that reads firmware contents back.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct BoardFirmwareInfo {
     pub addr: u8,
     pub name: String,

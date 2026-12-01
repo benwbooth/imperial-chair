@@ -6,3 +6,8 @@ edition.workspace = true
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
+uniffi = { workspace = true, optional = true }
+
+[features]
+# Bindings for the iOS app (acorn): every API type as a UniFFI record/enum.
+uniffi = ["dep:uniffi"]

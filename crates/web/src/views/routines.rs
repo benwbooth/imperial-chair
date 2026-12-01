@@ -1,5 +1,5 @@
 use crate::app::{format_mmss, send_action};
-use imperial_protocol::{
+use imperial_protocol::{blank_step, clone_routine, new_routine_template, 
     default_starter_routines, is_builtin_routine_id, routine_from_auto_program,
     scale_step_durations_to_minutes, AppSnapshot, ClientAction, FocusZone, LowerMechTechnique,
     MassageTechnique, MassageWidth, Routine, RoutineStep, StepMode, ULTRA_IMPERIAL_AUTO_PROGRAMS,
@@ -7,95 +7,6 @@ use imperial_protocol::{
 use imperial_protocol::{AirbagLevels, ReclinePose, TrackRange};
 use leptos::prelude::*;
 
-fn blank_step(n: usize) -> RoutineStep {
-    RoutineStep {
-        title: format!("Stage {n}"),
-        duration_secs: 240,
-        mode: StepMode::Manual {
-            upper_technique: MassageTechnique::Knead,
-            lower_technique: Some(LowerMechTechnique::Knead),
-            focus_zone: FocusZone::Whole,
-            width: MassageWidth::Medium,
-            speed: 3,
-            strength_4d: 3,
-        },
-        zero_gravity: 1,
-        heat_back: 2,
-        heat_foot: 1,
-        air_all: 3,
-        foot_rollers: 2,
-        calf_rollers: 2,
-        airbags: None,
-        upper_range: None,
-        lower_range: None,
-        recline: None,
-    }
-}
-
-fn new_routine_template(existing: &[Routine]) -> Routine {
-    let mut n = 1usize;
-    let id = loop {
-        let candidate = format!("custom-{n}");
-        if !is_builtin_routine_id(&candidate) && !existing.iter().any(|r| r.id == candidate) {
-            break candidate;
-        }
-        n += 1;
-    };
-    Routine {
-        id,
-        name: format!("Custom Program {n}"),
-        description: "Multi-stage custom massage sequence".into(),
-        power_off_at_end: false,
-        steps: vec![blank_step(1), blank_step(2)],
-    }
-}
-
-fn clone_routine(source: &Routine, existing: &[Routine]) -> Routine {
-    let id_stem = source
-        .id
-        .split("-copy-")
-        .next()
-        .unwrap_or(&source.id)
-        .trim_end_matches("-copy");
-    let mut n = 1usize;
-    let id = loop {
-        let candidate = format!("{id_stem}-copy-{n}");
-        if !is_builtin_routine_id(&candidate) && !existing.iter().any(|r| r.id == candidate) {
-            break candidate;
-        }
-        n += 1;
-    };
-
-    let base_name = source
-        .name
-        .split(" (Copy")
-        .next()
-        .unwrap_or(&source.name)
-        .trim();
-    let name = {
-        let first = format!("{base_name} (Copy)");
-        if !existing.iter().any(|r| r.name == first) {
-            first
-        } else {
-            let mut k = 2usize;
-            loop {
-                let candidate = format!("{base_name} (Copy {k})");
-                if !existing.iter().any(|r| r.name == candidate) {
-                    break candidate;
-                }
-                k += 1;
-            }
-        }
-    };
-
-    Routine {
-        id,
-        name,
-        description: source.description.clone(),
-        power_off_at_end: source.power_off_at_end,
-        steps: source.steps.clone(),
-    }
-}
 
 fn tech_to_str(t: MassageTechnique) -> &'static str {
     match t {
@@ -200,7 +111,7 @@ pub fn RoutinesView(
     let initial_mode = if let Some(draft) = pending_draft.get_untracked() {
         pending_draft.set(None);
         let existing = snapshot.with_untracked(|s| s.routines.clone());
-        let unique = clone_routine(&draft, &existing);
+        let unique = clone_routine(draft.clone(), existing.to_vec());
         RoutineViewMode::Editing(EditorSession {
             routine: Routine {
                 id: unique.id,
@@ -252,7 +163,7 @@ fn RoutineList(
                 <button
                     class="btn primary sm"
                     on:click=move |_| {
-                        let routine = snapshot.with_untracked(|s| new_routine_template(&s.routines));
+                        let routine = snapshot.with_untracked(|s| new_routine_template(s.routines.clone()));
                         set_mode.set(RoutineViewMode::Editing(EditorSession {
                             routine,
                             is_new_or_clone: true,
@@ -348,7 +259,7 @@ fn RoutineList(
                                             on:click=move |ev| {
                                                 ev.stop_propagation();
                                                 let cloned = snapshot.with_untracked(|s| {
-                                                    clone_routine(&routine_for_clone, &s.routines)
+                                                    clone_routine(routine_for_clone.clone(), s.routines.clone())
                                                 });
                                                 set_mode.set(RoutineViewMode::Editing(EditorSession {
                                                     routine: cloned,
@@ -379,7 +290,7 @@ fn RoutineList(
                                             on:click=move |ev| {
                                                 ev.stop_propagation();
                                                 let cloned = snapshot.with_untracked(|s| {
-                                                    clone_routine(&routine_for_clone, &s.routines)
+                                                    clone_routine(routine_for_clone.clone(), s.routines.clone())
                                                 });
                                                 set_mode.set(RoutineViewMode::Editing(EditorSession {
                                                     routine: cloned,
@@ -455,7 +366,7 @@ fn RoutineViewer(
                                 class="btn teal sm"
                                 on:click=move |_| {
                                     let cloned = snapshot.with_untracked(|s| {
-                                        clone_routine(&routine_for_clone, &s.routines)
+                                        clone_routine(routine_for_clone.clone(), s.routines.clone())
                                     });
                                     set_mode.set(RoutineViewMode::Editing(EditorSession {
                                         routine: cloned,
@@ -868,7 +779,7 @@ fn RoutineEditor(
                         let uid = next_uid.get_untracked();
                         next_uid.set(uid + 1);
                         let n = stages.with_untracked(|v| v.len() + 1);
-                        stages.update(|v| v.push((uid, RwSignal::new(blank_step(n)))));
+                        stages.update(|v| v.push((uid, RwSignal::new(blank_step(n as u32)))));
                     }
                 >
                     "+ Add Stage"

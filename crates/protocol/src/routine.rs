@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 /// Per-zone airbag levels for a stage (0 = off, 1–5). Zones combine on the chair, and each
 /// keeps its own pressure. Shoulder includes the arm bags.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct AirbagLevels {
     pub shoulder: u8,
     pub back: u8,
@@ -72,6 +73,7 @@ impl AirbagLevels {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum StepMode {
     Auto {
         program_id: u8,
@@ -87,6 +89,7 @@ pub enum StepMode {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RoutineStep {
     pub title: String,
     pub duration_secs: u32,
@@ -206,6 +209,7 @@ impl RoutineStep {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct Routine {
     pub id: String,
     pub name: String,
@@ -221,13 +225,14 @@ impl Routine {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RoutineRunState {
     pub active: bool,
     pub paused: bool,
     pub routine_id: Option<String>,
     pub routine_name: Option<String>,
-    pub step_index: usize,
-    pub total_steps: usize,
+    pub step_index: u32,
+    pub total_steps: u32,
     pub step_title: String,
     pub step_remaining_secs: u32,
     pub total_remaining_secs: u32,

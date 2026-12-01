@@ -30,6 +30,7 @@ use crate::status::ChairStatus;
 /// A recline pose in the chair's own units: status bytes 10 and 11, 0 (upright / legs down)
 /// to 200 (flat / legs raised).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ReclinePose {
     pub backrest: u8,
     pub legrest: u8,

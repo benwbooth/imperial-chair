@@ -7,6 +7,7 @@ use crate::status::{BoardFirmwareInfo, BoardVersion, ChairHardwareInfo, ChairSta
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct BleDeviceInfo {
     pub id: String,
     pub name: String,
@@ -17,6 +18,7 @@ pub struct BleDeviceInfo {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum BleConnectionState {
     Disconnected,
     Scanning,
@@ -32,6 +34,7 @@ impl Default for BleConnectionState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RawPacketEntry {
     pub timestamp_ms: u64,
     pub direction: String, // "TX" or "RX"
@@ -40,6 +43,7 @@ pub struct RawPacketEntry {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct BleLinkQuality {
     /// Last measured Bluetooth RSSI in dBm (e.g. -62 dBm).
     pub rssi_dbm: Option<i16>,
@@ -117,6 +121,7 @@ impl BleLinkQuality {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct AppSnapshot {
     pub connection: BleConnectionState,
     pub demo_mode: bool,
@@ -142,6 +147,7 @@ pub struct AppSnapshot {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum ClientAction {
     Scan,
     Connect { address: String },

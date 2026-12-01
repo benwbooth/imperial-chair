@@ -356,6 +356,7 @@ pub fn AutoView(
                                                 .into_iter()
                                                 .enumerate()
                                                 .map(|(idx, pid)| {
+                                                    let idx = idx as u32;
                                                     let name = auto_program_display_name(pid);
                                                     let (cls, icon) = if idx < qidx {
                                                         ("queue-chip done", "✓")

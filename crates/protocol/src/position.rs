@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 /// Where a mech should work during a stage, in raw track units: status byte 8 for the upper
 /// mech (~65 at the neck end .. 250), byte 9 for the lower (0 at the top .. ~119).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct TrackRange {
     pub min: u8,
     pub max: u8,

@@ -409,7 +409,7 @@ impl CaptureEngine {
                 current_program_name: Some(auto_program_display_name(first_pid)),
                 queue_program_ids: program_ids.clone(),
                 queue_index: 0,
-                queue_total: program_ids.len(),
+                queue_total: program_ids.len() as u32,
                 adjusting: true,
                 cooling_down: false,
                 cooldown_remaining_secs: 0,
@@ -896,8 +896,8 @@ impl CaptureEngine {
                 current_program_id: Some(acc.program_id),
                 current_program_name: Some(acc.program_name.clone()),
                 queue_program_ids: queue_program_ids.to_vec(),
-                queue_index,
-                queue_total,
+                queue_index: queue_index as u32,
+                queue_total: queue_total as u32,
                 adjusting,
                 cooling_down,
                 cooldown_remaining_secs,
@@ -909,7 +909,7 @@ impl CaptureEngine {
                 },
                 target_secs,
                 frames_recorded: acc.sample_count,
-                phases_detected: phases,
+                phases_detected: phases as u32,
             };
         }
         self.ctrl.broadcast().await;

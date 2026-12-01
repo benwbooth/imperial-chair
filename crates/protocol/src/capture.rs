@@ -88,6 +88,7 @@ pub struct CaptureRecord {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CaptureSummary {
     pub id: String,
     pub program_id: u8,
@@ -95,16 +96,17 @@ pub struct CaptureSummary {
     pub started_at_ms: u64,
     pub duration_secs: u32,
     pub sample_count: u32,
-    pub stage_count: usize,
+    pub stage_count: u32,
     pub exposed_manual_telemetry: bool,
     pub min_walk_pct: u8,
     pub max_walk_pct: u8,
-    pub unmapped_bytes_changed: usize,
-    pub unmapped_offsets: Vec<usize>,
+    pub unmapped_bytes_changed: u32,
+    pub unmapped_offsets: Vec<u32>,
     pub generated_routine_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CaptureRunState {
     pub active: bool,
     /// "idle", "passive", or "batch"
@@ -114,8 +116,8 @@ pub struct CaptureRunState {
     pub current_program_id: Option<u8>,
     pub current_program_name: Option<String>,
     pub queue_program_ids: Vec<u8>,
-    pub queue_index: usize,
-    pub queue_total: usize,
+    pub queue_index: u32,
+    pub queue_total: u32,
     pub adjusting: bool,
     pub cooling_down: bool,
     pub cooldown_remaining_secs: u32,
@@ -123,7 +125,7 @@ pub struct CaptureRunState {
     pub elapsed_secs: u32,
     pub target_secs: u32,
     pub frames_recorded: u32,
-    pub phases_detected: usize,
+    pub phases_detected: u32,
 }
 
 impl CaptureRecord {
@@ -136,16 +138,16 @@ impl CaptureRecord {
             started_at_ms: self.started_at_ms,
             duration_secs: self.duration_secs,
             sample_count: self.sample_count,
-            stage_count: routine.steps.len(),
+            stage_count: routine.steps.len() as u32,
             exposed_manual_telemetry: self.exposed_manual_telemetry,
             min_walk_pct: self.min_walk_pct,
             max_walk_pct: self.max_walk_pct,
-            unmapped_bytes_changed: self.unmapped_byte_changes.len(),
+            unmapped_bytes_changed: self.unmapped_byte_changes.len() as u32,
             unmapped_offsets: self
                 .unmapped_byte_changes
                 .iter()
                 .take(12)
-                .map(|d| d.offset)
+                .map(|d| d.offset as u32)
                 .collect(),
             generated_routine_id: self.generated_routine_id.clone(),
         }
