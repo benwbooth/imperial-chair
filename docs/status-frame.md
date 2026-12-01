@@ -127,3 +127,19 @@ trace in this frame, for either mech (track and settings probes, 2026-11-30):
 
 Telling lower tap from knock in a built-in therefore needs something outside the frame: a
 microphone or accelerometer near the chair, or the main board's firmware.
+
+Two more chair-only routes, both closed (2026-11-30):
+
+- **Handing a built-in over to manual mode** (`scripts/probes/handoff_probe.py`). Manual mode
+  reports the lower technique, so if the lower mech kept working across the switch, byte 19
+  would name what it was doing. It does not: focus-zone keys leave the built-in running
+  untouched, and the upper technique key switches to manual (program 254) with the upper
+  technique kept, but the lower mech stops at that instant (byte 19 = 0, kneading-motor angle
+  frozen, lower zone 0).
+- **Firmware from the vendor's update server.** The Rotai app asks
+  `https://iot3.xingzhuo.xyz/api/admin/1.0/v1/firmware/latest` with `channel_code=rt`,
+  `product_model`, `nwm_model` (board name), `product_model_code` (bytes 36–37 of the board's
+  0x5106 reply; 318 for this main board), `check_code` (bytes 52–55; `ffff0308`) and
+  `check_version` (bytes 32–33; 1.01). No login is needed. For this chair's main board it
+  returns `data: null` in every form tried, so no image is published there for the RT8801A.
+  Querying other models was not done.
