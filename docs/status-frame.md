@@ -91,6 +91,9 @@ back. With only the lower mech on Point, neither key moved anything.
 Zone toggles (0x2501–0x2506) add to the enabled set and keep their own level; 0x250F clears
 all. The Arm toggle (0x2502) does nothing on this chair.
 
+Byte 109 low nibble is the session length: 1 = 10 min, 3 = 30 min (the Nov 28 recordings
+ran at 3, the Nov 30 probes at 1).
+
 ## Rollers and heat
 
 Bytes 34, 35, 37, 114, 115 (calf and foot rollers) and 40–42 (heat) follow the vendor
@@ -138,8 +141,16 @@ the frame distinguishes it from the plain idle state (1 1 1), which occurs at an
 position. In Neck & Shoulder each stretch spans exactly the passage where the upper mech
 knocks, and ends in the frame where the upper technique changes to shiatsu; the lower mech
 then stays put, idle, for another 73 s. Two readings fit: the lower mech is percussing in
-place, or the program has parked and released it. The frame cannot tell them apart; a person
-feeling the lower mech during the first 90 s of Neck & Shoulder can.
+place, or the program has parked and released it. The frame cannot tell them apart.
+
+One observation so far favours percussion. On 2026-11-30 the owner sat through the start of
+Neck & Shoulder and felt the lower mech tapping, with breaks every few seconds, at about
+60 s. In the Nov 28 recording the all-low state covers 3–87 s of that program and the lower
+mech is otherwise motionless there, so "parked" does not fit. The run itself was not
+recorded (the BLE link had dropped unnoticed, fixed in 6dc7892), so the match is by timing
+only, and whether the tapping stops when the state returns to 1 1 1 is not yet checked. The
+flags stay low through the breaks in the tapping, so they show that percussion is running,
+not its rhythm: tap versus knock still comes from a person, not from the frame.
 
 Upper group, same recordings: bit 0 low goes with the upper mech travelling under program
 control, bit 1 low only ever occurs while it kneads, bit 3 low goes with shiatsu and tap
