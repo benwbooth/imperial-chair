@@ -143,3 +143,58 @@ Two more chair-only routes, both closed (2026-11-30):
   `check_version` (bytes 32–33; 1.01). No login is needed. For this chair's main board it
   returns `data: null` in every form tried, so no image is published there for the RT8801A.
   Querying other models was not done.
+
+## Steering the mechs (position control)
+
+Measured with `scripts/probes/position_probe.py` and verified end to end with
+`scripts/probes/steering_check.py` (2026-11-30). The logic lives in
+`crates/protocol/src/position.rs`.
+
+**Upper mech**
+
+- On Point or Partial, key 0x21F0 moves it down the back (byte 8 rising) and 0x21F1 up. The
+  key latches: the mech keeps moving until 0x21F2 (stop). A reverse key takes effect without
+  a stop in between. Speed is about 2 units/s between ~118 and 149 and 5–8 units/s below
+  that; the chair's own Whole travel is 1.1–1.7.
+- It holds wherever it is stopped.
+- Partial is not a fixed width. Selected at 133 it travelled 126–140, at 149 it travelled
+  139–159, at 180 it travelled 157–207: it covers the body section the mech is in.
+- The keys need the upper technique to be on. With only the lower mech running they do
+  nothing.
+
+**Lower mech**
+
+- Switching Whole → Point as it passes a target stops it within 1–2 units, provided it has
+  been travelling on Whole for a moment. Point sent 0.2 s after Whole was accepted (the zone
+  read Point) but the mech ran on to the top of its track.
+- Its Partial covered 0–79, most of the track, so it is not used.
+- Its Whole travel does not always reach the same bottom: 69, 80, 86, 93, 108 and 114 were
+  all seen as turning points.
+
+**Coupling**
+
+- The upper mech can sit on Point while the lower travels on Whole, and each zone can be set
+  separately as long as the upper one is set first.
+- Any position key makes the lower zone read Point. A lower mech that was travelling keeps
+  travelling anyway; one that was pinned is dragged along with the upper mech, in the same
+  direction, and stops with it.
+- So: place the upper mech first, then pin the lower one, and do not press position keys
+  afterwards. A stage that pins the lower mech cannot also sweep the upper one; it uses the
+  chair's Partial instead.
+
+**What the sequencer does with a stage's `upper_range` / `lower_range`**
+
+| Range | Plan |
+|---|---|
+| Upper span ≥ 110 | Whole |
+| Upper span ≤ 6 | Seek to the centre with the keys, then hold on Point |
+| Upper, anything between, lower not pinned | Paced sweep between the bounds at 1.4 units/s |
+| Upper, anything between, lower pinned | Seek to the centre, pin the lower mech, then Partial |
+| Lower span ≥ 50 | Whole |
+| Lower, narrower | Caught at the centre and held on Point |
+
+A stage with no lower technique switches the lower mech off (its key toggles).
+
+Steering only runs once the chair is actually massaging. An empty chair started cold never
+leaves the body scan (see the top of this file), so testing a routine without a person needs
+a built-in started first; `steering_check.py` does that.
