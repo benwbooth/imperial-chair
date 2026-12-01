@@ -21,6 +21,7 @@ that skip it (the first three on 2026-11-30) only ever recorded the scan.
 
 | Byte | Meaning | Source |
 |---|---|---|
+| 0–1 | Echo of the last key code the chair received (LE), for one frame; otherwise 0. Built-ins do not echo their internal technique changes. | probe |
 | 2–3 | Remaining seconds (LE) | vendor |
 | 4–5 | Elapsed seconds (LE) | vendor |
 | 6 | Shoulder-adjust countdown; 10 while idle or scanning, counts down, 0 in massage | vendor + probe |
@@ -98,5 +99,23 @@ not noise.
 - Byte 28 >> 5 is what the vendor app calls "4D strength". On this chair byte 28 is the
   kneading-motor angle, so that reading is noise; the 4D level is byte 44 bits 3–5 (which the
   vendor app labels "3D strength").
-- Bytes 0–1 are zero apart from an occasional one-frame value; not decoded.
+- Byte 72 pulses (low nibble, then the high bits) every ~1.16 s in every mode, kneading
+  included. It is a heartbeat, not a tap rhythm.
+- Byte 73 bits 5 and 7 go low for seconds at a time only while the calf rollers run
+  (byte 34 = 0x50); they belong to that mechanism.
 - Bytes 48–49 and 51 hold small motion flags for the recline and depth motors; not needed.
+
+## Percussion (tap / knock): searched for and not found
+
+Tapping pulses with a pause about every second; knocking is continuous. Neither leaves a
+trace in this frame, for either mech (track and settings probes, 2026-11-30):
+
+- Per-bit toggle rates over all 128 bytes are the same for lower tap, lower knock and lower
+  knead-on-Point, apart from the technique code (byte 19, manual mode only) and the kneading
+  bytes. Upper tap versus upper knead shows the same.
+- The mech's travel speed has no periodic component near 1 Hz in tap that knock lacks.
+- The bridge relays no frames addressed to anything but us (the server logs any it sees as
+  "RX frame for another address"); nothing arrives besides replies to our polls.
+
+Telling lower tap from knock in a built-in therefore needs something outside the frame: a
+microphone or accelerometer near the chair, or the main board's firmware.

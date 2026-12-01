@@ -413,10 +413,29 @@ impl ChairController {
             let mut last_telemetry_broadcast_ms: u64 = 0;
             // Marks each mech as kneading / travelling while its motor angle or position changes.
             let mut mech_tracker = MechMotionTracker::new(1500);
+            // Frames the bridge relays that are addressed to something other than us (e.g. the
+            // tablet). Counted and logged on first sight so nothing arrives unseen.
+            let mut other_frames: std::collections::HashMap<(u8, u8, [u8; 2]), u64> = std::collections::HashMap::new();
             while let Some(data) = notif_stream.next().await {
                 let frames = reassembler.push(&data.value);
                 for frame in frames {
                     if frame.target != LOCAL_BLE {
+                        let seen = other_frames
+                            .entry((frame.target, frame.source, frame.raw_cmd))
+                            .or_insert(0);
+                        *seen += 1;
+                        if *seen == 1 || *seen % 1000 == 0 {
+                            info!(
+                                "RX frame for another address: target=0x{:02X} source=0x{:02X} cmd={:02X}{:02X} len={} seen={} payload={}",
+                                frame.target,
+                                frame.source,
+                                frame.raw_cmd[0],
+                                frame.raw_cmd[1],
+                                frame.payload.len(),
+                                seen,
+                                bytes_to_hex(&frame.payload[..frame.payload.len().min(48)])
+                            );
+                        }
                         continue;
                     }
                     let rx_now = now_ms();
@@ -492,6 +511,10 @@ impl ChairController {
                             }
                         }
                         other => {
+                            info!(
+                                "RX unrecognized frame {:02X}{:02X} ({} B) from 0x{:02X}",
+                                other[0], other[1], frame.payload.len(), frame.source
+                            );
                             ctrl_notify
                                 .push_packet_log(
                                     "RX",
