@@ -102,12 +102,83 @@ not noise.
 - Byte 28 >> 5 is what the vendor app calls "4D strength". On this chair byte 28 is the
   kneading-motor angle, so that reading is noise; the 4D level is byte 44 bits 3–5 (which the
   vendor app labels "3D strength").
-- Byte 72 pulses (low nibble, then the high bits) every ~1.16 s in every mode, kneading
-  included. It is a heartbeat, not a tap rhythm.
+- The one-frame dips of byte 72 every ~1.16 s (low nibble, and
+  separately bits 5–7) happen in every manual mode and with the lower mech off. They are a
+  refresh artefact, not a tap rhythm. The byte itself is not noise: see "Byte 72" below.
 - Byte 73 bits 5 and 7 go low for seconds at a time only while the calf rollers run
   (byte 34 = 0x50); they belong to that mechanism.
 - Byte 49 bits 0–1 take values 1 and 2 only while the upper mech travels on Whole track; they
   follow neither mech position nor the backrest. Undecoded (possibly leg extension).
+
+## Byte 72: mech state flags (built-in programs only)
+
+Found by the bit audit below; earlier versions of this file called it a heartbeat. The bits
+are active-low. Bits 0–3 belong to the upper mech, bits 5–7 to the lower mech, bit 4 stays
+high. In a manual session they sit high whatever runs, apart from a one-frame dip of each
+group about every 1.16 s. In a built-in program they follow what the program has each mech
+doing. Lower group, over all twelve built-in recordings (14,921 frames, each compared with
+what bytes 9 and 29 show the mech doing):
+
+| Bits 7 6 5 | Frames | Lower mech measured as |
+|---|---|---|
+| 1 0 1 | 6,402 | kneading in every frame (4,871 in place, 1,531 while travelling) |
+| 1 1 0 | 4,444 | travelling in 4,408 (3,020 of them kneading as well) |
+| 1 0 0 | 553 | kneading and travelling in 545 |
+| 1 1 1 | 2,324 | idle in 1,987 |
+| 0 0 0 | 1,188 | idle in 761; see below |
+
+Bit 7 is never low by itself (10 frames in 14,921), and neither is bit 2 in the upper group:
+each goes low only when its whole group does.
+
+**The all-low state of the lower group is not understood yet.** Single frames of it are the
+1.16 s dip. Sustained, it occurs in only two programs: Morning (stretches of up to 371 s, about
+two thirds of the recording) and Neck & Shoulder (three stretches of 83–85 s). In every such stretch the
+lower mech sits still at kneading angle 38 (arms wide) at position 2–3, and nothing else in
+the frame distinguishes it from the plain idle state (1 1 1), which occurs at any angle and
+position. In Neck & Shoulder each stretch spans exactly the passage where the upper mech
+knocks, and ends in the frame where the upper technique changes to shiatsu; the lower mech
+then stays put, idle, for another 73 s. Two readings fit: the lower mech is percussing in
+place, or the program has parked and released it. The frame cannot tell them apart; a person
+feeling the lower mech during the first 90 s of Neck & Shoulder can.
+
+Upper group, same recordings: bit 0 low goes with the upper mech travelling under program
+control, bit 1 low only ever occurs while it kneads, bit 3 low goes with shiatsu and tap
+moves where the kneading motor is parked. The upper group is never all-low for longer than
+the one-frame dip.
+
+During the body scan the pattern is bit 1 and bit 6 low; with no session the byte is 0.
+
+## Bit audit (2026-11-30)
+
+`scripts/probes/audit_bits.py` loads every recording (37,362 frames from 24 recordings) and
+classifies all 1,024 bits: 657 are never set, 63 always set, 304 change. Of the changing
+bits 230 were in this file and 74 were not. What the 74 turned out to be:
+
+| Bits | Meaning | Evidence |
+|---|---|---|
+| 72 (all) | Mech state flags, see above | built-in recordings |
+| 68 bit 2, 69 bits 6–7, 70 bits 1–2 (and their mirror in 76–78) | More airbag valves. Active with the airbags enabled whether the lower mech is on (20%) or off (11–24%), never with the airbags off | post-scan probes |
+| 73 bit 1 | Backrest motor drive, active-low: low in every frame where the backrest direction flag is set | all recordings |
+| 73 bit 2 | Legrest motor drive, active-low, same test | all recordings |
+| 73 bit 7 | Low only with the calf rollers at a speed | all recordings |
+| 73 bits 0, 3, 5; 74 bit 2; 75 bits 0–1, 4–7 | Other active-low outputs of the main board: short pulses every 9–15 s, or 10 s runs. Same timing in every technique; not identified further | post-scan probes |
+| 120 bits 0–2; 121 bit 7 with 122 bits 0–1 | Two copies of the intensity setting. Both follow the 4D key; 5 in built-ins. Vendor names for 120–121: AutoIntensity and per-region levels | settings probe |
+| 21 bit 3 | Manual sessions only; always set while a lower technique is selected | all recordings |
+| 21 bits 0, 1, 4; 24 bit 4; 26 bits 4, 7 | Set whenever a session runs | all recordings |
+| 26 bits 0–2 | 7 once the body scan has finished (same frames as byte 27 bit 3) | all recordings |
+| 27 bit 6 | One-frame blip when a speed key is pressed at the limit | old probes |
+| 27 bits 4–5 | Brief, around focus-zone changes | post-scan probes |
+| 30 bit 3 | Set while program 1 (Morning) runs, in no other program | built-ins and probes |
+| 32 bit 3 | A built-in stage flag in programs 1, 3, 4, 10, 11. Flips only at stage boundaries, and only ever set while the foot-roller speed field is 0 | built-in recordings |
+| 37 bits 2, 6, 7; 37 bit 4 | Leg unit: on with the rollers; bit 4 alternates about every 15 s while they run | all recordings |
+| 48 bits 0–1 | A motor that runs for the first seconds of a session only (1 = running) | probes |
+| 57 bit 1, 60 bit 0 | Constant except for a handful of single frames (60 bit 0 dips with the lower mech at the top of its track) | all recordings |
+| 93 bit 1 | Unknown. Came on part-way through the Nov 28 batch and stayed on; never set since | built-in recordings |
+| 112 bits 0–1 | Unknown. 3 until Nov 30 midday, 0 since; never changes within a session | all recordings |
+
+None of these differs between lower tap, knock, knead and off in a manual session. The
+vendor phone app reads 51 of the 128 bytes and nothing about the lower mech beyond its manual
+settings (bytes 19, 20, 22–23); bytes 9, 29 and 72 are not read by it at all.
 
 ## Percussion (tap / knock): searched for and not found
 
@@ -116,7 +187,9 @@ trace in this frame, for either mech (track and settings probes, 2026-11-30):
 
 - Per-bit toggle rates over all 128 bytes are the same for lower tap, lower knock and lower
   knead-on-Point, apart from the technique code (byte 19, manual mode only) and the kneading
-  bytes. Upper tap versus upper knead shows the same.
+  bytes. Upper tap versus upper knead shows the same. That holds for manual sessions, the
+  only place where the lower technique is known; the one open lead for built-ins is the
+  all-low state of byte 72 described above.
 - The mech's travel speed has no periodic component near 1 Hz in tap that knock lacks.
 - The lower mech travels at the same speed in every technique (7.0–7.2 units/s at speed 2),
   so travel speed is no fingerprint either.
