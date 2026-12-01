@@ -133,42 +133,37 @@ what bytes 9 and 29 show the mech doing):
 Bit 7 is never low by itself (10 frames in 14,921), and neither is bit 2 in the upper group:
 each goes low only when its whole group does.
 
-**The all-low state of the lower group is not understood yet.** Single frames of it are the
-1.16 s dip. Sustained, it occurs in only two programs: Morning (stretches of up to 371 s, about
-two thirds of the recording) and Neck & Shoulder (three stretches of 83–85 s). In every such stretch the
-lower mech sits still at kneading angle 38 (arms wide) at position 2–3, and nothing else in
-the frame distinguishes it from the plain idle state (1 1 1), which occurs at any angle and
-position. In Neck & Shoulder each stretch spans exactly the passage where the upper mech
-knocks, and ends in the frame where the upper technique changes to shiatsu; the lower mech
-then stays put, idle, for another 73 s. Two readings fit: the lower mech is percussing in
-place, or the program has parked and released it. The frame cannot tell them apart.
+**The all-low state of the lower group is lower percussion on one spot.** Single frames of
+it are the 1.16 s dip. Sustained, it occurs in only two programs: Morning (stretches of up to
+371 s, about two thirds of the recording) and Neck & Shoulder (three stretches of 83–85 s).
+In every such stretch the lower mech sits still at kneading angle 38 at position 2–3, and
+nothing else in the frame distinguishes it from the plain idle state (1 1 1), which occurs at
+any angle and position.
 
-One observation so far favours percussion. On 2026-11-30 the owner sat through the start of
-Neck & Shoulder and felt the lower mech tapping, with breaks every few seconds, at about
-60 s. In the Nov 28 recording the all-low state covers 3–87 s of that program and the lower
-mech is otherwise motionless there, so "parked" does not fit. The run itself was not
-recorded (the BLE link had dropped unnoticed, fixed in 6dc7892), so the match is by timing
-only, and whether the tapping stops when the state returns to 1 1 1 is not yet checked. The
-flags stay low through the breaks in the tapping, so they show that percussion is running,
-not its rhythm: tap versus knock still comes from a person, not from the frame.
+How that was settled: on 2026-11-30 the owner sat through the start of Neck & Shoulder and
+felt tapping on his buttocks, with a break every few seconds, at about 60 s. In the Nov 28
+recording the lower mech does nothing else in the first 87 s of that program: it sits at
+position 2 in this state. The upper label in the same passage runs knead 13 s, then knock
+10 s / knead 4 s five times over (knock at 18, 33, 48, 63 and 77 s), then shiatsu at 88 s,
+which is the rhythm he described. So:
 
-What the recordings add without another run (2026-12-01), pointing both ways:
+- The state marks the passage, not each burst: the flags stay low through the breaks.
+- It does not say tap or knock. The converter calls it Tap, the owner's word for it.
+- Lower position 2–3 is at the buttocks.
 
-- The lower board is alive in this state. In Morning, each stretch opens with about five quick
-  jogs of the lower mech, 3 → 0 → 3, some 7 s apart; during a jog the bits read 1 1 0 and
-  then drop back to all-low. So it is a state the program holds the mech in, not missing data.
-- Angle 38 is the lower mech's home angle (it also rests there right after the body scan).
-  It is not one of the three width angles at which the arms park for manual tap and knock
-  (0 narrow, 22 medium, 42 wide; the upper mech's are 3, 20, 40).
-- Morning's stretches keep the mech on one spot for four to six minutes at a time.
-- Tapping never produces an equivalent state where the technique is known: not in manual
-  sessions, and not for the upper mech in built-ins (label 3 or 4), whose bits stay 1 1 1 1
-  or show travel.
-- In Neck & Shoulder the upper label during the first stretch runs knead 13 s, then knock
-  10 s / knead 4 s five times over (knock at 18, 33, 48, 63 and 77 s), then shiatsu at 88 s.
-  That is "percussion with a break every few seconds", first felt some 18 s after the scan.
-  The owner's report matches this timing; it settles the question only if the tapping was
-  felt at the lower back rather than the shoulders.
+Limits of the evidence: that run was not recorded (the BLE link had dropped unnoticed, fixed
+in 6dc7892), so the match is by timing against another run, and Morning's long stretches are
+labelled by extension. Things that argued the other way before the owner's answer, kept for
+the record: angle 38 is the lower mech's home angle (it also rests there after the body
+scan), not one of the width angles at which the arms park for manual tap and knock (0, 22,
+42; the upper mech's are 3, 20, 40); Morning holds the state on one spot for four to six
+minutes at a time; and tapping never produces an equivalent state in manual sessions or for
+the upper mech in built-ins. In Morning each stretch opens with about five quick jogs of the
+lower mech, 3 → 0 → 3, some 7 s apart, during which the bits read 1 1 0.
+
+`LiveMechs::lower_percussing` decodes the state (built-ins only, held for 500 ms or more),
+and the capture converter turns stages where it holds into "Lower Tap in place" at the
+recorded position.
 
 **Lower percussion while travelling is not flagged either way.** Eight programs have the
 lower mech sweeping back and forth with the kneading motor parked at a width angle (0, 42 or
@@ -226,8 +221,8 @@ trace in this frame, for either mech (track and settings probes, 2026-11-30):
 - Per-bit toggle rates over all 128 bytes are the same for lower tap, lower knock and lower
   knead-on-Point, apart from the technique code (byte 19, manual mode only) and the kneading
   bytes. Upper tap versus upper knead shows the same. That holds for manual sessions, the
-  only place where the lower technique is known; the one open lead for built-ins is the
-  all-low state of byte 72 described above.
+  only place where the lower technique is named. In built-ins, byte 72 shows lower
+  percussion on one spot (see above), but not tap versus knock.
 - The mech's travel speed has no periodic component near 1 Hz in tap that knock lacks.
 - The lower mech travels at the same speed in every technique (7.0–7.2 units/s at speed 2),
   so travel speed is no fingerprint either.
