@@ -1,6 +1,7 @@
 use crate::ble::{ChairController, POLL_BOOST_ROUTINE};
 use imperial_protocol::{
-    command_already_active, mech_stop, ChairCommand, Routine, RoutineRunState, StageSteering,
+    command_already_active, decode_lower_mode, mech_stop, ChairCommand, Routine, RoutineRunState,
+    StageSteering, StepMode,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -99,6 +100,17 @@ impl RoutineSequencer {
                         return;
                     }
                     tokio::time::sleep(Duration::from_millis(350)).await;
+                }
+
+                // A stage without a lower technique means the lower mech rests. Its key toggles,
+                // so sending the technique it is running switches it off.
+                if matches!(&step.mode, StepMode::Manual { lower_technique: None, .. }) {
+                    let running = decode_lower_mode(ctrl.snapshot.read().await.status.lower_manual_mode);
+                    if let Some(technique) = running {
+                        info!("Stage {}: lower mech off (was {:?})", idx + 1, technique);
+                        let _ = ctrl.send_command(ChairCommand::LowerTechnique { technique }).await;
+                        tokio::time::sleep(Duration::from_millis(350)).await;
+                    }
                 }
 
                 // Position targets: steer each mech to where this stage should work.

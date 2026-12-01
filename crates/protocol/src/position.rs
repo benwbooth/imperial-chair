@@ -70,7 +70,7 @@ pub enum UpperPlan {
     Whole,
     /// Hold still at a position.
     Point(u8),
-    /// The chair's Partial travel (about ±7–10 units) centred on a position.
+    /// The chair's own Partial travel, started from a position.
     Partial(u8),
     /// Software sweep between two positions, paced with the position keys.
     Sweep { min: u8, max: u8 },
@@ -88,8 +88,6 @@ pub enum LowerPlan {
 pub const UPPER_WHOLE_SPAN: u8 = 110;
 /// A range this narrow is a held Point.
 pub const UPPER_POINT_SPAN: u8 = 6;
-/// A range this narrow fits the chair's own Partial travel.
-pub const UPPER_PARTIAL_SPAN: u8 = 24;
 pub const LOWER_WHOLE_SPAN: u8 = 50;
 
 pub fn lower_plan(range: TrackRange) -> LowerPlan {
@@ -101,15 +99,16 @@ pub fn lower_plan(range: TrackRange) -> LowerPlan {
 }
 
 /// `lower_pinned`: the lower mech will be held on Point during this stage. A software sweep
-/// would drag it along with every key press, so the upper mech falls back to Partial at the
-/// centre of its range (less coverage, but the lower mech stays put).
+/// would drag it along with every key press, so the upper mech falls back to the chair's own
+/// Partial at the centre of its range. Partial travels the body section the mech is in (seen
+/// spanning 14 to 50 units), so the coverage is approximate, but the lower mech stays put.
 pub fn upper_plan(range: TrackRange, lower_pinned: bool) -> UpperPlan {
     let span = range.span();
     if span >= UPPER_WHOLE_SPAN {
         UpperPlan::Whole
     } else if span <= UPPER_POINT_SPAN {
         UpperPlan::Point(range.center())
-    } else if span <= UPPER_PARTIAL_SPAN || lower_pinned {
+    } else if lower_pinned {
         UpperPlan::Partial(range.center())
     } else {
         UpperPlan::Sweep { min: range.min, max: range.max }
@@ -166,6 +165,7 @@ pub struct UpperDriver {
     anchor_pos: f32,
     last_pos: Option<u8>,
     last_change_t: u64,
+    handed_over: bool,
 }
 
 impl UpperDriver {
@@ -179,6 +179,19 @@ impl UpperDriver {
             anchor_pos: 0.0,
             last_pos: None,
             last_change_t: 0,
+            handed_over: false,
+        }
+    }
+
+    /// For a Partial plan: the command that hands the placed mech over to the chair's own
+    /// Partial travel. Returned once, after the seek. The caller decides when, because the
+    /// lower mech has to be pinned first (it is caught while the upper mech sits on Point).
+    pub fn handover(&mut self) -> Option<ChairCommand> {
+        if matches!(self.plan, UpperPlan::Partial(_)) && self.phase == UpperPhase::Done && !self.handed_over {
+            self.handed_over = true;
+            Some(upper_zone(FocusZone::Partial))
+        } else {
+            None
         }
     }
 
@@ -211,11 +224,13 @@ impl UpperDriver {
         }
     }
 
-    fn drive(&mut self, want: i8, out: &mut Vec<ChairCommand>) {
+    fn drive(&mut self, t_ms: u64, want: i8, out: &mut Vec<ChairCommand>) {
         if want == self.moving {
             return;
         }
         self.moving = want;
+        // The stall timer measures time under this key, not the idle time before it.
+        self.last_change_t = t_ms;
         out.push(match want {
             1 => mech_down(),
             -1 => mech_up(),
@@ -244,12 +259,9 @@ impl UpperDriver {
                 } else {
                     0
                 };
-                self.drive(want, &mut out);
+                self.drive(t_ms, want, &mut out);
                 if want == 0 {
                     self.phase = UpperPhase::Done;
-                    if matches!(self.plan, UpperPlan::Partial(_)) {
-                        out.push(upper_zone(FocusZone::Partial));
-                    }
                 }
             }
             (UpperPlan::Sweep { min, max }, UpperPhase::Seeking) => {
@@ -259,10 +271,9 @@ impl UpperDriver {
                     self.dir = if (max - pos.min(max)) >= (pos.max(min) - min) { 1 } else { -1 };
                     self.anchor_t = t_ms;
                     self.anchor_pos = pos as f32;
-                    self.drive(0, &mut out);
-                    self.last_change_t = t_ms;
+                    self.drive(t_ms, 0, &mut out);
                 } else {
-                    self.drive(if pos < min { 1 } else { -1 }, &mut out);
+                    self.drive(t_ms, if pos < min { 1 } else { -1 }, &mut out);
                 }
             }
             (UpperPlan::Sweep { min, max }, UpperPhase::Sweeping) => {
@@ -271,17 +282,16 @@ impl UpperDriver {
                     self.dir = -self.dir;
                     self.anchor_t = t_ms;
                     self.anchor_pos = pos as f32;
-                    self.last_change_t = t_ms;
-                    self.drive(0, &mut out);
+                    self.drive(t_ms, 0, &mut out);
                 } else {
                     let elapsed = t_ms.saturating_sub(self.anchor_t) as f32 / 1000.0;
                     let ideal = (self.anchor_pos + self.dir as f32 * SWEEP_UNITS_PER_SEC * elapsed)
                         .clamp(min as f32, max as f32);
                     let behind = (ideal - pos as f32) * self.dir as f32;
                     if behind >= SWEEP_START_GAP {
-                        self.drive(self.dir, &mut out);
+                        self.drive(t_ms, self.dir, &mut out);
                     } else if behind <= 0.0 {
-                        self.drive(0, &mut out);
+                        self.drive(t_ms, 0, &mut out);
                     }
                 }
             }
@@ -291,16 +301,24 @@ impl UpperDriver {
 }
 
 /// Stops the lower mech at a target by switching Whole → Point as it passes.
+///
+/// Point only holds if the mech has been travelling on Whole for a moment: sent 0.2 s after
+/// Whole, the chair accepted it but the mech ran on to the top of its track.
 #[derive(Debug, Clone)]
 pub struct LowerCatcher {
     target: u8,
     prev: Option<u8>,
+    armed_at_ms: u64,
     done: bool,
 }
 
+/// How long the lower mech must have been on Whole before it can be caught.
+pub const LOWER_CATCH_DWELL_MS: u64 = 2_000;
+
 impl LowerCatcher {
-    pub fn new(target: u8) -> Self {
-        Self { target, prev: None, done: false }
+    /// `whole_sent_ms`: when Whole was (last) sent to the lower mech.
+    pub fn new(target: u8, whole_sent_ms: u64) -> Self {
+        Self { target, prev: None, armed_at_ms: whole_sent_ms + LOWER_CATCH_DWELL_MS, done: false }
     }
 
     /// Put the lower mech on Whole so it travels toward the target.
@@ -312,11 +330,14 @@ impl LowerCatcher {
         self.done
     }
 
-    pub fn update(&mut self, pos: u8) -> Vec<ChairCommand> {
+    pub fn update(&mut self, t_ms: u64, pos: u8) -> Vec<ChairCommand> {
         if self.done {
             return Vec::new();
         }
         let prev = self.prev.replace(pos);
+        if t_ms < self.armed_at_ms {
+            return Vec::new();
+        }
         let Some(prev) = prev else { return Vec::new() };
         if prev == pos {
             return Vec::new();
@@ -426,20 +447,28 @@ impl StageSteering {
             out.extend(driver.update(t_ms, upper_pos));
         }
         let upper_settled = self.upper.as_ref().map(|d| d.settled()).unwrap_or(true);
+        // Hand a placed upper mech over to Partial only once the lower mech is pinned (or was
+        // never going to be): the catch is done while the upper mech still sits on Point.
+        let lower_needs_catch = matches!(self.lower, Some(LowerPlan::Point(_))) && !self.lower_done;
+        if upper_settled && !lower_needs_catch {
+            if let Some(driver) = self.upper.as_mut() {
+                out.extend(driver.handover());
+            }
+        }
 
         match self.lower {
             Some(LowerPlan::Point(target)) if upper_settled && !self.lower_done => {
                 match self.catcher.as_mut() {
                     None => {
-                        let catcher = LowerCatcher::new(target);
                         // Re-send Whole: the keys make the lower zone read Point even while it
                         // keeps travelling.
+                        let catcher = LowerCatcher::new(target, t_ms);
                         out.extend(catcher.start_commands());
                         self.last_lower_whole_ms = t_ms;
                         self.catcher = Some(catcher);
                     }
                     Some(catcher) => {
-                        out.extend(catcher.update(lower_pos));
+                        out.extend(catcher.update(t_ms, lower_pos));
                         if catcher.done() {
                             self.lower_done = true;
                         } else if !status.mechs.lower_travelling
@@ -639,7 +668,7 @@ mod tests {
     fn plans_follow_the_range_width() {
         assert_eq!(upper_plan(TrackRange::new(70, 240), false), UpperPlan::Whole);
         assert_eq!(upper_plan(TrackRange::new(148, 152), false), UpperPlan::Point(150));
-        assert_eq!(upper_plan(TrackRange::new(140, 160), false), UpperPlan::Partial(150));
+        assert_eq!(upper_plan(TrackRange::new(140, 160), false), UpperPlan::Sweep { min: 140, max: 160 });
         assert_eq!(upper_plan(TrackRange::new(65, 98), false), UpperPlan::Sweep { min: 65, max: 98 });
         // A pinned lower mech would be dragged by a sweep, so fall back to Partial.
         assert_eq!(upper_plan(TrackRange::new(65, 98), true), UpperPlan::Partial(81));
@@ -661,12 +690,40 @@ mod tests {
     }
 
     #[test]
-    fn partial_seeks_then_hands_over_to_the_chair() {
-        let (mech, driver, trace, zones) = run(UpperPlan::Partial(120), 90.0, 30);
+    fn partial_seeks_then_hands_over_only_when_asked() {
+        let (mech, mut driver, trace, zones) = run(UpperPlan::Partial(120), 90.0, 30);
         assert!(driver.settled());
         assert!((*trace.last().unwrap() as i32 - 120).abs() <= 2);
         assert_eq!(mech.moving, 0);
-        assert_eq!(zones, vec![upper_zone(FocusZone::Point), upper_zone(FocusZone::Partial)]);
+        assert_eq!(zones, vec![upper_zone(FocusZone::Point)], "no Partial until the caller says so");
+        assert_eq!(driver.handover(), Some(upper_zone(FocusZone::Partial)));
+        assert_eq!(driver.handover(), None);
+        // Other plans have nothing to hand over.
+        assert_eq!(UpperDriver::new(UpperPlan::Point(120)).handover(), None);
+    }
+
+    #[test]
+    fn idle_time_before_a_key_press_is_not_a_stall() {
+        // Seen on the chair: the sweep waited ahead of pace, pressed the key, and the old timer
+        // (still counting from the last movement) reversed it a second later.
+        let mut d = UpperDriver::new(UpperPlan::Sweep { min: 110, max: 150 });
+        let mut cmds = Vec::new();
+        // The mech sits at 120: the pace catches up after ~1.8 s and the key goes down.
+        for t in (0..=4_500).step_by(150) {
+            cmds.extend(d.update(t, 120).into_iter().map(|c| (t, c)));
+        }
+        assert_eq!(cmds.len(), 1, "{cmds:?}");
+        let (pressed_at, key) = cmds[0];
+        assert_eq!(key, mech_down());
+        assert!((1_500..=2_100).contains(&pressed_at), "{pressed_at}");
+        // Only a full stall time under the key releases it.
+        let later: Vec<(u64, ChairCommand)> = (4_650..=5_400)
+            .step_by(150)
+            .flat_map(|t| d.update(t, 120).into_iter().map(move |c| (t, c)))
+            .collect();
+        assert_eq!(later.len(), 1, "{later:?}");
+        assert_eq!(later[0].1, mech_stop());
+        assert!(later[0].0 >= pressed_at + 3_000);
     }
 
     #[test]
@@ -711,21 +768,28 @@ mod tests {
 
     #[test]
     fn lower_catcher_fires_once_as_the_mech_passes() {
-        let mut c = LowerCatcher::new(40);
+        let late = LOWER_CATCH_DWELL_MS + 1;
+        let mut c = LowerCatcher::new(40, 0);
         assert_eq!(c.start_commands(), vec![lower_zone(FocusZone::Whole)]);
         // At the real ~1 unit per frame it fires one unit early, which the stopping distance eats.
         let mut fired = Vec::new();
         for pos in (30u8..=50).rev() {
-            fired.extend(c.update(pos).into_iter().map(|cmd| (pos, cmd)));
+            fired.extend(c.update(late, pos).into_iter().map(|cmd| (pos, cmd)));
         }
         assert_eq!(fired, vec![(41, lower_zone(FocusZone::Point))]);
         assert!(c.done());
         // With sparse readings it still fires on the first frame past the target.
-        let mut coarse = LowerCatcher::new(40);
-        let fired: Vec<u8> = [70u8, 56, 49, 35, 28].into_iter().filter(|p| !coarse.update(*p).is_empty()).collect();
+        let mut coarse = LowerCatcher::new(40, 0);
+        let fired: Vec<u8> = [70u8, 56, 49, 35, 28].into_iter().filter(|p| !coarse.update(late, *p).is_empty()).collect();
         assert_eq!(fired, vec![35]);
+        // Passing the target too soon after Whole does not fire; the next pass does.
+        let mut early = LowerCatcher::new(20, 10_000);
+        assert!(early.update(10_150, 21).is_empty() && early.update(10_300, 19).is_empty());
+        assert!(!early.done());
+        assert!(early.update(13_000, 5).is_empty());
+        assert_eq!(early.update(13_150, 19).len() + early.update(13_300, 20).len(), 1);
         // Stationary readings never fire.
-        let mut still = LowerCatcher::new(40);
-        assert!(still.update(40).is_empty() && still.update(40).is_empty());
+        let mut still = LowerCatcher::new(40, 0);
+        assert!(still.update(late, 40).is_empty() && still.update(late + 150, 40).is_empty());
     }
 }
