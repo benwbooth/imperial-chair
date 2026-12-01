@@ -293,8 +293,13 @@ bits 230 were in this file and 74 were not. What the 74 turned out to be:
 | 68 bit 2, 69 bits 6–7, 70 bits 1–2 (and their mirror in 76–78) | More airbag valves. Active with the airbags enabled whether the lower mech is on (20%) or off (11–24%), never with the airbags off | post-scan probes |
 | 73 bit 1 | Backrest motor drive, active-low: low in every frame where the backrest direction flag is set | all recordings |
 | 73 bit 2 | Legrest motor drive, active-low, same test | all recordings |
-| 73 bit 7 | Low only with the calf rollers at a speed | all recordings |
-| 73 bits 0, 3, 5; 74 bit 2; 75 bits 0–1, 4–7 | Other active-low outputs of the main board: short pulses every 9–15 s, or 10 s runs. Same timing in every technique; not identified further | post-scan probes |
+| 73 bit 3 | One pulse (0.3–0.7 s) each time the legrest motor starts | recline probes |
+| 73 bits 5, 7 | Leg airbag lines: they change in the same frame as the foot and calf valves (byte 68) in 57–64% of their edges. Earlier read as calf-roller lines, which run at the same times | full-rate recordings |
+| 74 bit 2 with 75 bits 4–7 | Low between grips of the foot and calf airbags (the bags are vented), and bracketing the byte 49 motor below: they go low about 1.5 s before it starts and return with it | recline check |
+| 49 bits 0–1 | Direction flag of a leg-unit motor, most likely the leg extension (the vendor calls its keys "leg stretch"): 1 or 2 for 3–4 s at a time between airbag grips, and one out-and-back pair (4 s each) during the body scan. Never active outside a session, where its keys also do nothing. Replaces the "possibly leg extension" note above; not yet confirmed with the keys in a session | 54 runs in full-rate recordings |
+| 37 bit 4 | Phase of the airbag cycle: it flips in the same frame as the shoulder/arm valves (69 bit 6, 70 bits 0–3) | 102 flips |
+| 75 bits 0, 1 | One-frame pulses at those flips: bit 0 when 37 bit 4 sets (91%), bit 1 when it clears (96%) | same |
+| 73 bit 0 | A 0.16 s pulse every 6–15 s in any session; nothing else changes with it. Unknown | 163 pulses |
 | 120 bits 0–2; 121 bit 7 with 122 bits 0–1 | Two copies of the intensity setting. Both follow the 4D key; 5 in built-ins. Vendor names for 120–121: AutoIntensity and per-region levels | settings probe |
 | 21 bit 3 | Manual sessions only; always set while a lower technique is selected | all recordings |
 | 21 bits 0, 1, 4; 24 bit 4; 26 bits 4, 7 | Set whenever a session runs | all recordings |
@@ -303,8 +308,8 @@ bits 230 were in this file and 74 were not. What the 74 turned out to be:
 | 27 bits 4–5 | Brief, around focus-zone changes | post-scan probes |
 | 30 bit 3 | Set while program 1 (Morning) runs, in no other program | built-ins and probes |
 | 32 bit 3 | A built-in stage flag in programs 1, 3, 4, 10, 11. Flips only at stage boundaries, and only ever set while the foot-roller speed field is 0 | built-in recordings |
-| 37 bits 2, 6, 7; 37 bit 4 | Leg unit: on with the rollers; bit 4 alternates about every 15 s while they run | all recordings |
-| 48 bits 0–1 | A motor that runs for the first seconds of a session only (1 = running) | probes |
+| 37 bits 2, 6, 7 | Leg unit: on with the rollers | all recordings |
+| 48 bits 0–1 | The lead-in before the first recline: set for about 24 s while the backrest still stands at 0 (at session start, and when the recline key is held from upright) | recline probes |
 | 57 bit 1, 60 bit 0 | Constant except for a handful of single frames (60 bit 0 dips with the lower mech at the top of its track) | all recordings |
 | 93 bit 1 | Unknown. Came on part-way through the Nov 28 batch and stayed on; never set since | built-in recordings |
 | 112 bits 0–1 | Unknown. 3 until Nov 30 midday, 0 since; never changes within a session | all recordings |
