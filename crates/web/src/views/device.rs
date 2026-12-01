@@ -188,6 +188,36 @@ pub fn DeviceView(
                         }
                     }
                 />
+                <div class="row-between" style="margin-top:10px;gap:10px;flex-wrap:wrap">
+                    <div class="card-sub">
+                        "Each board can describe its own firmware: version, board type and how much memory the program occupies. The chair cannot read the firmware itself back out."
+                    </div>
+                    <button
+                        class="btn sm"
+                        title="Sends the read-only info request the official app uses when it lists board versions. Nothing is changed on the chair."
+                        on:click=move |_| send_action(ClientAction::QueryBoardFirmware)
+                    >
+                        "Ask boards about their firmware"
+                    </button>
+                </div>
+                <For
+                    each=move || snapshot.get().board_firmware
+                    key=|b| (b.addr, b.version.clone(), b.device_id)
+                    children=move |b| {
+                        view! {
+                            <div class="row-between" style="font-size:0.8rem;padding:5px 0;border-bottom:1px solid rgba(148,163,184,0.08)">
+                                <span title=format!("Program memory 0x{:08X}–0x{:08X}; bootloader 0x{:08X}–0x{:08X}", b.app_start, b.app_end, b.boot_start, b.boot_end)>
+                                    {b.name.clone()}
+                                </span>
+                                <span style="display:flex;gap:6px;align-items:center">
+                                    <span class="badge" title="Board type id, as the vendor's update server identifies it">{format!("type {}", b.device_id)}</span>
+                                    <span class="badge" title="Size of the program area in the board's memory">{format!("{} KB", b.app_size_kb())}</span>
+                                    <span class="badge accent">{format!("v{}", b.version)}</span>
+                                </span>
+                            </div>
+                        }
+                    }
+                />
             </section>
 
             <section class="card">

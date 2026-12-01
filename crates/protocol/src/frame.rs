@@ -86,6 +86,19 @@ pub fn build_base_info_query(seq: u8) -> Vec<u8> {
     build_frame(TARGET_MAIN, seq, CMD_BASE_INFO, &[])
 }
 
+/// Boards the vendor app itself sends the read-only `0x5106` info query to
+/// (`StandardConstant.getBoardModelByAddr`): main, tablet UI, leg unit, upper and lower back
+/// mech, armrest key panel, health sensor.
+pub const INFO_QUERY_BOARDS: [u8; 7] = [0x01, 0x0F, 0xA2, 0xA4, 0xA6, 0xAF, 0xC4];
+
+/// Build a read-only `0x5106` firmware-info query for one board. Returns `None` for any
+/// address outside [`INFO_QUERY_BOARDS`]: nothing else is ever addressed.
+pub fn build_board_info_query(target: u8, seq: u8) -> Option<Vec<u8>> {
+    INFO_QUERY_BOARDS
+        .contains(&target)
+        .then(|| build_frame(target, seq, CMD_BASE_INFO, &[]))
+}
+
 /// Build a standard runtime `0x2001` key command packet (2-byte little-endian key code).
 pub fn build_key_command(seq: u8, key_code: u16) -> Vec<u8> {
     build_frame(TARGET_MAIN, seq, CMD_STANDARD, &key_code.to_le_bytes())
@@ -223,5 +236,22 @@ mod tests {
         assert_eq!(out[0].source, TARGET_MAIN);
         assert_eq!(out[0].cmd, CMD_STANDARD);
         assert_eq!(out[0].payload.len(), 128);
+    }
+}
+
+#[cfg(test)]
+mod board_query_tests {
+    use super::*;
+
+    #[test]
+    fn info_queries_only_go_to_boards_the_vendor_app_queries() {
+        let pkt = build_board_info_query(0xA6, 7).unwrap();
+        // 55 AA | target | source | seq | cmd lo hi | len lo hi | crc
+        assert_eq!(&pkt[..9], &[0x55, 0xAA, 0xA6, LOCAL_BLE, 7, 0x06, 0x51, 0, 0]);
+        assert_eq!(pkt.len(), 11);
+        assert_eq!(build_board_info_query(TARGET_MAIN, 1).unwrap(), build_base_info_query(1));
+        for other in [0x00u8, 0x13, 0x40, 0xA8, 0xC0, 0xFF] {
+            assert!(build_board_info_query(other, 1).is_none(), "0x{other:02X}");
+        }
     }
 }

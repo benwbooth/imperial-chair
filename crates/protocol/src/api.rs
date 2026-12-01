@@ -3,7 +3,7 @@
 use crate::capture::{CaptureRunState, CaptureSummary};
 use crate::commands::ChairCommand;
 use crate::routine::{Routine, RoutineRunState};
-use crate::status::{BoardVersion, ChairHardwareInfo, ChairStatus};
+use crate::status::{BoardFirmwareInfo, BoardVersion, ChairHardwareInfo, ChairStatus};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,6 +127,10 @@ pub struct AppSnapshot {
     pub last_error: Option<String>,
     pub hardware_info: Option<ChairHardwareInfo>,
     pub board_versions: Vec<BoardVersion>,
+    /// Each board's own firmware description (version, board type, flash layout), filled in
+    /// by [`ClientAction::QueryBoardFirmware`].
+    #[serde(default)]
+    pub board_firmware: Vec<BoardFirmwareInfo>,
     pub status: ChairStatus,
     pub discovered_devices: Vec<BleDeviceInfo>,
     pub routines: Vec<Routine>,
@@ -145,6 +149,8 @@ pub enum ClientAction {
     SetReadOnly { read_only: bool },
     SendCommand { command: ChairCommand },
     EmergencyStop,
+    /// Ask each updatable board for its firmware info (read-only `0x5106`, as the vendor app does).
+    QueryBoardFirmware,
     StartRoutine { routine_id: String },
     PauseRoutine,
     ResumeRoutine,

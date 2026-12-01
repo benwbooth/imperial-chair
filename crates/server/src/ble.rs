@@ -6,7 +6,8 @@ use btleplug::platform::{Adapter, Manager, Peripheral};
 use futures::StreamExt;
 use imperial_protocol::{
     build_base_info_query, build_key_command, build_status_poll, build_version_query,
-    bytes_to_hex, decode_base_info, decode_board_versions, AppSnapshot, BleConnectionState,
+    build_board_info_query, bytes_to_hex, decode_base_info, decode_board_firmware_info,
+    decode_board_versions, AppSnapshot, BleConnectionState, INFO_QUERY_BOARDS, TARGET_MAIN,
     BleDeviceInfo, BleLinkQuality, ChairCommand, ChairStatus, FrameReassembler, MechMotionTracker,
     RawPacketEntry,
     CMD_ALL_VERSIONS, CMD_BASE_INFO, CMD_STANDARD, FORBIDDEN_OTA_SERVICE_UUID, LOCAL_BLE,
@@ -514,16 +515,37 @@ impl ChairController {
                             }
                         }
                         CMD_BASE_INFO => {
+                            // Every board answers this with its own firmware description; only
+                            // the main board's names the chair itself.
+                            let board = decode_board_firmware_info(&frame.payload);
+                            let from_main = board.as_ref().map(|b| b.addr == TARGET_MAIN).unwrap_or(true);
                             if let Some(info) = decode_base_info(&frame.payload) {
                                 ctrl_notify
                                     .push_packet_log(
                                         "RX",
-                                        format!("Hardware: {} ({})", info.model, info.region),
+                                        match &board {
+                                            Some(b) => format!(
+                                                "Firmware info: {} v{} (type {}, app {} KB)",
+                                                b.name, b.version, b.device_id, b.app_size_kb()
+                                            ),
+                                            None => format!("Hardware: {} ({})", info.model, info.region),
+                                        },
                                         &frame.raw,
                                     )
                                     .await;
                                 let mut snap = ctrl_notify.snapshot.write().await;
-                                snap.hardware_info = Some(info);
+                                if from_main {
+                                    snap.hardware_info = Some(info);
+                                }
+                                if let Some(b) = board {
+                                    info!(
+                                        "Board 0x{:02X} {} firmware v{} type {} app 0x{:08X}-0x{:08X}",
+                                        b.addr, b.name, b.version, b.device_id, b.app_start, b.app_end
+                                    );
+                                    snap.board_firmware.retain(|x| x.addr != b.addr);
+                                    snap.board_firmware.push(b);
+                                    snap.board_firmware.sort_by_key(|x| x.addr);
+                                }
                             }
                         }
                         other => {
@@ -709,6 +731,32 @@ impl ChairController {
     }
 
     /// Send a verified runtime `ChairCommand` (respects Read-Only Mode!).
+    /// Ask each updatable board for its firmware info with the read-only `0x5106` query, the
+    /// same one the vendor app sends when it lists board versions. Replies land in
+    /// `snapshot.board_firmware`. Nothing is written to any board.
+    pub async fn query_board_firmware(&self) -> Result<(), String> {
+        let (peripheral, write_char) = {
+            let guard = self.active.lock().await;
+            let Some(conn) = guard.as_ref() else {
+                return Err("Chair is not connected over BLE".into());
+            };
+            (conn.peripheral.clone(), conn.write_char.clone())
+        };
+        for addr in INFO_QUERY_BOARDS {
+            let Some(pkt) = build_board_info_query(addr, self.next_seq()) else { continue };
+            self.write_raw_internal(
+                &peripheral,
+                &write_char,
+                &pkt,
+                &format!("Query firmware info of board 0x{addr:02X} (0x5106)"),
+                true,
+            )
+            .await?;
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+        Ok(())
+    }
+
     pub async fn send_command(&self, cmd: ChairCommand) -> Result<(), String> {
         let (demo_mode, read_only) = {
             let snap = self.snapshot.read().await;

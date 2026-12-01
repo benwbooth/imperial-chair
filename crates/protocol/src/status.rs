@@ -479,6 +479,62 @@ pub struct ChairHardwareInfo {
     pub region: String,
 }
 
+/// What one board says about its own firmware in its `0x5106` reply: version, board type
+/// and the flash layout. This is everything the chair will say about its firmware; the update
+/// protocol has no command that reads firmware contents back.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardFirmwareInfo {
+    pub addr: u8,
+    pub name: String,
+    pub model: String,
+    pub sub_model: String,
+    pub region: String,
+    /// As the vendor app formats it: `major.minor` with a two-digit minor.
+    pub version: String,
+    /// Board type id (bytes 36–37); the vendor's update server calls it product_model_code.
+    pub device_id: u16,
+    pub boot_start: u32,
+    pub boot_end: u32,
+    pub app_start: u32,
+    pub app_end: u32,
+    pub raw_hex: String,
+}
+
+impl BoardFirmwareInfo {
+    /// The vendor app's "check code": the app-end address bytes as sent on the wire.
+    pub fn check_code(&self) -> String {
+        self.app_end.to_le_bytes().iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    pub fn app_size_kb(&self) -> u32 {
+        (self.app_end.saturating_sub(self.app_start) + 1) / 1024
+    }
+}
+
+/// Decode the full `0x5106` reply (see `StandardBleUpgrade.receive0x5106` in the vendor app).
+pub fn decode_board_firmware_info(payload: &[u8]) -> Option<BoardFirmwareInfo> {
+    if payload.len() < 56 {
+        return None;
+    }
+    let base = decode_base_info(payload)?;
+    let u32_at = |i: usize| u32::from_le_bytes([payload[i], payload[i + 1], payload[i + 2], payload[i + 3]]);
+    let addr = payload[35];
+    Some(BoardFirmwareInfo {
+        addr,
+        name: board_name_by_addr(addr).to_string(),
+        model: base.model,
+        sub_model: base.sub_model,
+        region: base.region,
+        version: format!("{}.{:02}", payload[32], payload[33]),
+        device_id: u16::from_le_bytes([payload[36], payload[37]]),
+        boot_start: u32_at(40),
+        boot_end: u32_at(44),
+        app_start: u32_at(48),
+        app_end: u32_at(52),
+        raw_hex: payload.iter().map(|b| format!("{b:02x}")).collect(),
+    })
+}
+
 /// Decode `0x5106` (`0xD106`) base hardware info payload.
 pub fn decode_base_info(payload: &[u8]) -> Option<ChairHardwareInfo> {
     if payload.len() < 32 {
@@ -594,5 +650,35 @@ mod live_mech_tests {
         let mut st = status(165, 40, 42, 38);
         tracker.update(4 * 180 + 2000, &mut st);
         assert!(!st.mechs.upper_kneading);
+    }
+}
+
+#[cfg(test)]
+mod board_firmware_tests {
+    use super::*;
+
+    #[test]
+    fn decodes_the_main_boards_own_reply() {
+        // Payload of the 0x5106 reply this chair's main board sent on 2026-11-30.
+        let mut p = vec![0u8; 60];
+        p[..7].copy_from_slice(b"RT8801A");
+        p[16..20].copy_from_slice(b"NONE");
+        p[24..29].copy_from_slice(b"US047");
+        p[32] = 1;
+        p[33] = 1;
+        p[35] = 0x01;
+        p[36..38].copy_from_slice(&318u16.to_le_bytes());
+        p[40..44].copy_from_slice(&0x0800_0000u32.to_le_bytes());
+        p[44..48].copy_from_slice(&0x0800_7fffu32.to_le_bytes());
+        p[48..52].copy_from_slice(&0x0800_8000u32.to_le_bytes());
+        p[52..56].copy_from_slice(&0x0803_ffffu32.to_le_bytes());
+        let info = decode_board_firmware_info(&p).unwrap();
+        assert_eq!((info.addr, info.model.as_str(), info.region.as_str()), (1, "RT8801A", "US047"));
+        assert_eq!(info.version, "1.01");
+        assert_eq!(info.device_id, 318);
+        assert_eq!((info.app_start, info.app_end), (0x0800_8000, 0x0803_ffff));
+        assert_eq!(info.check_code(), "ffff0308");
+        assert_eq!(info.app_size_kb(), 224);
+        assert!(decode_board_firmware_info(&p[..40]).is_none());
     }
 }
