@@ -123,6 +123,23 @@ pub struct LiveMechs {
     /// the passage, not each burst, and does not tell tap from knock.
     #[serde(default)]
     pub lower_percussing: bool,
+    /// Which way each recline motor is running (byte 48 bits 2–3 and 4–5): 0 stopped,
+    /// 1 position rising (reclining / legs rising), 2 falling.
+    #[serde(default)]
+    pub backrest_dir: u8,
+    #[serde(default)]
+    pub legrest_dir: u8,
+    /// Byte 48 bits 0–1: a motor that runs before the backrest reclines from upright (at
+    /// session start, and when the recline key is pressed in the upright posture).
+    #[serde(default)]
+    pub recline_lead_in: bool,
+    /// Filled in by [`MechMotionTracker`]: where the backrest / legrest last stood still.
+    /// While a motor runs this keeps the pose it left, so a stage is not split by the
+    /// positions it merely passes through.
+    #[serde(default)]
+    pub backrest_rest: u8,
+    #[serde(default)]
+    pub legrest_rest: u8,
 }
 
 impl LiveMechs {
@@ -155,6 +172,11 @@ impl LiveMechs {
             backrest: data[10],
             legrest: data[11],
             mech_busy: data.get(72).map(|b| !b).unwrap_or(0),
+            backrest_dir: data.get(48).map(|b| (b >> 2) & 3).unwrap_or(0),
+            legrest_dir: data.get(48).map(|b| (b >> 4) & 3).unwrap_or(0),
+            recline_lead_in: data.get(48).is_some_and(|b| b & 3 != 0),
+            backrest_rest: data[10],
+            legrest_rest: data[11],
             ..Self::default()
         }
     }
@@ -190,13 +212,22 @@ pub struct MechMotionTracker {
     lower_flags_since: Option<u64>,
     /// The lower mech's (kneading, travelling) as of the previous built-in frame.
     prev_lower: (bool, bool),
+    /// Where the backrest and legrest last stood still.
+    rest: Option<(u8, u8)>,
 }
 
 impl MechMotionTracker {
     /// `hold_ms` should exceed the sampling gap: ~1500 for live 150–600 ms polling, longer for
     /// sparse recordings.
     pub fn new(hold_ms: u64) -> Self {
-        Self { hold_ms, prev: None, last_change: [None; 4], lower_flags_since: None, prev_lower: (false, false) }
+        Self {
+            hold_ms,
+            prev: None,
+            last_change: [None; 4],
+            lower_flags_since: None,
+            prev_lower: (false, false),
+            rest: None,
+        }
     }
 
     pub fn update(&mut self, t_ms: u64, status: &mut ChairStatus) {
@@ -214,6 +245,17 @@ impl MechMotionTracker {
                 }
             }
         }
+        let mut rest = self.rest.unwrap_or((cur.backrest, cur.legrest));
+        if cur.backrest_dir == 0 {
+            rest.0 = cur.backrest;
+        }
+        if cur.legrest_dir == 0 {
+            rest.1 = cur.legrest;
+        }
+        self.rest = Some(rest);
+        status.mechs.backrest_rest = rest.0;
+        status.mechs.legrest_rest = rest.1;
+
         let lower_moved = self
             .prev
             .map(|p| (cur.lower_knead_angle != p.lower_knead_angle, cur.lower_track != p.lower_track))

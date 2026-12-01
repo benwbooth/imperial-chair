@@ -4,7 +4,7 @@ use imperial_protocol::{
     scale_step_durations_to_minutes, AppSnapshot, ClientAction, FocusZone, LowerMechTechnique,
     MassageTechnique, MassageWidth, Routine, RoutineStep, StepMode, ULTRA_IMPERIAL_AUTO_PROGRAMS,
 };
-use imperial_protocol::{AirbagLevels, TrackRange};
+use imperial_protocol::{AirbagLevels, ReclinePose, TrackRange};
 use leptos::prelude::*;
 
 fn blank_step(n: usize) -> RoutineStep {
@@ -28,6 +28,7 @@ fn blank_step(n: usize) -> RoutineStep {
         airbags: None,
         upper_range: None,
         lower_range: None,
+        recline: None,
     }
 }
 
@@ -582,6 +583,14 @@ fn RoutineViewer(
                                     view! {
                                         <span class="badge teal" title="The lower mech is steered to this part of its track (0% = top of the lower section, 100% = bottom)">
                                             {format!("Lower at {a}–{b}%")}
+                                        </span>
+                                    }
+                                })}
+                                {step.recline.map(|pose| {
+                                    let (back, legs) = pose.pct();
+                                    view! {
+                                        <span class="badge teal" title="The recline pose held during this stage. The backrest is moved first, then the legrest. Back: 0% upright, 100% flat. Legs: 0% down, 100% raised.">
+                                            {format!("Recline: back {back}% · legs {legs}%")}
                                         </span>
                                     }
                                 })}
@@ -1289,6 +1298,66 @@ fn StageCard(
                         }
                     })
                     .collect_view()}
+                <div class="field">
+                    <label title="The chair's posture during this stage">"Recline"</label>
+                    <select
+                        class="input"
+                        title="Zero-gravity preset: the stage sends the preset above and leaves the angles to the chair. Hold a pose: the app moves the backrest, then the legrest, to the angles you choose and keeps them there."
+                        on:change=move |ev| {
+                            let hold = event_target_value(&ev) == "pose";
+                            step_sig.update(|s| {
+                                if hold && s.recline.is_none() {
+                                    s.recline = Some(ReclinePose::from_pct(35, 100));
+                                } else if !hold {
+                                    s.recline = None;
+                                }
+                            });
+                        }
+                    >
+                        <option value="preset" selected=move || step_sig.with(|s| s.recline.is_none())>"Zero-gravity preset"</option>
+                        <option value="pose" selected=move || step_sig.with(|s| s.recline.is_some())>"Hold a pose"</option>
+                    </select>
+                </div>
+                <Show when=move || step_sig.with(|s| s.recline.is_some())>
+                    {[true, false]
+                        .into_iter()
+                        .map(|back| {
+                            view! {
+                                <div class="field">
+                                    <label>{if back { "Backrest (%)" } else { "Legrest (%)" }}</label>
+                                    <input
+                                        class="input"
+                                        type="number"
+                                        min="0"
+                                        max="100"
+                                        title=if back {
+                                            "0% is upright, 100% is fully reclined. The built-in programs rest at about 35%."
+                                        } else {
+                                            "0% is down, 100% is fully raised. The built-in programs rest at 100%."
+                                        }
+                                        prop:value=move || step_sig.with(|s| {
+                                            s.recline.map(|p| if back { p.pct().0 } else { p.pct().1 }).unwrap_or(0).to_string()
+                                        })
+                                        on:input=move |ev| {
+                                            if let Ok(v) = event_target_value(&ev).parse::<u8>() {
+                                                step_sig.update(|s| {
+                                                    if let Some(p) = s.recline {
+                                                        let (b, l) = p.pct();
+                                                        s.recline = Some(if back {
+                                                            ReclinePose::from_pct(v.min(100), l)
+                                                        } else {
+                                                            ReclinePose::from_pct(b, v.min(100))
+                                                        });
+                                                    }
+                                                });
+                                            }
+                                        }
+                                    />
+                                </div>
+                            }
+                        })
+                        .collect_view()}
+                </Show>
                 <div class="field">
                     <label>"Foot Rollers (0-3)"</label>
                     <input

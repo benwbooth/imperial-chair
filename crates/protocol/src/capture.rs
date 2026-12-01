@@ -6,6 +6,7 @@ use crate::commands::{
     FocusZone, LowerMechTechnique, MassageTechnique, MassageWidth, ULTRA_IMPERIAL_AUTO_PROGRAMS,
 };
 use crate::position::TrackRange;
+use crate::recline::ReclinePose;
 use crate::routine::{AirbagLevels, Routine, RoutineStep, StepMode};
 use crate::status::{ChairStatus, MechMotionTracker};
 use serde::{Deserialize, Serialize};
@@ -312,6 +313,9 @@ pub struct PhaseSignature {
     pub air_all: u8,
     pub foot_rollers: u8,
     pub calf_rollers: u8,
+    /// The recline pose the chair last rested in (backrest, legrest), in steps of 10 units, so
+    /// a new pose starts a new stage and the travel to it belongs to the stage before.
+    pub recline: (u8, u8),
 }
 
 impl PhaseSignature {
@@ -339,8 +343,13 @@ impl PhaseSignature {
             air_all: effective_air_level(st),
             foot_rollers: st.foot_roller_speed.min(3),
             calf_rollers: st.calf_roller_speed.min(3),
+            recline: (pose_step(st.mechs.backrest_rest), pose_step(st.mechs.legrest_rest)),
         }
     }
+}
+
+fn pose_step(raw: u8) -> u8 {
+    ((raw as u16 + 5) / 10) as u8
 }
 
 /// A stretch shorter than this is folded into the stage before it. Long enough for the chair to
@@ -417,6 +426,9 @@ struct RawPhase {
     lower_travel_ms: u64,
     /// Time a built-in had the lower mech percussing on one spot.
     lower_percuss_ms: u64,
+    /// Time the chair rested at each backrest / legrest position (raw status bytes 10, 11).
+    back_hist: Vec<u32>,
+    legs_hist: Vec<u32>,
     /// Time under each upper technique code. A passage that alternates two techniques every
     /// few seconds is folded into one stage, which should carry the one that ran longest.
     upper_ms: [u64; 32],
@@ -447,6 +459,16 @@ impl RawPhase {
         self.lower_percuss_ms += other.lower_percuss_ms;
         for (a, b) in self.upper_ms.iter_mut().zip(&other.upper_ms) {
             *a += b;
+        }
+        // A brief span folded into this stage must not move its pose: only spans resting in
+        // the same pose add to it.
+        if other.sig.recline == self.sig.recline {
+            for (a, b) in self.back_hist.iter_mut().zip(&other.back_hist) {
+                *a += b;
+            }
+            for (a, b) in self.legs_hist.iter_mut().zip(&other.legs_hist) {
+                *a += b;
+            }
         }
         self.depth_max = self.depth_max.max(other.depth_max);
         for w in 0..4 {
@@ -508,6 +530,15 @@ impl RawPhase {
 
     fn lower_range(&self) -> Option<TrackRange> {
         hist_range(&self.lower_hist)
+    }
+
+    /// The pose the chair rested in for most of this stage.
+    fn recline(&self) -> Option<ReclinePose> {
+        let mode = |hist: &[u32]| {
+            let (pos, &ms) = hist.iter().enumerate().max_by_key(|&(_, &v)| v)?;
+            (ms > 0).then_some(pos as u8)
+        };
+        Some(ReclinePose::new(mode(&self.back_hist)?, mode(&self.legs_hist)?))
     }
 
     fn width(&self) -> MassageWidth {
@@ -594,6 +625,16 @@ fn build_raw_phases(samples: &[Sample]) -> Vec<RawPhase> {
                 0
             },
             lower_percuss_ms: if percussing { dt } else { 0 },
+            back_hist: {
+                let mut h = vec![0u32; 256];
+                h[st.mechs.backrest_rest as usize] = weight;
+                h
+            },
+            legs_hist: {
+                let mut h = vec![0u32; 256];
+                h[st.mechs.legrest_rest as usize] = weight;
+                h
+            },
             upper_ms: {
                 let mut m = [0u64; 32];
                 m[(st.upper_manual_mode as usize).min(31)] = dt;
@@ -690,6 +731,8 @@ fn tech_short_name(t: MassageTechnique) -> &'static str {
 pub fn capture_to_routine(rec: &CaptureRecord) -> Routine {
     let samples = capture_samples(rec);
     let phases = build_raw_phases(&samples);
+    // A recording in which the chair never left upright has no recline to replay.
+    let reclined = samples.iter().any(|s| s.st.mechs.backrest > 0 || s.st.mechs.legrest > 0);
     // Each recording gets its own copy; never replace another recording or a built-in.
     let routine_id = format!("captured-{}", rec.id);
 
@@ -726,6 +769,10 @@ pub fn capture_to_routine(rec: &CaptureRecord) -> Routine {
                 let (a, b) = r.lower_pct();
                 details.push_str(&format!(" · Lower {a}–{b}%"));
             }
+            if let Some(pose) = p.recline().filter(|_| reclined) {
+                let (back, legs) = pose.pct();
+                details.push_str(&format!(" · Back {back}% · Legs {legs}%"));
+            }
             ranges = (upper_range, lower_range);
             (
                 StepMode::Manual {
@@ -755,6 +802,7 @@ pub fn capture_to_routine(rec: &CaptureRecord) -> Routine {
             airbags: p.airbags(),
             upper_range: ranges.0,
             lower_range: ranges.1,
+            recline: p.recline().filter(|_| reclined),
         });
     }
 
@@ -782,6 +830,7 @@ pub fn capture_to_routine(rec: &CaptureRecord) -> Routine {
                 airbags: None,
                 upper_range: None,
                 lower_range: None,
+                recline: None,
             });
         }
     }
@@ -792,7 +841,7 @@ pub fn capture_to_routine(rec: &CaptureRecord) -> Routine {
         "a full-rate recording"
     };
     let desc = format!(
-        "Editable approximation from {} ({} samples, {detail}). Anything shorter than 8 s is folded into the stage before it; there is no limit on the number of stages. The lower mech is measured, not guessed: 'Lower Knead' means its kneading motor was turning; 'Lower Tap in place' means the built-in held it in its percussion state on one spot (the chair does not say whether that is tap or knock, and real passages come in bursts); 'Lower Tap?' means it travelled its track without kneading, where percussion is likely but not shown. 4D is the highest level the stage reached. Airbag zones are those that inflated during the stage. Upper/Lower percentages are where each mech spent the stage (0% = top of its travel); when the routine runs, each mech is steered to that range.",
+        "Editable approximation from {} ({} samples, {detail}). Anything shorter than 8 s is folded into the stage before it; there is no limit on the number of stages. The lower mech is measured, not guessed: 'Lower Knead' means its kneading motor was turning; 'Lower Tap in place' means the built-in held it in its percussion state on one spot (the chair does not say whether that is tap or knock, and real passages come in bursts); 'Lower Tap?' means it travelled its track without kneading, where percussion is likely but not shown. 4D is the highest level the stage reached. Airbag zones are those that inflated during the stage. Upper/Lower percentages are where each mech spent the stage (0% = top of its travel); when the routine runs, each mech is steered to that range. Back/Legs percentages are the recline pose the chair rested in (Back 0% = upright, 100% = flat; Legs 0% = down, 100% = raised); the backrest and legrest are steered there, backrest first.",
         rec.program_name, rec.sample_count,
     );
 
@@ -1251,6 +1300,50 @@ mod measured_lower_mech_tests {
             raw_frames: raw,
             segments: Vec::new(),
         }
+    }
+
+    #[test]
+    fn each_recline_pose_is_a_stage_and_the_travel_belongs_to_the_one_before() {
+        // Rest & Restore's pattern: back up / legs raised, then both motors run for a while,
+        // then back flat / legs down. The upper mech kneads throughout.
+        let mut raw = Vec::new();
+        for i in 0..800u64 {
+            let t = i * 200;
+            let walk = (i % 40) as u8;
+            let turn = ((i * 4) % 81) as u8;
+            let mut p = payload(1, 120 + walk, 40, turn, 38);
+            let (back, legs, moving) = match i {
+                0..=299 => (70u8, 200u8, false),
+                300..=399 => {
+                    // 20 s of travel: 70 -> 200 and 200 -> 5.
+                    let f = (i - 300) as f32 / 100.0;
+                    ((70.0 + 130.0 * f) as u8, (200.0 - 195.0 * f) as u8, true)
+                }
+                _ => (200, 5, false),
+            };
+            p[10] = back;
+            p[11] = legs;
+            if moving {
+                p[48] = (1 << 2) | (2 << 4); // backrest reclining, legrest lowering
+            }
+            raw.push(RawFrame::new(t, &p));
+        }
+        let routine = capture_to_routine(&record(raw, 160));
+        let got: Vec<(u32, Option<ReclinePose>)> = routine.steps.iter().map(|s| (s.duration_secs, s.recline)).collect();
+        assert_eq!(
+            got,
+            vec![(80, Some(ReclinePose::new(70, 200))), (80, Some(ReclinePose::new(200, 5)))],
+            "{:?}",
+            routine.steps.iter().map(|s| &s.title).collect::<Vec<_>>()
+        );
+        assert!(routine.steps[0].title.ends_with("· Back 35% · Legs 100%)"), "{}", routine.steps[0].title);
+        assert!(routine.steps[1].title.ends_with("· Back 100% · Legs 3%)"), "{}", routine.steps[1].title);
+        // A stage with a pose leaves the zero-gravity preset alone; the preset key would
+        // drive the chair to its own posture.
+        assert!(!routine.steps[0]
+            .to_commands()
+            .iter()
+            .any(|c| matches!(c, crate::commands::ChairCommand::ZeroGravity { .. })));
     }
 
     #[test]

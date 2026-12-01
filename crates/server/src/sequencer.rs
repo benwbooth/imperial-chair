@@ -1,7 +1,7 @@
 use crate::ble::{ChairController, POLL_BOOST_ROUTINE};
 use imperial_protocol::{
-    command_already_active, decode_lower_mode, mech_stop, ChairCommand, Routine, RoutineRunState,
-    StageSteering, StepMode,
+    command_already_active, decode_lower_mode, mech_stop, ActuatorAxis, ActuatorDirection, ChairCommand,
+    ReclineSteering, Routine, RoutineRunState, StageSteering, StepMode,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -18,6 +18,8 @@ pub struct RoutineSequencer {
     /// A mech-position key is latched right now. The key keeps the mech moving until a stop
     /// key arrives, so anything that ends the routine early must release it.
     key_held: Arc<AtomicBool>,
+    /// A recline key (backrest or legrest) is held by the running routine.
+    recline_held: Arc<AtomicBool>,
 }
 
 /// Pause between steering commands sent in the same frame.
@@ -31,6 +33,7 @@ impl RoutineSequencer {
             skip_flag: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             pause_flag: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             key_held: Arc::new(AtomicBool::new(false)),
+            recline_held: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -50,14 +53,18 @@ impl RoutineSequencer {
         let skip = Arc::clone(&self.skip_flag);
         let pause = Arc::clone(&self.pause_flag);
         let key_held = Arc::clone(&self.key_held);
+        let recline_held = Arc::clone(&self.recline_held);
 
         let handle = tokio::spawn(async move {
             info!("Starting custom routine '{}' ({} stages)", routine.name, routine.steps.len());
             let started = Instant::now();
             // Steering reacts to every status frame, so poll fast while any stage needs it.
-            if routine.steps.iter().any(|s| StageSteering::for_step(s).is_some()) {
+            if routine.steps.iter().any(|s| StageSteering::for_step(s).is_some() || s.recline.is_some()) {
                 ctrl.set_poll_boost(POLL_BOOST_ROUTINE, true);
             }
+            // The recline is steered across stages: a stage with the pose of the one before
+            // costs nothing, and a move still under way carries on.
+            let mut recline = ReclineSteering::new();
 
             // Power on the chair if currently in standby.
             if !ctrl.snapshot.read().await.status.powered_on {
@@ -113,6 +120,18 @@ impl RoutineSequencer {
                     }
                 }
 
+                // Recline pose: bring the backrest and legrest to where this stage rests.
+                let now_ms = started.elapsed().as_millis() as u64;
+                if recline.target() != step.recline {
+                    if let Some(pose) = step.recline {
+                        info!("Stage {}: recline to backrest {} / legrest {}", idx + 1, pose.backrest, pose.legrest);
+                    }
+                }
+                for cmd in recline.set_target(now_ms, step.recline) {
+                    let _ = ctrl.send_command(cmd).await;
+                }
+                recline_held.store(recline.is_moving(), Ordering::SeqCst);
+
                 // Position targets: steer each mech to where this stage should work.
                 let mut steering = StageSteering::for_step(step);
                 if let Some(s) = &steering {
@@ -161,17 +180,28 @@ impl RoutineSequencer {
 
                     // Wait out this second, steering on every status frame that arrives.
                     loop {
-                        let Some(steer) = steering.as_mut() else {
+                        if steering.is_none() && !recline.is_active() {
                             ticker.tick().await;
                             break;
-                        };
+                        }
                         tokio::select! {
                             _ = ticker.tick() => break,
                             frame = frames.recv() => match frame {
                                 Ok((status, _)) => {
                                     let t_ms = started.elapsed().as_millis() as u64;
                                     let paused = pause.load(Ordering::SeqCst);
-                                    let cmds = steer.on_status(t_ms, &status, paused);
+                                    let mut cmds = Vec::new();
+                                    if let Some(steer) = steering.as_mut() {
+                                        cmds.extend(steer.on_status(t_ms, &status, paused));
+                                    }
+                                    let recline_cmds = recline.on_status(t_ms, &status, paused);
+                                    for cmd in &recline_cmds {
+                                        info!(
+                                            "Recline: {:?} at backrest {} / legrest {}",
+                                            cmd, status.mechs.backrest, status.mechs.legrest
+                                        );
+                                    }
+                                    cmds.extend(recline_cmds);
                                     let several = cmds.len() > 1;
                                     for cmd in cmds {
                                         if let Err(e) = ctrl.send_command(cmd).await {
@@ -181,11 +211,15 @@ impl RoutineSequencer {
                                             tokio::time::sleep(STEERING_COMMAND_GAP).await;
                                         }
                                     }
-                                    key_held.store(steer.is_moving(), Ordering::SeqCst);
+                                    if let Some(steer) = steering.as_ref() {
+                                        key_held.store(steer.is_moving(), Ordering::SeqCst);
+                                    }
+                                    recline_held.store(recline.is_moving(), Ordering::SeqCst);
                                 }
                                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                                 Err(tokio::sync::broadcast::error::RecvError::Closed) => {
                                     steering = None;
+                                    recline.set_target(started.elapsed().as_millis() as u64, None);
                                 }
                             },
                         }
@@ -206,6 +240,12 @@ impl RoutineSequencer {
                     key_held.store(false, Ordering::SeqCst);
                 }
             }
+
+            // Never leave a recline key held when the routine ends.
+            for cmd in recline.halt(started.elapsed().as_millis() as u64) {
+                let _ = ctrl.send_command(cmd).await;
+            }
+            recline_held.store(false, Ordering::SeqCst);
 
             if routine.power_off_at_end {
                 let _ = ctrl.send_command(ChairCommand::Power { on: false }).await;
@@ -247,6 +287,14 @@ impl RoutineSequencer {
         // The aborted task cannot release a latched position key itself.
         if self.key_held.swap(false, Ordering::SeqCst) {
             let _ = self.ctrl.send_command(mech_stop()).await;
+        }
+        if self.recline_held.swap(false, Ordering::SeqCst) {
+            for axis in [ActuatorAxis::Backrest, ActuatorAxis::Footrest] {
+                let _ = self
+                    .ctrl
+                    .send_command(ChairCommand::Actuator { axis, direction: ActuatorDirection::Stop })
+                    .await;
+            }
         }
         Self::clear_state(&self.ctrl).await;
     }

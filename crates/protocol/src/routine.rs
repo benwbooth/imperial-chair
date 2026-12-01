@@ -106,15 +106,22 @@ pub struct RoutineStep {
     pub upper_range: Option<TrackRange>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lower_range: Option<TrackRange>,
+    /// The recline pose to hold during this stage. When set, the sequencer steers the
+    /// backrest and legrest there and the zero-gravity preset is not sent (the preset key
+    /// would drive the chair to its own posture, upright for preset 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recline: Option<crate::recline::ReclinePose>,
 }
 
 impl RoutineStep {
     /// Expand a stage into an ordered list of warranty-safe runtime commands.
     pub fn to_commands(&self) -> Vec<ChairCommand> {
         let mut cmds = Vec::new();
-        cmds.push(ChairCommand::ZeroGravity {
-            position: self.zero_gravity.min(2),
-        });
+        if self.recline.is_none() {
+            cmds.push(ChairCommand::ZeroGravity {
+                position: self.zero_gravity.min(2),
+            });
+        }
         match &self.mode {
             StepMode::Auto { program_id } => {
                 cmds.push(ChairCommand::AutoProgram {
@@ -263,6 +270,7 @@ fn manual_step(
         airbags: None,
         upper_range: None,
         lower_range: None,
+        recline: None,
     }
 }
 
@@ -291,6 +299,7 @@ fn auto_step(
         airbags: None,
         upper_range: None,
         lower_range: None,
+        recline: None,
     }
 }
 
@@ -521,6 +530,7 @@ pub fn routine_from_auto_program(program_id: u8) -> Option<Routine> {
             airbags: None,
             upper_range: None,
             lower_range: None,
+            recline: None,
         }],
     })
 }

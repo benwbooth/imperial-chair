@@ -520,6 +520,7 @@ mod steering_tests {
             airbags: None,
             upper_range: upper,
             lower_range: lower,
+            recline: None,
         }
     }
 
