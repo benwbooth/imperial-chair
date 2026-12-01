@@ -41,10 +41,11 @@ that skip it (the first three on 2026-11-30) only ever recorded the scan.
 | 19 | Lower technique code (1 knead, 3 tap, 4 knock, 5 sync). **Manual mode only; 0 during built-ins.** | vendor + probe |
 | 20 | Focus zone: low nibble upper, high nibble lower (1 whole, 2 partial, 3 point) | vendor + probe |
 | 21 bits 6–7, 22 bit 0 | Upper knead-arm width position: cycles 1→2→3 with byte 28 while kneading; with the motor still it is the width setting (1 narrow, 2 medium, 3 wide) | vendor ("SetKneadPos") + probe |
-| 22 bits 1–3 | Upper speed (copy in 23 bits 2–4) | vendor + probe |
+| 22 bits 1–3 | **Upper kneading speed**, 0 = kneading motor off. In a manual session it is the speed setting | vendor + built-in recordings |
+| 23 bits 2–4 | **Upper percussion speed**, 0 = percussion off. In a manual session it equals the field above (which is why it was first read as a copy); built-ins set the two independently | built-in recordings |
 | 22 bits 4–6 | Lower knead-arm width position; cycles while the lower mech kneads, and follows the width key otherwise | probe |
-| 22 bit 7, 23 bits 0–1 | Lower speed (copy in 23 bits 5–7) | vendor + probe |
-| 44 bits 3–5 | **4D level**, 0–5. Follows the 4D key (0x2200+n) exactly; built-ins vary it live. Bytes 46 (level × 36) and 47 (level × 9) are scaled copies. | probe |
+| 22 bit 7, 23 bits 0–1; 23 bits 5–7 | The same pair for the lower mech. Live in manual sessions (first field 0 when the lower mech is off). **In built-ins both read 2 in every frame**, whatever the lower mech does | vendor + probe + built-in recordings |
+| 44 bits 3–5 | **4D level**, 0–5. Follows the 4D key (0x2200+n) exactly; built-ins vary it live. Bytes 46 (× 36) and 47 (× 9) hold the intensity setting: equal to this level in manual sessions, fixed at 5 throughout built-ins. | probe |
 | 50 bits 6–7 | Upper mech travel direction (1 = byte 8 rising, 2 = falling, 0 = stopped) | probe |
 | 51 bits 0–1 | 4D depth motor direction (1 = level rising, 2 = falling). Active through built-ins, which vary the depth; idle in manual sessions at a fixed level. | built-in recordings |
 
@@ -174,8 +175,7 @@ not noise.
   refresh artefact, not a tap rhythm. The byte itself is not noise: see "Byte 72" below.
 - Byte 73 bits 5 and 7 go low for seconds at a time only while the calf rollers run
   (byte 34 = 0x50); they belong to that mechanism.
-- Byte 49 bits 0–1 take values 1 and 2 only while the upper mech travels on Whole track; they
-  follow neither mech position nor the backrest. Undecoded (possibly leg extension).
+- Byte 49 bits 0–1 are the leg extension motor (see the bit audit), not a mech signal.
 
 ## Byte 72: mech state flags (built-in programs only)
 
@@ -260,21 +260,28 @@ routine stage carries today, so a replayed routine leaves the chair wherever it 
 positions, the direction flags (byte 48) and the drive lines (byte 73 bits 1–2) are enough
 to steer both actuators to each stage's pose with the actuator keys.
 
-**Kneading direction.** In manual sessions the kneading motor of either mech only ever turns
-one way (angle rising) while kneading, including lower Sync; it turns the other way only to
-park or change width. Built-ins use both directions for long stretches. Upper mech by label:
-Sync (5) runs reversed almost entirely (Rest & Restore 1 s forward / 416 s reversed, Neck &
-Shoulder 0 / 282, Extension 0 / 237), Knead (1) is forward in Morning (260 / 4) and Waist &
-Glutes (371 / 20) but reversed for all of Breathe (0 / 457) and most of Mid-day (142 / 396).
-The lower mech runs both ways about equally in every program. The upper's reversed kneading
-presumably corresponds to the manual Reverse Knead technique (key 0x2042), whose direction
-has not been checked on the chair; the lower mech has no such key.
+**Kneading direction.** Measured in a manual session (`scripts/probes/calibration_probe.py`,
+2026-12-01): Knead, Sync and the lower mech's Knead and Sync all turn the motor one way (angle
+rising); Reverse Knead (label 2) turns it the other way at the same rate; Knead & Rub rocks
+back and forth with no net rotation. Built-ins use both directions for long stretches. Upper
+mech by label: Sync (5) runs reversed almost entirely (Rest & Restore 1 s forward / 416 s
+reversed, Neck & Shoulder 0 / 282, Extension 0 / 237), Knead (1) is forward in Morning
+(260 / 4) and Waist & Glutes (371 / 20) but reversed for all of Breathe (0 / 457) and most of
+Mid-day (142 / 396). So a built-in "Sync" is reversed kneading plus percussion, which the
+manual Sync (forward) does not reproduce, and a reversed built-in "Knead" is the manual
+Reverse Knead. The lower mech runs both ways about equally in every program and has no
+reverse key.
 
-**Kneading speed.** In manual sessions the angle advances at a steady rate per speed level:
-upper 12.2 units/s at level 1, 18.2 at 2, 24.2 at 3, 30.3 at 5; lower 24.2 at level 2. A
-full-rate recording therefore gives each mech's real speed, including the lower one, whose
-speed field is stuck at 2 in built-ins. The Nov 28 recordings are too coarse for it (frame
-timing jitter swamps the rate), and the lower mech's other levels are not calibrated yet.
+**Kneading speed.** The angle advances at a steady rate per speed level (units/s, 81 = one
+turn; from the unwrapped angle):
+
+| Level | 1 | 2 | 3 | 4 | 5 |
+|---|---|---|---|---|---|
+| Upper | 12.8 | 20.1 | 25.0 | 27.1 | 33.5 |
+| Lower | 21.3 | 25.7 | 29.9 | 31.6 | 34.2 |
+
+A full-rate recording therefore gives the lower mech's real kneading speed in a built-in,
+where its speed fields are frozen. The Nov 28 recordings are too coarse for it.
 
 **Programs repeat.** Neck & Shoulder matches itself 85% at a lag of 1,495 s and 65% at
 760 s (a block of about 12.5 minutes played twice and a bit), Morning 70% at 885 s, Waist &
@@ -296,7 +303,7 @@ bits 230 were in this file and 74 were not. What the 74 turned out to be:
 | 73 bit 3 | One pulse (0.3–0.7 s) each time the legrest motor starts | recline probes |
 | 73 bits 5, 7 | Leg airbag lines: they change in the same frame as the foot and calf valves (byte 68) in 57–64% of their edges. Earlier read as calf-roller lines, which run at the same times | full-rate recordings |
 | 74 bit 2 with 75 bits 4–7 | Low between grips of the foot and calf airbags (the bags are vented), and bracketing the byte 49 motor below: they go low about 1.5 s before it starts and return with it | recline check |
-| 49 bits 0–1 | Direction flag of a leg-unit motor, most likely the leg extension (the vendor calls its keys "leg stretch"): 1 or 2 for 3–4 s at a time between airbag grips, and one out-and-back pair (4 s each) during the body scan. Never active outside a session, where its keys also do nothing. Replaces the "possibly leg extension" note above; not yet confirmed with the keys in a session | 54 runs in full-rate recordings |
+| 49 bits 0–1 | **Leg extension motor**: 1 while extending (key 0x2E30), 2 while retracting (0x2E31), confirmed with the keys inside a session. The chair also runs it by itself for 3–4 s at a time between airbag grips, and as one out-and-back pair during the body scan. Outside a session the keys do nothing. There is no position byte | calibration probe 2026-12-01 |
 | 37 bit 4 | Phase of the airbag cycle: it flips in the same frame as the shoulder/arm valves (69 bit 6, 70 bits 0–3) | 102 flips |
 | 75 bits 0, 1 | One-frame pulses at those flips: bit 0 when 37 bit 4 sets (91%), bit 1 when it clears (96%) | same |
 | 73 bit 0 | A 0.16 s pulse every 6–15 s in any session; nothing else changes with it. Unknown | 163 pulses |
@@ -318,7 +325,46 @@ None of these differs between lower tap, knock, knead and off in a manual sessio
 vendor phone app reads 51 of the 128 bytes and nothing about the lower mech beyond its manual
 settings (bytes 19, 20, 22–23); bytes 9, 29 and 72 are not read by it at all.
 
-## Percussion (tap / knock): searched for and not found
+## Percussion: reported for the upper mech, not found for the lower
+
+**Upper mech (found 2026-12-01).** Byte 23 bits 2–4 is its percussion speed and byte 22 bits
+1–3 its kneading speed. Built-ins set them independently, so the frame says in every frame
+whether each motor of the upper mech is on, and how fast:
+
+| Label | Kneading / percussion in built-ins |
+|---|---|
+| Knead, Knead & Rub, Shiatsu | Percussion 0 always |
+| Tap | Kneading 0, percussion 1–5 (mostly) |
+| Knock | Both on: built-in "knock" kneads as well |
+| Sync | Both on |
+| Bone Relax | Mostly percussion 0, sometimes 1–2 |
+
+**Lower mech.** Its two speed fields read 2 / 2 in all 18,573 built-in frames, and its label
+(byte 19) reads 0. With the upper mech's percussion now known frame by frame, every other bit
+was tested against it: none follows it (the best, byte 32 bit 3, is set in 80% of percussion
+frames and 25% of the rest). So the frame has no "percussion motor running" line for either
+mech; the upper's is known only because the program writes its speed into the settings
+fields. Kneading with percussion (Sync) also leaves no mechanical trace: the lower kneading
+motor turns at 25.0 units/s in Sync against 25.7–25.9 in Knead, with the same scatter.
+
+**A reading that fits the one observation there is.** In Neck & Shoulder the lower mech is
+in its all-low state from 0:02 to 1:26, and the upper percussion speed is 0 until 0:18, then
+2 for 10 s / 0 for 4 s five times. The owner felt the lower mech start tapping about 60 s
+after pressing start (scan included) and take a break every few seconds. That matches the
+percussion speed field, not the state, which is continuous. If the program has one
+percussion setting for both mechs and the lower-group state only says whether the lower mech
+takes part, then for the lower mech: on/off and rhythm come from byte 23 bits 2–4, tap versus
+knock from the label, and since bit 7 is low only in the all-low state, built-ins would never
+combine lower kneading or lower travel with percussion. Not verified. Three passages of
+Neck & Shoulder would test it by feel (times from the start of the massage):
+
+| Time | Frame says | Question |
+|---|---|---|
+| 1:45–2:42 | upper Sync, percussion on; lower flags idle | Is the lower mech tapping? (No, if the state is what enables it) |
+| 5:03–5:29 | upper Sync, percussion on; lower kneading | Does the lower mech knock while it kneads? |
+| 0:18–1:26 | as observed | Does each lower burst start and stop with the upper knocking? |
+
+## Percussion in manual sessions: nothing in the frame
 
 Tapping pulses with a pause about every second; knocking is continuous. Neither leaves a
 trace in this frame, for either mech (track and settings probes, 2026-11-30):
