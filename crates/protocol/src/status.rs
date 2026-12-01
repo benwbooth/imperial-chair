@@ -143,6 +143,13 @@ pub struct LiveMechs {
     pub backrest_rest: u8,
     #[serde(default)]
     pub legrest_rest: u8,
+    /// Filled in by [`MechMotionTracker`]: which way each kneading motor turned since the
+    /// previous frame. +1 is the way manual Knead and Sync turn it (angle rising), -1 the way
+    /// Reverse Knead does, 0 when it stood still or the frames are too far apart to tell.
+    #[serde(default)]
+    pub upper_knead_dir: i8,
+    #[serde(default)]
+    pub lower_knead_dir: i8,
 }
 
 impl LiveMechs {
@@ -154,6 +161,19 @@ impl LiveMechs {
     pub const LOWER_KNEAD_FLAG: u8 = 0x40;
     /// A lower-flags state has to last this long to count; the refresh dip is shorter.
     pub const PERCUSSION_MIN_MS: u64 = 500;
+    /// Kneading angle units per turn (the angle runs 0..=80).
+    pub const KNEAD_TURN: i16 = 81;
+    /// A direction is only read from frames this close together and from a change this
+    /// small: at the top speed the motor covers about 34 units a second, so beyond this the
+    /// shorter way round is no longer certain to be the way it went.
+    pub const KNEAD_DIR_MAX_GAP_MS: u64 = 900;
+    pub const KNEAD_DIR_MAX_STEP: i16 = 30;
+
+    /// Signed change of a kneading angle, the shorter way round.
+    pub fn knead_step(from: u8, to: u8) -> i16 {
+        let d = (to as i16 - from as i16).rem_euclid(Self::KNEAD_TURN);
+        if d > Self::KNEAD_TURN / 2 { d - Self::KNEAD_TURN } else { d }
+    }
 
     pub fn lower_flags_all_active(&self) -> bool {
         self.mech_busy & Self::LOWER_FLAGS == Self::LOWER_FLAGS
@@ -217,6 +237,7 @@ pub struct MechMotionTracker {
     prev_lower: (bool, bool),
     /// Where the backrest and legrest last stood still.
     rest: Option<(u8, u8)>,
+    prev_t_ms: Option<u64>,
 }
 
 impl MechMotionTracker {
@@ -230,6 +251,7 @@ impl MechMotionTracker {
             lower_flags_since: None,
             prev_lower: (false, false),
             rest: None,
+            prev_t_ms: None,
         }
     }
 
@@ -248,6 +270,19 @@ impl MechMotionTracker {
                 }
             }
         }
+        let dir = |from: u8, to: u8| match LiveMechs::knead_step(from, to) {
+            d if d.abs() > LiveMechs::KNEAD_DIR_MAX_STEP => 0,
+            d => d.signum() as i8,
+        };
+        let close = self.prev_t_ms.is_some_and(|p| t_ms.saturating_sub(p) <= LiveMechs::KNEAD_DIR_MAX_GAP_MS);
+        let (upper_dir, lower_dir) = match self.prev {
+            Some(p) if close => (dir(p.upper_knead_angle, cur.upper_knead_angle), dir(p.lower_knead_angle, cur.lower_knead_angle)),
+            _ => (0, 0),
+        };
+        status.mechs.upper_knead_dir = upper_dir;
+        status.mechs.lower_knead_dir = lower_dir;
+        self.prev_t_ms = Some(t_ms);
+
         let mut rest = self.rest.unwrap_or((cur.backrest, cur.legrest));
         if cur.backrest_dir == 0 {
             rest.0 = cur.backrest;
@@ -326,7 +361,14 @@ pub struct ChairStatus {
     pub upper_focus_zone: u8,
     pub lower_focus_zone: u8,
     pub width_level: u8,
+    /// Upper kneading speed (byte 22 bits 1–3); 0 while its kneading motor is off. In a manual
+    /// session this is simply the speed setting.
     pub upper_speed: u8,
+    /// Upper percussion speed (byte 23 bits 2–4); 0 while percussion is off. A manual session
+    /// shows the speed setting here too; a built-in sets it independently of the kneading
+    /// speed, which is how its tapping and knocking can be read.
+    #[serde(default)]
+    pub upper_perc_speed: u8,
     pub lower_speed: u8,
     pub strength_4d: u8,
     pub strength_3d: u8,
@@ -408,6 +450,7 @@ impl ChairStatus {
 
         let width_level = ((((data[22] as u16) << 8) | (data[21] as u16)) >> 6) as u8 & 0x07;
         let upper_speed = (data[22] >> 1) & 0x07;
+        let upper_perc_speed = (data[23] >> 2) & 0x07;
         let lower_speed = ((data[22] >> 7) & 1)
             + ((data[23] & 1) * 2)
             + (((data[23] >> 1) & 1) * 4);
@@ -483,6 +526,7 @@ impl ChairStatus {
             lower_focus_zone,
             width_level,
             upper_speed,
+            upper_perc_speed,
             lower_speed,
             strength_4d,
             strength_3d,
@@ -768,6 +812,37 @@ mod live_mech_tests {
         let mut st = status(165, 40, 42, 38);
         tracker.update(4 * 180 + 2000, &mut st);
         assert!(!st.mechs.upper_kneading);
+    }
+
+    #[test]
+    fn reads_the_two_upper_speed_fields_and_the_kneading_direction() {
+        // A built-in "sync" frame as recorded: kneading speed 4, percussion speed 2.
+        let mut d = [0u8; 128];
+        d[22] = 4 << 1;
+        d[23] = 2 << 2;
+        let st = ChairStatus::decode_standard_payload(&d).unwrap();
+        assert_eq!((st.upper_speed, st.upper_perc_speed), (4, 2));
+
+        assert_eq!(LiveMechs::knead_step(78, 2), 5, "forward across the wrap");
+        assert_eq!(LiveMechs::knead_step(2, 78), -5, "reverse across the wrap");
+
+        // Manual Knead turns the angle up, Reverse Knead down (calibration probe).
+        let mut tracker = MechMotionTracker::new(1500);
+        let mut dirs = Vec::new();
+        for (i, (upper, lower)) in [(70u8, 10u8), (74, 6), (78, 2), (1, 79), (5, 75)].into_iter().enumerate() {
+            let mut st = status(120, 40, upper, lower);
+            tracker.update(i as u64 * 165, &mut st);
+            dirs.push((st.mechs.upper_knead_dir, st.mechs.lower_knead_dir));
+        }
+        assert_eq!(dirs, vec![(0, 0), (1, -1), (1, -1), (1, -1), (1, -1)]);
+
+        // Frames too far apart, or a jump too large to be one step, say nothing.
+        let mut st = status(120, 40, 9, 71);
+        tracker.update(4 * 165 + 3_000, &mut st);
+        assert_eq!((st.mechs.upper_knead_dir, st.mechs.lower_knead_dir), (0, 0));
+        let mut st = status(120, 40, 45, 71);
+        tracker.update(4 * 165 + 3_165, &mut st);
+        assert_eq!((st.mechs.upper_knead_dir, st.mechs.lower_knead_dir), (0, 0));
     }
 
     /// A built-in frame (program 3, running, past the scan) with the given byte 72.

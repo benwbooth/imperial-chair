@@ -282,6 +282,15 @@ pub const LOWER_TRAVELLING: u8 = 2;
 /// A built-in has it percussing on one spot (the chair's own state flags, byte 72).
 pub const LOWER_PERCUSSING: u8 = 3;
 
+/// What the upper mech's motors did under one technique label (time in ms).
+#[derive(Debug, Clone, Copy, Default)]
+struct UpperMotors {
+    knead_ms: u64,
+    perc_ms: u64,
+    forward_ms: u64,
+    reverse_ms: u64,
+}
+
 /// How a stage's lower technique was arrived at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LowerSource {
@@ -338,7 +347,9 @@ impl PhaseSignature {
             lower_mode: st.lower_manual_mode,
             lower_activity,
             focus_zone: st.upper_focus_zone,
-            speed: st.upper_speed,
+            // The kneading speed; a technique that only taps has none, so its percussion
+            // speed stands in.
+            speed: if st.upper_speed > 0 { st.upper_speed } else { st.upper_perc_speed },
             zero_gravity: st.zero_gravity.min(2),
             heat_back: st.heat_back.max(st.heat_all).min(3),
             heat_foot: st.heat_foot.min(3),
@@ -434,6 +445,9 @@ struct RawPhase {
     /// Time under each upper technique code. A passage that alternates two techniques every
     /// few seconds is folded into one stage, which should carry the one that ran longest.
     upper_ms: [u64; 32],
+    /// Per upper technique code, what the upper mech's motors were doing under that label:
+    /// time with the kneading motor on, with percussion on, turning forward, turning in reverse.
+    upper_motors: [UpperMotors; 32],
     /// Highest 4D level seen. Built-ins vary it; the 4D key sets the ceiling, so the peak is
     /// what reproduces the stage.
     depth_max: u8,
@@ -461,6 +475,12 @@ impl RawPhase {
         self.lower_percuss_ms += other.lower_percuss_ms;
         for (a, b) in self.upper_ms.iter_mut().zip(&other.upper_ms) {
             *a += b;
+        }
+        for (a, b) in self.upper_motors.iter_mut().zip(&other.upper_motors) {
+            a.knead_ms += b.knead_ms;
+            a.perc_ms += b.perc_ms;
+            a.forward_ms += b.forward_ms;
+            a.reverse_ms += b.reverse_ms;
         }
         // A brief span folded into this stage must not move its pose: only spans resting in
         // the same pose add to it.
@@ -532,6 +552,36 @@ impl RawPhase {
 
     fn lower_range(&self) -> Option<TrackRange> {
         hist_range(&self.lower_hist)
+    }
+
+    /// The manual technique that comes closest to what the upper mech did in this stage.
+    ///
+    /// A manual session's label is the technique. A built-in's label names a program move,
+    /// and the frame says separately whether the kneading motor and the percussion were on
+    /// and which way the motor turned, so the label is checked against that:
+    /// - "Knead" that turned in reverse is the manual Reverse Knead.
+    /// - "Knock" in a built-in kneads as well, which in manual terms is Sync; plain Knock is
+    ///   kept only when the kneading motor was off.
+    /// - "Sync" without percussion is kneading; without kneading it is Knock.
+    fn upper_technique(&self, builtin: bool) -> Option<MassageTechnique> {
+        let label = decode_upper_mode(self.sig.upper_mode)?;
+        if !builtin {
+            return Some(label);
+        }
+        let code = (self.sig.upper_mode as usize).min(31);
+        let total = self.upper_ms[code].max(1);
+        let m = self.upper_motors[code];
+        let mostly = |ms: u64| ms * 2 >= total;
+        let hardly = |ms: u64| ms * 4 < total;
+        let reversed = m.reverse_ms > m.forward_ms && m.reverse_ms * 5 >= (m.forward_ms + m.reverse_ms) * 3;
+        let kneading = if reversed { MassageTechnique::KneadReverse } else { MassageTechnique::Knead };
+        Some(match label {
+            MassageTechnique::Knead | MassageTechnique::KneadReverse => kneading,
+            MassageTechnique::Knock if mostly(m.knead_ms) => MassageTechnique::Sync,
+            MassageTechnique::Sync if hardly(m.perc_ms) => kneading,
+            MassageTechnique::Sync if hardly(m.knead_ms) => MassageTechnique::Knock,
+            other => other,
+        })
     }
 
     /// The pose the chair rested in for most of this stage.
@@ -642,6 +692,16 @@ fn build_raw_phases(samples: &[Sample]) -> Vec<RawPhase> {
                 m[(st.upper_manual_mode as usize).min(31)] = dt;
                 m
             },
+            upper_motors: {
+                let mut m = [UpperMotors::default(); 32];
+                m[(st.upper_manual_mode as usize).min(31)] = UpperMotors {
+                    knead_ms: if st.upper_speed > 0 { dt } else { 0 },
+                    perc_ms: if st.upper_perc_speed > 0 { dt } else { 0 },
+                    forward_ms: if st.mechs.upper_knead_dir > 0 { dt } else { 0 },
+                    reverse_ms: if st.mechs.upper_knead_dir < 0 { dt } else { 0 },
+                };
+                m
+            },
             depth_max: st.strength_4d.min(5),
             width_ms,
             air_on: [air[0] as u32, air[1] as u32, air[2] as u32, air[3] as u32, air[4] as u32],
@@ -733,6 +793,9 @@ fn tech_short_name(t: MassageTechnique) -> &'static str {
 pub fn capture_to_routine(rec: &CaptureRecord) -> Routine {
     let samples = capture_samples(rec);
     let phases = build_raw_phases(&samples);
+    // A built-in's technique label is checked against what the motors did; a manual
+    // session's label is the technique.
+    let builtin = (1..=199).contains(&rec.program_id);
     // A recording in which the chair never left upright has no recline to replay.
     let reclined = samples.iter().any(|s| s.st.mechs.backrest > 0 || s.st.mechs.legrest > 0);
     // Each recording gets its own copy; never replace another recording or a built-in.
@@ -752,7 +815,7 @@ pub fn capture_to_routine(rec: &CaptureRecord) -> Routine {
         }
 
         let ranges;
-        let (mode, title) = if let Some(upper_tech) = decode_upper_mode(p.sig.upper_mode) {
+        let (mode, title) = if let Some(upper_tech) = p.upper_technique(builtin) {
             let (lower_tech, lower_source) = p.lower_technique();
             let lower_suffix = match (lower_tech, lower_source) {
                 (Some(l), LowerSource::TravelGuess) => format!(" + Lower {}?", lower_short_name(l)),
@@ -843,7 +906,7 @@ pub fn capture_to_routine(rec: &CaptureRecord) -> Routine {
         "a full-rate recording"
     };
     let desc = format!(
-        "Editable approximation from {} ({} samples, {detail}). Anything shorter than 8 s is folded into the stage before it; there is no limit on the number of stages. The lower mech is measured, not guessed: 'Lower Knead' means its kneading motor was turning; 'Lower Tap in place' means the built-in held it in its percussion state on one spot (the chair does not say whether that is tap or knock, and real passages come in bursts); 'Lower Tap?' means it travelled its track without kneading, where percussion is likely but not shown. 4D is the highest level the stage reached. Airbag zones are those that inflated during the stage. Upper/Lower percentages are where each mech spent the stage (0% = top of its travel); when the routine runs, each mech is steered to that range. Back/Legs percentages are the recline pose the chair rested in (Back 0% = upright, 100% = flat; Legs 0% = down, 100% = raised); the backrest and legrest are steered there, backrest first.",
+        "Editable approximation from {} ({} samples, {detail}). Anything shorter than 8 s is folded into the stage before it; there is no limit on the number of stages. The upper technique is the manual one closest to what the built-in did: its kneading that turned in reverse is 'Rev Knead', and its 'Knock', which kneads as well, is 'Sync'. A built-in 'Sync' kneads in reverse while it knocks, which no manual technique does; it is replayed as Sync, kneading forward. The lower mech is measured, not guessed: 'Lower Knead' means its kneading motor was turning; 'Lower Tap in place' means the built-in held it in its percussion state on one spot (the chair does not say whether that is tap or knock, and real passages come in bursts); 'Lower Tap?' means it travelled its track without kneading, where percussion is likely but not shown. 4D is the highest level the stage reached. Airbag zones are those that inflated during the stage. Upper/Lower percentages are where each mech spent the stage (0% = top of its travel); when the routine runs, each mech is steered to that range. Back/Legs percentages are the recline pose the chair rested in (Back 0% = upright, 100% = flat; Legs 0% = down, 100% = raised); the backrest and legrest are steered there, backrest first.",
         rec.program_name, rec.sample_count,
     );
 
@@ -1304,6 +1367,78 @@ mod measured_lower_mech_tests {
         }
     }
 
+    /// One 60 s stretch per entry: (label, kneading speed, percussion speed, angle step per frame).
+    fn upper_stretches(program_id: u8, stretches: &[(u8, u8, u8, i32)]) -> Routine {
+        let mut raw = Vec::new();
+        let mut angle = 40i32;
+        for (n, &(label, knead, perc, step)) in stretches.iter().enumerate() {
+            for i in 0..300u64 {
+                angle = (angle + step).rem_euclid(81);
+                let mut p = payload(label, 120, 40, angle as u8, 38);
+                p[16] = program_id;
+                p[22] = knead << 1;
+                p[23] = perc << 2;
+                raw.push(RawFrame::new((n as u64 * 300 + i) * 200, &p));
+            }
+        }
+        let mut rec = record(raw, stretches.len() as u32 * 60);
+        rec.program_id = program_id;
+        capture_to_routine(&rec)
+    }
+
+    fn upper_techniques(routine: &Routine) -> Vec<(MassageTechnique, u8)> {
+        routine
+            .steps
+            .iter()
+            .filter_map(|s| match &s.mode {
+                StepMode::Manual { upper_technique, speed, .. } => Some((*upper_technique, *speed)),
+                StepMode::Auto { .. } => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_builtins_upper_label_is_checked_against_what_its_motors_did() {
+        let routine = upper_stretches(
+            3,
+            &[
+                (1, 2, 0, 4),  // "knead", turning forward
+                (1, 3, 0, -4), // "knead", turning in reverse
+                (4, 4, 2, 4),  // "knock" that kneads as well
+                (4, 0, 3, 0),  // knock alone
+                (5, 2, 0, -4), // "sync" with the percussion off, in reverse
+                (5, 4, 2, -4), // "sync": reversed kneading plus percussion
+                (3, 0, 5, 0),  // tap: percussion only, at speed 5
+            ],
+        );
+        assert_eq!(
+            upper_techniques(&routine),
+            vec![
+                (MassageTechnique::Knead, 2),
+                (MassageTechnique::KneadReverse, 3),
+                (MassageTechnique::Sync, 4),
+                (MassageTechnique::Knock, 3),
+                (MassageTechnique::KneadReverse, 2),
+                (MassageTechnique::Sync, 4),
+                (MassageTechnique::Tap, 5),
+            ],
+            "{:?}",
+            routine.steps.iter().map(|s| &s.title).collect::<Vec<_>>()
+        );
+        assert!(routine.steps[1].title.starts_with("Rev Knead ("), "{}", routine.steps[1].title);
+    }
+
+    #[test]
+    fn a_manual_sessions_label_is_taken_as_it_is() {
+        // In a manual session both speed fields show the speed setting, so they say nothing
+        // about which motor runs: Knock stays Knock.
+        let routine = upper_stretches(254, &[(4, 2, 2, 0), (1, 2, 2, 4), (2, 2, 2, -4)]);
+        assert_eq!(
+            upper_techniques(&routine),
+            vec![(MassageTechnique::Knock, 2), (MassageTechnique::Knead, 2), (MassageTechnique::KneadReverse, 2)]
+        );
+    }
+
     #[test]
     fn each_recline_pose_is_a_stage_and_the_travel_belongs_to_the_one_before() {
         // Rest & Restore's pattern: back up / legs raised, then both motors run for a while,
@@ -1365,6 +1500,9 @@ mod measured_lower_mech_tests {
                 _ => 10,
             };
             let mut p = payload(upper, 120 + walk, 2, turn, 38);
+            if upper == 4 {
+                p[23] |= 2 << 2; // percussion speed 2 while it knocks, as recorded
+            }
             if i < 400 {
                 p[72] = 0x1F;
             } else if i % 7 == 0 {
@@ -1385,9 +1523,10 @@ mod measured_lower_mech_tests {
             .collect();
         assert_eq!(got.len(), 3, "{got:?}");
         // The 13 s of kneading that open the passage stand alone; the knock bursts with their
-        // 4 s breaks are one stage, named for the technique that ran longest.
+        // 4 s breaks are one stage, named for the technique that ran longest. The built-in's
+        // "knock" kneads as well, which in manual terms is Sync.
         assert!(got[0].0.starts_with("Knead + Lower Tap in place ("), "{}", got[0].0);
-        assert!(got[1].0.starts_with("Knock + Lower Tap in place ("), "{}", got[1].0);
+        assert!(got[1].0.starts_with("Sync + Lower Tap in place ("), "{}", got[1].0);
         for stage in &got[..2] {
             assert_eq!(stage.2, Some(LowerMechTechnique::Tap));
             assert_eq!(stage.3, Some(TrackRange::new(2, 2)), "held on the spot it was recorded at");
