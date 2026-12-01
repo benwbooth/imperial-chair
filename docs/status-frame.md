@@ -181,6 +181,41 @@ the one-frame dip.
 
 During the body scan the pattern is bit 1 and bit 6 low; with no session the byte is 0.
 
+## What else the built-in recordings hold (2026-12-01)
+
+From `scripts/probes/builtin_extras.py`, over the twelve Nov 28 recordings.
+
+**Recline, which the generated routines do not replay at all.** Every program moves the
+backrest (byte 10, seen 69–200) and the legrest (byte 11, seen 0–200) through 7 to 19
+resting poses, with the legrest motor running 134–247 s and the backrest up to 121 s per
+program. Typical: Rest & Restore alternates 70/200 (back up, legs raised) with 200/0–6 (back
+flat, legs down) about every minute; Vigor stays at 99/200 throughout. The zero-gravity
+field (byte 32 bits 0–1) reads 0 in every frame of every program, and that field is all a
+routine stage carries today, so a replayed routine leaves the chair wherever it stands. The
+positions, the direction flags (byte 48) and the drive lines (byte 73 bits 1–2) are enough
+to steer both actuators to each stage's pose with the actuator keys.
+
+**Kneading direction.** In manual sessions the kneading motor of either mech only ever turns
+one way (angle rising) while kneading, including lower Sync; it turns the other way only to
+park or change width. Built-ins use both directions for long stretches. Upper mech by label:
+Sync (5) runs reversed almost entirely (Rest & Restore 1 s forward / 416 s reversed, Neck &
+Shoulder 0 / 282, Extension 0 / 237), Knead (1) is forward in Morning (260 / 4) and Waist &
+Glutes (371 / 20) but reversed for all of Breathe (0 / 457) and most of Mid-day (142 / 396).
+The lower mech runs both ways about equally in every program. The upper's reversed kneading
+presumably corresponds to the manual Reverse Knead technique (key 0x2042), whose direction
+has not been checked on the chair; the lower mech has no such key.
+
+**Kneading speed.** In manual sessions the angle advances at a steady rate per speed level:
+upper 12.2 units/s at level 1, 18.2 at 2, 24.2 at 3, 30.3 at 5; lower 24.2 at level 2. A
+full-rate recording therefore gives each mech's real speed, including the lower one, whose
+speed field is stuck at 2 in built-ins. The Nov 28 recordings are too coarse for it (frame
+timing jitter swamps the rate), and the lower mech's other levels are not calibrated yet.
+
+**Programs repeat.** Neck & Shoulder matches itself 85% at a lag of 1,495 s and 65% at
+760 s (a block of about 12.5 minutes played twice and a bit), Morning 70% at 885 s, Waist &
+Glutes 53% at 505 s. The session timer only cuts a program short: the first 90 s of Rest &
+Restore are the same, bin for bin, at the 10-minute and the 30-minute setting.
+
 ## Bit audit (2026-11-30)
 
 `scripts/probes/audit_bits.py` loads every recording (37,362 frames from 24 recordings) and
