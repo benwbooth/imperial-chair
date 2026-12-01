@@ -79,6 +79,31 @@ back. With only the lower mech on Point, neither key moved anything.
 | 48 bits 2–3 | Backrest motor direction (1 = reclining, 2 = returning) | built-in recordings (95–100% agreement with byte 10) |
 | 48 bits 4–5 | Legrest motor direction (1 = rising, 2 = lowering) | built-in recordings (98–100% agreement with byte 11) |
 
+**Recline keys and replay** (`crates/protocol/src/recline.rs`). A routine stage can carry a
+pose (`recline: {backrest, legrest}`, raw 0–200). The converter fills it with the position
+each actuator last rested at, so a new pose starts a new stage and the travel to it counts
+for the stage before. While the routine runs, `ReclineSteering` holds the actuator keys
+until the pose is reached:
+
+| Key | Effect | Measured |
+|---|---|---|
+| 0x2E20 / 0x2E21 / 0x2E22 | Legrest up (byte 11 rises) / down / stop | 12 units/s; stops within a frame, then coasts 1–3 units (track probe, at idle) |
+| 0x2E11 / 0x2E10 / 0x2E12 | Backrest recline / upright / stop | Built-ins move it at about 6 units/s. From upright, 4.5 s of the recline key raised the legrest (0 → 52) with byte 48 bits 0–1 set and the backrest still at 0: a lead-in before the backrest itself moves |
+
+Because a backrest key can carry the legrest along, the backrest is placed first and the
+legrest afterwards. A key is released on arrival (within 5 units is left alone), when nothing
+has moved for 3 s (legrest) or 6 s (backrest; the lead-in counts as movement), after 30 s /
+75 s at most, on pause, on a pinch sensor, and when the routine ends or is stopped. It waits
+for the body scan like the mech steering. A stage with a pose does not send the zero-gravity
+preset: key 0x2440 (preset 0), which every stage used to send, drives the chair upright (the
+steering check of 2026-11-30 shows it going from 135/158 to 0/0 during the first stages).
+
+Not yet verified on the chair (`scripts/probes/recline_probe.py` and `recline_check.py` are
+written for it): how long the lead-in lasts and whether it recurs away from upright, which
+way byte 10 moves for each backrest key, whether both actuators can be driven at once (the
+built-ins do that; done one after the other, a move from 70/200 to 200/5 takes about 40 s
+against the built-in's 22 s), and whether the keys act the same inside a manual session.
+
 ## Airbags
 
 | Byte | Meaning | Source |
@@ -185,7 +210,8 @@ During the body scan the pattern is bit 1 and bit 6 low; with no session the byt
 
 From `scripts/probes/builtin_extras.py`, over the twelve Nov 28 recordings.
 
-**Recline, which the generated routines do not replay at all.** Every program moves the
+**Recline, which the generated routines did not replay until 2026-12-01** (see "Recline keys and
+replay" above). Every program moves the
 backrest (byte 10, seen 69–200) and the legrest (byte 11, seen 0–200) through 7 to 19
 resting poses, with the legrest motor running 134–247 s and the backrest up to 121 s per
 program. Typical: Rest & Restore alternates 70/200 (back up, legs raised) with 200/0–6 (back
