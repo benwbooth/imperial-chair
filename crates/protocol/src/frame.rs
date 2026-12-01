@@ -99,21 +99,6 @@ pub fn build_board_info_query(target: u8, seq: u8) -> Option<Vec<u8>> {
         .then(|| build_frame(target, seq, CMD_BASE_INFO, &[]))
 }
 
-/// The upper and lower back-mech boards.
-pub const MECH_BOARDS: [u8; 2] = [0xA4, 0xA6];
-
-/// Build an empty `0x2001` status request addressed to a mech board instead of the main board.
-///
-/// Experimental, and only sent on the owner's explicit say-so: the vendor app never addresses
-/// a status request to an individual board, so what a motor controller does with one is
-/// unknown. The empty payload gives it no parameters to act on (a key command carries two
-/// bytes). Returns `None` for anything but a mech board.
-pub fn build_board_status_probe(target: u8, seq: u8) -> Option<Vec<u8>> {
-    MECH_BOARDS
-        .contains(&target)
-        .then(|| build_frame(target, seq, CMD_STANDARD, &[]))
-}
-
 /// Build a standard runtime `0x2001` key command packet (2-byte little-endian key code).
 pub fn build_key_command(seq: u8, key_code: u16) -> Vec<u8> {
     build_frame(TARGET_MAIN, seq, CMD_STANDARD, &key_code.to_le_bytes())
@@ -267,13 +252,6 @@ mod board_query_tests {
         assert_eq!(build_board_info_query(TARGET_MAIN, 1).unwrap(), build_base_info_query(1));
         for other in [0x00u8, 0x13, 0x40, 0xA8, 0xC0, 0xFF] {
             assert!(build_board_info_query(other, 1).is_none(), "0x{other:02X}");
-        }
-        // The status probe is an empty 0x2001 and only goes to the two mech boards.
-        let probe = build_board_status_probe(0xA6, 9).unwrap();
-        assert_eq!(&probe[..9], &[0x55, 0xAA, 0xA6, LOCAL_BLE, 9, 0x01, 0x20, 0, 0]);
-        assert_eq!(probe.len(), 11);
-        for other in [0x01u8, 0x0F, 0xAF, 0xC4, 0x13] {
-            assert!(build_board_status_probe(other, 1).is_none(), "0x{other:02X}");
         }
     }
 }

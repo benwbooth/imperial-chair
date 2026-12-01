@@ -151,9 +151,6 @@ pub enum ClientAction {
     EmergencyStop,
     /// Ask each updatable board for its firmware info (read-only `0x5106`, as the vendor app does).
     QueryBoardFirmware,
-    /// Experimental: send one empty status request to a mech board (0xA4 upper, 0xA6 lower)
-    /// and log whatever comes back. Standby only.
-    ProbeBoardStatus { addr: u8 },
     StartRoutine { routine_id: String },
     PauseRoutine,
     ResumeRoutine,

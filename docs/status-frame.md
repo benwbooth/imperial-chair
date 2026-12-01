@@ -230,7 +230,11 @@ names, so the built-in program tables almost certainly sit in the main board's 2
 board (product_model RT8801A, the board's name, type id and check code, check_version 1.01):
 `data: null` every time.
 
-**Not tried: asking a mech board for live status.** The vendor app only ever sends individual
-boards the 0x5106 info query, the 0x6001 state query and update commands. Whether a mech
-board answers a status poll addressed to it, and whether its answer would include the
-percussion motor, is unknown; any such request is a guess sent to a motor controller.
+**Asking a mech board for live status: it only acknowledges.** The vendor app only ever sends
+individual boards the 0x5106 info query, the 0x6001 state query and update commands. On
+2026-11-30, with the owner's go-ahead and the chair empty in standby, one empty 0x2001 was
+addressed to the lower mech board (0xA6). It answered from 0xA6 with an empty 0xA001 (0 bytes),
+where the main board answers the same request with its 128-byte status. The chair was
+undisturbed. So the mech boards expose no status on this command; finding one that does
+would mean guessing command numbers on a motor controller, which was not done. The code for
+the request was removed again (commit b68822b has it).
