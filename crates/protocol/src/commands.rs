@@ -250,8 +250,10 @@ impl ChairCommand {
                 (ActuatorAxis::LegExtension, ActuatorDirection::UpOrExtend) => 0x2E30,
                 (ActuatorAxis::LegExtension, ActuatorDirection::DownOrRetract) => 0x2E31,
                 (ActuatorAxis::LegExtension, ActuatorDirection::Stop) => 0x2E32,
-                (ActuatorAxis::MechPosition, ActuatorDirection::UpOrExtend) => 0x21F0,
-                (ActuatorAxis::MechPosition, ActuatorDirection::DownOrRetract) => 0x21F1,
+                // 0x21F0 raises status byte 8, i.e. moves the mech toward the low back
+                // (position probe, 2026-11-30: small values are the neck end).
+                (ActuatorAxis::MechPosition, ActuatorDirection::UpOrExtend) => 0x21F1,
+                (ActuatorAxis::MechPosition, ActuatorDirection::DownOrRetract) => 0x21F0,
                 (ActuatorAxis::MechPosition, ActuatorDirection::Stop) => 0x21F2,
             },
 

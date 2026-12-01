@@ -7,7 +7,7 @@ use imperial_protocol::{
     AirbagZone, CaptureRunState, CaptureSegment, CapturedFrame, ChairCommand, ChairStatus,
     HeatZone, PhaseSignature, RawFrame,
 };
-use crate::ble::{POLL_INTERVAL_CAPTURE_MS, POLL_INTERVAL_IDLE_MS};
+use crate::ble::{POLL_BOOST_CAPTURE, POLL_INTERVAL_CAPTURE_MS};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -21,6 +21,9 @@ use tracing::{info, warn};
 fn is_chair_running(st: &ChairStatus) -> bool {
     st.powered_on && st.running_state >= 2
 }
+
+/// What status byte 16 reads during a manual session or a custom routine.
+const MANUAL_PROGRAM_ID: u8 = 254;
 
 fn is_chair_adjusting(st: &ChairStatus) -> bool {
     st.shoulder_scanning > 0 || st.shoulder_adjust_countdown > 0
@@ -233,10 +236,13 @@ impl CaptureEngine {
                         continue;
                     }
 
+                    // Program 254 is a manual session or a custom routine, not a built-in:
+                    // recording those automatically only piled up captures and routines.
                     let running_auto = is_chair_running(&status)
                         && !is_chair_adjusting(&status)
                         && !status.paused
-                        && status.auto_program_id > 0;
+                        && status.auto_program_id > 0
+                        && status.auto_program_id != MANUAL_PROGRAM_ID;
 
                     match (active_acc.as_mut(), running_auto) {
                         (None, true) => {
@@ -878,7 +884,7 @@ impl CaptureEngine {
         elapsed_override: Option<u32>,
     ) {
         // Any active recording polls the chair fast so short airbag / lower-mech pulses are caught.
-        self.ctrl.set_poll_interval_ms(POLL_INTERVAL_CAPTURE_MS);
+        self.ctrl.set_poll_boost(POLL_BOOST_CAPTURE, true);
         let phases = count_detected_phases(&acc.frames);
         let auto_passive = self.auto_passive.load(Ordering::SeqCst);
         {
@@ -910,7 +916,7 @@ impl CaptureEngine {
     }
 
     async fn update_idle_state(&self) {
-        self.ctrl.set_poll_interval_ms(POLL_INTERVAL_IDLE_MS);
+        self.ctrl.set_poll_boost(POLL_BOOST_CAPTURE, false);
         let auto_passive = self.auto_passive.load(Ordering::SeqCst);
         {
             let mut snap = self.ctrl.snapshot.write().await;

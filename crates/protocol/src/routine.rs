@@ -5,6 +5,7 @@ use crate::commands::{
     AirbagZone, ChairCommand, FocusZone, HeatZone, LowerMechTechnique, MassageTechnique,
     MassageWidth, MechSelector, ULTRA_IMPERIAL_AUTO_PROGRAMS,
 };
+use crate::position::TrackRange;
 use serde::{Deserialize, Serialize};
 
 /// Per-zone airbag levels for a stage (0 = off, 1–5). Zones combine on the chair, and each
@@ -99,6 +100,12 @@ pub struct RoutineStep {
     /// Per-zone airbags. When set it replaces `air_all` for this stage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub airbags: Option<AirbagLevels>,
+    /// Where the upper / lower mech should work during this stage. When set, the sequencer
+    /// steers that mech there instead of using the stage's focus zone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upper_range: Option<TrackRange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lower_range: Option<TrackRange>,
 }
 
 impl RoutineStep {
@@ -128,10 +135,22 @@ impl RoutineStep {
                 if let Some(lower) = lower_technique {
                     cmds.push(ChairCommand::LowerTechnique { technique: *lower });
                 }
-                cmds.push(ChairCommand::FocusZone {
-                    mech: MechSelector::Both,
-                    zone: *focus_zone,
-                });
+                // A mech with a position target gets its zone from the position controller.
+                match (self.upper_range.is_some(), self.lower_range.is_some()) {
+                    (false, false) => cmds.push(ChairCommand::FocusZone {
+                        mech: MechSelector::Both,
+                        zone: *focus_zone,
+                    }),
+                    (false, true) => cmds.push(ChairCommand::FocusZone {
+                        mech: MechSelector::Upper,
+                        zone: *focus_zone,
+                    }),
+                    (true, false) if lower_technique.is_some() => cmds.push(ChairCommand::FocusZone {
+                        mech: MechSelector::Lower,
+                        zone: *focus_zone,
+                    }),
+                    _ => {}
+                }
                 cmds.push(ChairCommand::Width { width: *width });
                 cmds.push(ChairCommand::Speed {
                     mech: MechSelector::Both,
@@ -242,6 +261,8 @@ fn manual_step(
         foot_rollers,
         calf_rollers,
         airbags: None,
+        upper_range: None,
+        lower_range: None,
     }
 }
 
@@ -268,6 +289,8 @@ fn auto_step(
         foot_rollers,
         calf_rollers,
         airbags: None,
+        upper_range: None,
+        lower_range: None,
     }
 }
 
@@ -496,6 +519,8 @@ pub fn routine_from_auto_program(program_id: u8) -> Option<Routine> {
             foot_rollers: 2,
             calf_rollers: 2,
             airbags: None,
+            upper_range: None,
+            lower_range: None,
         }],
     })
 }

@@ -201,8 +201,8 @@ def main():
             nudge("A footrest down_or_retract", "footrest", "down_or_retract", 4)
             nudge("A leg_extension up_or_extend", "leg_extension", "up_or_extend", 3)
             nudge("A leg_extension down_or_retract", "leg_extension", "down_or_retract", 3)
-            nudge("A mech_position up_or_extend", "mech_position", "up_or_extend", 3)
-            nudge("A mech_position down_or_retract", "mech_position", "down_or_retract", 3)
+            nudge("A mech_position key 21F0 (down the back)", "mech_position", "down_or_retract", 3)
+            nudge("A mech_position key 21F1 (up the back)", "mech_position", "up_or_extend", 3)
 
         if not attach:
             mark("B start auto program 1 (scan)")
@@ -230,8 +230,8 @@ def main():
 
         cmd({"type": "focus_zone", "mech": "upper", "zone": "point"})
         hold("B2 upper-only knead, point", 12)
-        nudge("B2 upper point: mech_position up", "mech_position", "up_or_extend", 3)
-        nudge("B2 upper point: mech_position down", "mech_position", "down_or_retract", 3)
+        nudge("B2 upper point: mech_position key 21F0 (down the back)", "mech_position", "down_or_retract", 3)
+        nudge("B2 upper point: mech_position key 21F1 (up the back)", "mech_position", "up_or_extend", 3)
 
         ensure("upper", 0)
         ensure("lower", 1)
@@ -240,8 +240,8 @@ def main():
 
         cmd({"type": "focus_zone", "mech": "lower", "zone": "point"})
         hold("B4 lower-only knead, point", 12)
-        nudge("B4 lower point: mech_position up", "mech_position", "up_or_extend", 3)
-        nudge("B4 lower point: mech_position down", "mech_position", "down_or_retract", 3)
+        nudge("B4 lower point: mech_position key 21F0 (down the back)", "mech_position", "down_or_retract", 3)
+        nudge("B4 lower point: mech_position key 21F1 (up the back)", "mech_position", "up_or_extend", 3)
 
         cmd({"type": "focus_zone", "mech": "lower", "zone": "whole"})
         ensure("lower", 3)

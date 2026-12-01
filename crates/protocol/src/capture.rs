@@ -5,8 +5,9 @@
 use crate::commands::{
     FocusZone, LowerMechTechnique, MassageTechnique, MassageWidth, ULTRA_IMPERIAL_AUTO_PROGRAMS,
 };
+use crate::position::TrackRange;
 use crate::routine::{AirbagLevels, Routine, RoutineStep, StepMode};
-use crate::status::{ChairStatus, LiveMechs, MechMotionTracker};
+use crate::status::{ChairStatus, MechMotionTracker};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -382,11 +383,10 @@ pub fn count_detected_phases(frames: &[CapturedFrame]) -> usize {
 struct RawPhase {
     sig: PhaseSignature,
     duration_ms: u64,
-    /// Upper / lower mech track positions seen (raw status bytes 8 and 9).
-    upper_min: u8,
-    upper_max: u8,
-    lower_min: u8,
-    lower_max: u8,
+    /// Time (ms) each mech spent at each track position (raw status bytes 8 and 9). The lower
+    /// one only counts while that mech is working.
+    upper_hist: Vec<u32>,
+    lower_hist: Vec<u32>,
     /// Time the lower kneading motor was turning, and time the lower mech travelled without it.
     lower_knead_ms: u64,
     lower_travel_ms: u64,
@@ -406,10 +406,12 @@ struct RawPhase {
 impl RawPhase {
     fn absorb(&mut self, other: &RawPhase) {
         self.duration_ms += other.duration_ms;
-        self.upper_min = self.upper_min.min(other.upper_min);
-        self.upper_max = self.upper_max.max(other.upper_max);
-        self.lower_min = self.lower_min.min(other.lower_min);
-        self.lower_max = self.lower_max.max(other.lower_max);
+        for (a, b) in self.upper_hist.iter_mut().zip(&other.upper_hist) {
+            *a += b;
+        }
+        for (a, b) in self.lower_hist.iter_mut().zip(&other.lower_hist) {
+            *a += b;
+        }
         self.lower_knead_ms += other.lower_knead_ms;
         self.lower_travel_ms += other.lower_travel_ms;
         self.depth_max = self.depth_max.max(other.depth_max);
@@ -461,6 +463,16 @@ impl RawPhase {
         }
     }
 
+    /// Where the upper mech worked: the positions holding the middle 84% of the stage's time,
+    /// so the transit from the previous stage does not stretch the range.
+    fn upper_range(&self) -> Option<TrackRange> {
+        hist_range(&self.upper_hist)
+    }
+
+    fn lower_range(&self) -> Option<TrackRange> {
+        hist_range(&self.lower_hist)
+    }
+
     fn width(&self) -> MassageWidth {
         let best = (1..=3).max_by_key(|&w| self.width_ms[w]).unwrap_or(2);
         if self.width_ms[best] == 0 {
@@ -469,6 +481,27 @@ impl RawPhase {
             decode_width(best as u8)
         }
     }
+}
+
+/// The span of positions between the 8th and 92nd percentile of time spent. Position 0 is
+/// ignored for the upper mech's sake: it never reads 0 in a session, only in synthetic data.
+fn hist_range(hist: &[u32]) -> Option<TrackRange> {
+    let total: u64 = hist.iter().map(|&v| v as u64).sum();
+    if total == 0 {
+        return None;
+    }
+    let at = |q: u64| {
+        let need = total * q / 100;
+        let mut acc = 0u64;
+        for (pos, &v) in hist.iter().enumerate() {
+            acc += v as u64;
+            if v > 0 && acc >= need.max(1) {
+                return pos as u8;
+            }
+        }
+        255
+    };
+    Some(TrackRange::new(at(8), at(92)))
 }
 
 fn build_raw_phases(samples: &[Sample]) -> Vec<RawPhase> {
@@ -502,13 +535,20 @@ fn build_raw_phases(samples: &[Sample]) -> Vec<RawPhase> {
             width_ms[st.width_level as usize] = dt;
         }
         let air = st.air_live.as_array();
+        let weight = dt.min(u32::MAX as u64) as u32;
+        let mut upper_hist = vec![0u32; 256];
+        if st.walk_percent > 0 {
+            upper_hist[st.walk_percent as usize] = weight;
+        }
+        let mut lower_hist = vec![0u32; 256];
+        if st.mechs.lower_kneading || st.mechs.lower_travelling {
+            lower_hist[st.mechs.lower_track as usize] = weight;
+        }
         let span = RawPhase {
             sig,
             duration_ms: dt,
-            upper_min: st.walk_percent,
-            upper_max: st.walk_percent,
-            lower_min: st.mechs.lower_track,
-            lower_max: st.mechs.lower_track,
+            upper_hist,
+            lower_hist,
             lower_knead_ms: if st.mechs.lower_kneading { dt } else { 0 },
             lower_travel_ms: if st.mechs.lower_travelling && !st.mechs.lower_kneading { dt } else { 0 },
             depth_max: st.strength_4d.min(5),
@@ -612,6 +652,7 @@ pub fn capture_to_routine(rec: &CaptureRecord) -> Routine {
             continue;
         }
 
+        let ranges;
         let (mode, title) = if let Some(upper_tech) = decode_upper_mode(p.sig.upper_mode) {
             let (lower_tech, lower_is_guess) = p.lower_technique();
             let lower_suffix = match lower_tech {
@@ -619,21 +660,18 @@ pub fn capture_to_routine(rec: &CaptureRecord) -> Routine {
                 Some(l) => format!(" + Lower {}", lower_short_name(l)),
                 None => String::new(),
             };
+            let upper_range = p.upper_range();
+            let lower_range = lower_tech.and(p.lower_range());
             let mut details = format!("4D {}", p.depth_max.min(5));
-            if p.upper_max > 0 {
-                details.push_str(&format!(
-                    " · Upper {}–{}%",
-                    LiveMechs::upper_pct(p.upper_min),
-                    LiveMechs::upper_pct(p.upper_max)
-                ));
+            if let Some(r) = upper_range {
+                let (a, b) = r.upper_pct();
+                details.push_str(&format!(" · Upper {a}–{b}%"));
             }
-            if lower_tech.is_some() && p.lower_max > 0 {
-                details.push_str(&format!(
-                    " · Lower {}–{}%",
-                    LiveMechs::lower_pct(p.lower_min),
-                    LiveMechs::lower_pct(p.lower_max)
-                ));
+            if let Some(r) = lower_range {
+                let (a, b) = r.lower_pct();
+                details.push_str(&format!(" · Lower {a}–{b}%"));
             }
+            ranges = (upper_range, lower_range);
             (
                 StepMode::Manual {
                     upper_technique: upper_tech,
@@ -660,6 +698,8 @@ pub fn capture_to_routine(rec: &CaptureRecord) -> Routine {
             foot_rollers: p.sig.foot_rollers,
             calf_rollers: p.sig.calf_rollers,
             airbags: p.airbags(),
+            upper_range: ranges.0,
+            lower_range: ranges.1,
         });
     }
 
@@ -685,6 +725,8 @@ pub fn capture_to_routine(rec: &CaptureRecord) -> Routine {
                 foot_rollers: phases[0].sig.foot_rollers,
                 calf_rollers: phases[0].sig.calf_rollers,
                 airbags: None,
+                upper_range: None,
+                lower_range: None,
             });
         }
     }
@@ -695,7 +737,7 @@ pub fn capture_to_routine(rec: &CaptureRecord) -> Routine {
         "a full-rate recording"
     };
     let desc = format!(
-        "Editable approximation from {} ({} samples, {detail}). Stages are debounced and limited to 16. The lower mech is measured, not guessed: 'Lower Knead' means its kneading motor was turning; 'Lower Tap?' means it travelled its track without kneading, where the chair does not report whether it tapped or knocked. 4D is the highest level the stage reached. Airbag zones are those that inflated during the stage. Upper/Lower percentages show where each mech worked (0% = top of its travel); stages still run on the reported focus zone, so those positions are not reproduced.",
+        "Editable approximation from {} ({} samples, {detail}). Stages are debounced and limited to 16. The lower mech is measured, not guessed: 'Lower Knead' means its kneading motor was turning; 'Lower Tap?' means it travelled its track without kneading, where the chair does not report whether it tapped or knocked. 4D is the highest level the stage reached. Airbag zones are those that inflated during the stage. Upper/Lower percentages are where each mech spent the stage (0% = top of its travel); when the routine runs, each mech is steered to that range.",
         rec.program_name, rec.sample_count,
     );
 
@@ -1030,8 +1072,10 @@ mod real_capture_tests {
             let r = capture_to_routine(&rec);
             println!("== {} ({} steps)", rec.program_name, r.steps.len());
             for s in &r.steps {
-                println!("  {:4}s {:62} air: {}", s.duration_secs, s.title,
-                    s.airbags.map(|a| a.summary()).unwrap_or_else(|| format!("all {}", s.air_all)));
+                let plan = crate::position::StageSteering::for_step(s)
+                    .map(|p| format!("{:?} / {:?}", p.upper_plan(), p.lower_plan()))
+                    .unwrap_or_else(|| "focus zone".into());
+                println!("  {:4}s {:62} steer: {}", s.duration_secs, s.title, plan);
             }
         }
     }

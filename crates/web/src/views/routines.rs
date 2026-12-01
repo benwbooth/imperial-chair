@@ -4,7 +4,7 @@ use imperial_protocol::{
     scale_step_durations_to_minutes, AppSnapshot, ClientAction, FocusZone, LowerMechTechnique,
     MassageTechnique, MassageWidth, Routine, RoutineStep, StepMode, ULTRA_IMPERIAL_AUTO_PROGRAMS,
 };
-use imperial_protocol::AirbagLevels;
+use imperial_protocol::{AirbagLevels, TrackRange};
 use leptos::prelude::*;
 
 fn blank_step(n: usize) -> RoutineStep {
@@ -26,6 +26,8 @@ fn blank_step(n: usize) -> RoutineStep {
         foot_rollers: 2,
         calf_rollers: 2,
         airbags: None,
+        upper_range: None,
+        lower_range: None,
     }
 }
 
@@ -567,6 +569,22 @@ fn RoutineViewer(
                                     Some(a) => format!("Airbags: {}", a.summary()),
                                     None => format!("Airbags {}/5", step.air_all),
                                 }}</span>
+                                {step.upper_range.map(|r| {
+                                    let (a, b) = r.upper_pct();
+                                    view! {
+                                        <span class="badge teal" title="The upper mech is steered to this part of its track (0% = neck end, 100% = bottom of its travel)">
+                                            {format!("Upper at {a}–{b}%")}
+                                        </span>
+                                    }
+                                })}
+                                {step.lower_range.map(|r| {
+                                    let (a, b) = r.lower_pct();
+                                    view! {
+                                        <span class="badge teal" title="The lower mech is steered to this part of its track (0% = top of the lower section, 100% = bottom)">
+                                            {format!("Lower at {a}–{b}%")}
+                                        </span>
+                                    }
+                                })}
                                 <span class="badge">{format!("Foot Rollers {}/3", step.foot_rollers)}</span>
                                 <span class="badge">{format!("Calf Rollers {}/3", step.calf_rollers)}</span>
                             </div>
@@ -1180,6 +1198,87 @@ fn StageCard(
                                                 step_sig.update(|s| {
                                                     if let Some(a) = s.airbags.as_mut() {
                                                         a.set(zone, v);
+                                                    }
+                                                });
+                                            }
+                                        }
+                                    />
+                                </div>
+                            </Show>
+                        }
+                    })
+                    .collect_view()}
+                {[true, false]
+                    .into_iter()
+                    .map(|upper| {
+                        let name = if upper { "Upper" } else { "Lower" };
+                        let get = move |s: &RoutineStep| if upper { s.upper_range } else { s.lower_range };
+                        let pct = move |r: TrackRange| if upper { r.upper_pct() } else { r.lower_pct() };
+                        let make = move |a: u8, b: u8| {
+                            if upper { TrackRange::upper_from_pct(a, b) } else { TrackRange::lower_from_pct(a, b) }
+                        };
+                        let set = move |s: &mut RoutineStep, r: Option<TrackRange>| {
+                            if upper { s.upper_range = r } else { s.lower_range = r }
+                        };
+                        view! {
+                            <div class="field">
+                                <label title="Where on its track this mech works during the stage">
+                                    {format!("{name} mech position")}
+                                </label>
+                                <select
+                                    class="input"
+                                    title="Focus zone: the mech follows the stage's Whole / Partial / Point setting. Steer to a range: the app moves the mech to the part of the track you choose and keeps it there. 0% is the top of its travel."
+                                    on:change=move |ev| {
+                                        let steer = event_target_value(&ev) == "range";
+                                        step_sig.update(|s| {
+                                            let cur = get(s);
+                                            if steer && cur.is_none() {
+                                                set(s, Some(make(30, 60)));
+                                            } else if !steer {
+                                                set(s, None);
+                                            }
+                                        });
+                                    }
+                                >
+                                    <option value="zone" selected=move || step_sig.with(|s| get(s).is_none())>"Focus zone"</option>
+                                    <option value="range" selected=move || step_sig.with(|s| get(s).is_some())>"Steer to a range"</option>
+                                </select>
+                            </div>
+                            <Show when=move || step_sig.with(|s| get(s).is_some())>
+                                <div class="field">
+                                    <label>{format!("{name} from (%)")}</label>
+                                    <input
+                                        class="input"
+                                        type="number"
+                                        min="0"
+                                        max="100"
+                                        title="Top of the range. 0% is the top of this mech's travel."
+                                        prop:value=move || step_sig.with(|s| get(s).map(|r| pct(r).0).unwrap_or(0).to_string())
+                                        on:input=move |ev| {
+                                            if let Ok(v) = event_target_value(&ev).parse::<u8>() {
+                                                step_sig.update(|s| {
+                                                    if let Some(r) = get(s) {
+                                                        set(s, Some(make(v.min(100), pct(r).1)));
+                                                    }
+                                                });
+                                            }
+                                        }
+                                    />
+                                </div>
+                                <div class="field">
+                                    <label>{format!("{name} to (%)")}</label>
+                                    <input
+                                        class="input"
+                                        type="number"
+                                        min="0"
+                                        max="100"
+                                        title="Bottom of the range. A narrow range holds the mech at one spot; a wide one lets it travel."
+                                        prop:value=move || step_sig.with(|s| get(s).map(|r| pct(r).1).unwrap_or(0).to_string())
+                                        on:input=move |ev| {
+                                            if let Ok(v) = event_target_value(&ev).parse::<u8>() {
+                                                step_sig.update(|s| {
+                                                    if let Some(r) = get(s) {
+                                                        set(s, Some(make(pct(r).0, v.min(100))));
                                                     }
                                                 });
                                             }

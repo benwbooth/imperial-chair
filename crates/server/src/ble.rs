@@ -42,9 +42,15 @@ pub struct ChairController {
     seq: Arc<AtomicU8>,
     active: Arc<Mutex<Option<ActiveConnection>>>,
     write_lock: Arc<Mutex<()>>,
-    /// Status poll period. Normal UI use polls gently; telemetry captures raise the rate.
-    poll_interval_ms: Arc<AtomicU64>,
+    /// Who currently needs fast status polling (bitmask of `POLL_BOOST_*`). Normal UI use
+    /// polls gently; captures and position-steered routines raise the rate.
+    poll_boost: Arc<AtomicU8>,
 }
+
+/// Fast polling requested by a telemetry capture.
+pub const POLL_BOOST_CAPTURE: u8 = 1;
+/// Fast polling requested by a routine that steers the mechs by position.
+pub const POLL_BOOST_ROUTINE: u8 = 2;
 
 /// Poll period for everyday UI use.
 pub const POLL_INTERVAL_IDLE_MS: u64 = 600;
@@ -99,20 +105,30 @@ impl ChairController {
             seq: Arc::new(AtomicU8::new(1)),
             active: Arc::new(Mutex::new(None)),
             write_lock: Arc::new(Mutex::new(())),
-            poll_interval_ms: Arc::new(AtomicU64::new(POLL_INTERVAL_IDLE_MS)),
+            poll_boost: Arc::new(AtomicU8::new(0)),
         })
     }
 
-    /// Change the status poll period (takes effect on the next poll).
-    pub fn set_poll_interval_ms(&self, ms: u64) {
-        let ms = ms.clamp(100, 2000);
-        if self.poll_interval_ms.swap(ms, Ordering::Relaxed) != ms {
-            info!("BLE status poll interval set to {ms} ms");
+    /// Ask for (or release) fast status polling on behalf of `source` (a `POLL_BOOST_*` bit).
+    /// Polling stays fast while anyone still needs it; takes effect on the next poll.
+    pub fn set_poll_boost(&self, source: u8, on: bool) {
+        let before = if on {
+            self.poll_boost.fetch_or(source, Ordering::Relaxed)
+        } else {
+            self.poll_boost.fetch_and(!source, Ordering::Relaxed)
+        };
+        let after = if on { before | source } else { before & !source };
+        if (before == 0) != (after == 0) {
+            info!("BLE status poll interval set to {} ms", self.poll_interval_ms());
         }
     }
 
     pub fn poll_interval_ms(&self) -> u64 {
-        self.poll_interval_ms.load(Ordering::Relaxed)
+        if self.poll_boost.load(Ordering::Relaxed) != 0 {
+            POLL_INTERVAL_CAPTURE_MS
+        } else {
+            POLL_INTERVAL_IDLE_MS
+        }
     }
 
     pub async fn broadcast(&self) {
