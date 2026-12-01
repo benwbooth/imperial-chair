@@ -198,3 +198,39 @@ A stage with no lower technique switches the lower mech off (its key toggles).
 Steering only runs once the chair is actually massaging. An empty chair started cold never
 leaves the body scan (see the top of this file), so testing a routine without a person needs
 a built-in started first; `steering_check.py` does that.
+
+## Querying the firmware
+
+**Contents: cannot be read back.** The update protocol (`StandardFirmwareUpgradeRunnable` in the
+vendor app) is: 0x6008 enter upgrade mode, 0x6000 jump to the bootloader, 0x6001 query state
+(bootloader or application), 0x6002 query packet length, 0x6003 erase, 0x6004 write, 0x6006
+verify, 0x6007 leave the bootloader, 0x6009 leave upgrade mode. Verify takes no arguments and
+answers only pass or fail, so it cannot be used to recover contents. None of these commands
+can be constructed by this project.
+
+**Description: every board will give one.** Frames are routed to the board named in the target
+byte. The read-only 0x5106 query, sent to each board the vendor app queries, returns its
+version (bytes 32–33), address (35), board type id (36–37) and bootloader / application
+memory ranges (40–55). `ClientAction::QueryBoardFirmware` does this; the Chair tab lists the
+answers. On this chair (2026-11-30, in standby):
+
+| Board | Addr | Version | Type id | Calls itself | Program memory |
+|---|---|---|---|---|---|
+| Main (RT_Main) | 0x01 | 1.01 | 318 | RT8801A / US047 | 0x08008000–0x0803FFFF, 224 KB |
+| Tablet (RT_UserInterface) | 0x0F | 1.30 | 3854 | UIBoard | not reported |
+| Upper mech (RT_UpCore) | 0xA4 | 2.11 | 41992 | RT52_DualCore | 0x08003000–0x0800EFFF, 48 KB |
+| Lower mech (RT_DownCore) | 0xA6 | 2.11 | 42496 | RT23_CoreDn | 0x08003000–0x0800EFFF, 48 KB |
+| Armrest keys (RT_ArmKey) | 0xAF | 1.00 | 44800 | RT8801A_QKEY_GD | 0x08003000–0x0800EFFF, 48 KB |
+| Health sensor (RT_ECG) | 0xC4 | 1.02 | 50177 | JF_GD | 0x08004000–0x0800FFFF, 48 KB |
+
+0xA2 (upper leg unit) did not answer. The mech boards are small motor controllers with generic
+names, so the built-in program tables almost certainly sit in the main board's 224 KB.
+
+**Vendor server: nothing for any of these.** Queried the way the vendor app would for each
+board (product_model RT8801A, the board's name, type id and check code, check_version 1.01):
+`data: null` every time.
+
+**Not tried: asking a mech board for live status.** The vendor app only ever sends individual
+boards the 0x5106 info query, the 0x6001 state query and update commands. Whether a mech
+board answers a status poll addressed to it, and whether its answer would include the
+percussion motor, is unknown; any such request is a guess sent to a motor controller.
