@@ -52,6 +52,68 @@ pub fn ManualView(snapshot: ReadSignal<AppSnapshot>) -> impl IntoView {
                     </div>
                 </div>
 
+                <div title="Live from the chair: where each back mechanism is on its track, and whether its kneading motor is turning.">
+                    {[("Upper mech", true), ("Lower mech", false)]
+                        .into_iter()
+                        .map(|(label, upper)| {
+                            let pct = move || {
+                                let m = status().mechs;
+                                if upper { m.upper_track_pct() } else { m.lower_track_pct() }
+                            };
+                            view! {
+                                <div class="zone-row">
+                                    <div class="row-between">
+                                        <span style="font-size:0.84rem;font-weight:600">{label}</span>
+                                        <span style="display:flex;gap:6px;align-items:center">
+                                            <Show when=move || {
+                                                let m = status().mechs;
+                                                if upper { m.upper_kneading } else { m.lower_kneading }
+                                            }>
+                                                <span class="badge teal" title="Its kneading motor is turning right now">"● kneading"</span>
+                                            </Show>
+                                            <Show when=move || {
+                                                let m = status().mechs;
+                                                if upper { m.upper_travelling } else { m.lower_travelling }
+                                            }>
+                                                <span class="badge accent" title="It is moving along its track right now">"↕ travelling"</span>
+                                            </Show>
+                                            <span
+                                                class="badge"
+                                                title=if upper {
+                                                    "Position on its track: 0% is the neck end, 100% the bottom of its travel"
+                                                } else {
+                                                    "Position on its track: 0% is the top of the lower section, 100% the bottom"
+                                                }
+                                            >
+                                                {move || format!("{}%", pct())}
+                                            </span>
+                                        </span>
+                                    </div>
+                                    <div class="progress-track sm">
+                                        <div class="progress-fill" style=move || format!("width:{}%", pct())></div>
+                                    </div>
+                                </div>
+                            }
+                        })
+                        .collect_view()}
+                    <div class="zone-row">
+                        <div class="row-between">
+                            <span style="font-size:0.84rem;font-weight:600">"Recline"</span>
+                            <span style="display:flex;gap:6px;align-items:center">
+                                <span class="badge" title="Backrest: 0% upright, 100% fully reclined">
+                                    {move || format!("Backrest {}%", status().mechs.backrest.min(200) / 2)}
+                                </span>
+                                <span class="badge" title="Legrest: 0% down, 100% fully raised">
+                                    {move || format!("Legrest {}%", status().mechs.legrest.min(200) / 2)}
+                                </span>
+                            </span>
+                        </div>
+                        <div class="card-sub">
+                            "The chair reports kneading and position for each mech. It does not report tapping or knocking."
+                        </div>
+                    </div>
+                </div>
+
                 <div class="seg-row">
                     {[
                         (MechSelector::Upper, "Upper Mech"),

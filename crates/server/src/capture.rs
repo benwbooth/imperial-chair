@@ -5,7 +5,7 @@ use imperial_protocol::{
     auto_program_display_name, bytes_to_hex, capture_to_routine, count_detected_phases,
     finalize_unmapped_map, is_builtin_routine_id, record_unmapped_bytes, CaptureRecord,
     AirbagZone, CaptureRunState, CaptureSegment, CapturedFrame, ChairCommand, ChairStatus,
-    HeatZone, LowerMechTechnique, MassageTechnique, PhaseSignature, RawFrame,
+    HeatZone, PhaseSignature, RawFrame,
 };
 use crate::ble::{POLL_INTERVAL_CAPTURE_MS, POLL_INTERVAL_IDLE_MS};
 use std::collections::BTreeMap;
@@ -705,18 +705,15 @@ impl CaptureEngine {
         Ok(())
     }
 
-    /// Telemetry-map probe: fires one airbag zone / lower-mech technique at a time and records
-    /// every status frame with a label per step, so the undocumented live bytes (9–11, 48–51,
-    /// 68–79) can be matched to the hardware that moved. Takes ~11 minutes.
+    /// Airbag-map probe: fires one airbag zone at a time and records every status frame with a
+    /// label per step, so the live valve bytes (68–71) can be matched to the zone that moved.
+    /// Takes ~7 minutes. Airbags run without a massage session, so this needs no body scan.
+    ///
+    /// Mech behaviour cannot be probed this way: a technique selected right after power-on
+    /// leaves an empty chair in its scan state. Use `scripts/probes/track_probe.py`, which
+    /// first lets a built-in program finish the scan (see `docs/status-frame.md`).
     pub async fn start_probe(self: &Arc<Self>) -> Result<(), String> {
-        self.start_probe_plan(probe_plan(), "Telemetry map probe").await
-    }
-
-    /// Lower-mech probe: each lower technique alone at two speeds, then a power cycle so the
-    /// lower mech is really stopped, then upper techniques alone. Looks for bytes that only
-    /// respond to the lower mech. Takes ~12 minutes.
-    pub async fn start_lower_probe(self: &Arc<Self>) -> Result<(), String> {
-        self.start_probe_plan(lower_mech_probe_plan(), "Lower-mech probe").await
+        self.start_probe_plan(probe_plan(), "Airbag map probe").await
     }
 
     async fn start_probe_plan(self: &Arc<Self>, plan: Vec<ProbeStep>, name: &'static str) -> Result<(), String> {
@@ -977,8 +974,8 @@ struct ProbeStep {
     end: Vec<ChairCommand>,
 }
 
-/// Ordered telemetry-map probe: idle baseline, each airbag zone alone, all airbags, each lower
-/// technique alone, then an upper-only reference. Every action step is followed by a short settle.
+/// Airbag-map probe: idle baseline, then each airbag zone alone and all zones together, each
+/// followed by a short settle.
 fn probe_plan() -> Vec<ProbeStep> {
     let mut plan = vec![ProbeStep {
         label: "Baseline (powered on, idle)".into(),
@@ -1013,95 +1010,6 @@ fn probe_plan() -> Vec<ProbeStep> {
             end: vec![ChairCommand::AirbagToggle { zone, on: false }],
         });
         plan.push(settle(&label));
-    }
-    let lowers = [
-        (LowerMechTechnique::Knead, "Knead"),
-        (LowerMechTechnique::Tap, "Tap"),
-        (LowerMechTechnique::Knock, "Knock"),
-        (LowerMechTechnique::Sync, "Sync"),
-    ];
-    for (technique, name) in lowers {
-        plan.push(ProbeStep {
-            label: format!("Lower mech: {name}"),
-            start: vec![ChairCommand::LowerTechnique { technique }],
-            hold_secs: 40,
-            end: vec![],
-        });
-    }
-    plan.push(ProbeStep {
-        label: "Pause (mechs stopped)".into(),
-        start: vec![ChairCommand::Pause { paused: true }],
-        hold_secs: 10,
-        end: vec![ChairCommand::Pause { paused: false }],
-    });
-    plan.push(ProbeStep {
-        label: "Upper mech: Knead (reference)".into(),
-        start: vec![ChairCommand::UpperTechnique { technique: MassageTechnique::Knead }],
-        hold_secs: 40,
-        end: vec![],
-    });
-    plan
-}
-
-/// Lower mech alone (two speeds per technique), power cycle to stop it, then upper alone.
-/// The first probe's "upper reference" still had the lower mech selected (byte 19 stayed 5).
-fn lower_mech_probe_plan() -> Vec<ProbeStep> {
-    use imperial_protocol::MechSelector;
-    let mut plan = vec![ProbeStep {
-        label: "Baseline (powered on, idle)".into(),
-        start: vec![ChairCommand::Power { on: true }],
-        hold_secs: 15,
-        end: vec![],
-    }];
-    let lowers = [
-        (LowerMechTechnique::Knead, "Knead"),
-        (LowerMechTechnique::Tap, "Tap"),
-        (LowerMechTechnique::Knock, "Knock"),
-        (LowerMechTechnique::Sync, "Sync"),
-    ];
-    for (technique, name) in lowers {
-        for level in [1u8, 5] {
-            plan.push(ProbeStep {
-                label: format!("Lower only: {name} speed {level}"),
-                start: vec![
-                    ChairCommand::LowerTechnique { technique },
-                    ChairCommand::Speed { mech: MechSelector::Lower, level },
-                ],
-                hold_secs: 35,
-                end: vec![],
-            });
-        }
-    }
-    plan.push(ProbeStep {
-        label: "Power off (lower mech stops, chair resets)".into(),
-        start: vec![ChairCommand::Power { on: false }],
-        hold_secs: 45,
-        end: vec![],
-    });
-    plan.push(ProbeStep {
-        label: "Baseline 2 (powered on, idle)".into(),
-        start: vec![ChairCommand::Power { on: true }],
-        hold_secs: 15,
-        end: vec![],
-    });
-    let uppers = [
-        (MassageTechnique::Knead, "Knead"),
-        (MassageTechnique::Tap, "Tap"),
-        (MassageTechnique::Knock, "Knock"),
-        (MassageTechnique::Shiatsu, "Shiatsu"),
-    ];
-    for (technique, name) in uppers {
-        for level in [1u8, 5] {
-            plan.push(ProbeStep {
-                label: format!("Upper only: {name} speed {level}"),
-                start: vec![
-                    ChairCommand::UpperTechnique { technique },
-                    ChairCommand::Speed { mech: MechSelector::Upper, level },
-                ],
-                hold_secs: 35,
-                end: vec![],
-            });
-        }
     }
     plan
 }

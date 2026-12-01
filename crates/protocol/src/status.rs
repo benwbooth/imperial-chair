@@ -80,6 +80,121 @@ impl LiveAirbags {
     }
 }
 
+/// Live state of the two back mechanisms and the recline, from status bytes 8–11 and 28–29.
+///
+/// Mapped 2026-11-30 from clean sessions recorded *after* the body scan (status byte 27 & 7
+/// == 0): upper-only kneading moves byte 8 and turns byte 28 while 9 and 29 hold still, and
+/// lower-only does the reverse. The vendor phone app only reads byte 8 ("walk percent").
+/// Earlier probes missed this because a technique selected right after power-on leaves an
+/// empty chair in the scan state, where both mechs run the same scan choreography.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveMechs {
+    /// Upper mech position on the track (byte 8): ~65 at the neck end, up to ~250 at the
+    /// bottom of its travel.
+    pub upper_track: u8,
+    /// Lower mech position on its own track section (byte 9): 0 at the top, up to ~119.
+    pub lower_track: u8,
+    /// Kneading-motor angle of each mech (bytes 28 / 29): 0..=80 per turn, changing only
+    /// while that motor turns. Tapping and knocking use a different motor that is not reported.
+    pub upper_knead_angle: u8,
+    pub lower_knead_angle: u8,
+    /// Backrest recline (byte 10): 0 upright .. 200 fully reclined.
+    pub backrest: u8,
+    /// Legrest (byte 11): 0 down .. 200 fully raised.
+    pub legrest: u8,
+    /// Filled in by [`MechMotionTracker`]: the kneading motor turned / the mech travelled
+    /// within the tracker's hold time.
+    #[serde(default)]
+    pub upper_kneading: bool,
+    #[serde(default)]
+    pub lower_kneading: bool,
+    #[serde(default)]
+    pub upper_travelling: bool,
+    #[serde(default)]
+    pub lower_travelling: bool,
+}
+
+impl LiveMechs {
+    pub const UPPER_TRACK_TOP: u8 = 65;
+    pub const UPPER_TRACK_BOTTOM: u8 = 250;
+    pub const LOWER_TRACK_BOTTOM: u8 = 119;
+
+    pub fn decode(data: &[u8]) -> Self {
+        if data.len() < 30 {
+            return Self::default();
+        }
+        Self {
+            upper_track: data[8],
+            lower_track: data[9],
+            upper_knead_angle: data[28],
+            lower_knead_angle: data[29],
+            backrest: data[10],
+            legrest: data[11],
+            ..Self::default()
+        }
+    }
+
+    /// Upper mech position as 0 (neck end) ..= 100 (bottom of its travel).
+    pub fn upper_track_pct(&self) -> u8 {
+        Self::upper_pct(self.upper_track)
+    }
+
+    /// Lower mech position as 0 (top of its section) ..= 100 (bottom).
+    pub fn lower_track_pct(&self) -> u8 {
+        Self::lower_pct(self.lower_track)
+    }
+
+    pub fn upper_pct(raw: u8) -> u8 {
+        let span = (Self::UPPER_TRACK_BOTTOM - Self::UPPER_TRACK_TOP) as u32;
+        (((raw.clamp(Self::UPPER_TRACK_TOP, Self::UPPER_TRACK_BOTTOM) - Self::UPPER_TRACK_TOP) as u32 * 100 + span / 2) / span) as u8
+    }
+
+    pub fn lower_pct(raw: u8) -> u8 {
+        let span = Self::LOWER_TRACK_BOTTOM as u32;
+        ((raw.min(Self::LOWER_TRACK_BOTTOM) as u32 * 100 + span / 2) / span) as u8
+    }
+}
+
+/// Turns successive statuses into "is it moving right now" flags: a kneading motor counts as
+/// turning, and a mech as travelling, while its value changed within `hold_ms`.
+#[derive(Debug, Clone)]
+pub struct MechMotionTracker {
+    hold_ms: u64,
+    prev: Option<LiveMechs>,
+    last_change: [Option<u64>; 4],
+}
+
+impl MechMotionTracker {
+    /// `hold_ms` should exceed the sampling gap: ~1500 for live 150–600 ms polling, longer for
+    /// sparse recordings.
+    pub fn new(hold_ms: u64) -> Self {
+        Self { hold_ms, prev: None, last_change: [None; 4] }
+    }
+
+    pub fn update(&mut self, t_ms: u64, status: &mut ChairStatus) {
+        let cur = status.mechs;
+        if let Some(prev) = self.prev {
+            let changed = [
+                cur.upper_knead_angle != prev.upper_knead_angle,
+                cur.lower_knead_angle != prev.lower_knead_angle,
+                cur.upper_track != prev.upper_track,
+                cur.lower_track != prev.lower_track,
+            ];
+            for (slot, changed) in self.last_change.iter_mut().zip(changed) {
+                if changed {
+                    *slot = Some(t_ms);
+                }
+            }
+        }
+        self.prev = Some(cur);
+        let recent = |slot: Option<u64>| slot.map(|t| t_ms.saturating_sub(t) <= self.hold_ms).unwrap_or(false);
+        status.mechs.upper_kneading = recent(self.last_change[0]);
+        status.mechs.lower_kneading = recent(self.last_change[1]);
+        status.mechs.upper_travelling = recent(self.last_change[2]);
+        status.mechs.lower_travelling = recent(self.last_change[3]);
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChairStatus {
     /// Raw running state from byte 24 (`0=standby, 1=resetting, 2=running, 3=idle/ready`).
@@ -131,6 +246,9 @@ pub struct ChairStatus {
     /// Airbag zones inflating right now (live, unlike the `air_*_level` settings).
     #[serde(default)]
     pub air_live: LiveAirbags,
+    /// Live position and kneading-motor state of each back mechanism, plus recline.
+    #[serde(default)]
+    pub mechs: LiveMechs,
 }
 
 impl ChairStatus {
@@ -185,7 +303,10 @@ impl ChairStatus {
         let child_lock_a = ((data[25] >> 3) & 1) != 0;
 
         let shoulder_scanning = data[27] & 0x07;
-        let strength_4d = (data[28] >> 5) & 0x07;
+        // The 4D level lives in byte 44 bits 3–5: it follows the 4D key exactly (probe,
+        // 2026-11-30) and built-ins vary it live. The vendor parser reads byte 28 >> 5 as "4D
+        // strength", but on the RT8801A byte 28 is the upper kneading-motor angle.
+        let strength_4d = (data[44] >> 3) & 0x07;
 
         let zero_gravity = data[32] & 0x03;
         let rocking_chair = ((data[33] >> 6) & 1) != 0;
@@ -285,6 +406,7 @@ impl ChairStatus {
             shoulder_scanning,
             pinch,
             air_live: LiveAirbags::decode(data),
+            mechs: LiveMechs::decode(data),
         })
     }
 
@@ -428,5 +550,49 @@ mod live_airbag_tests {
         d[70] = 0x10;
         d[68] = 0x20;
         assert!(LiveAirbags::decode(&d).back && LiveAirbags::decode(&d).calf_leg);
+    }
+}
+
+#[cfg(test)]
+mod live_mech_tests {
+    use super::*;
+
+    fn status(upper_track: u8, lower_track: u8, upper_angle: u8, lower_angle: u8) -> ChairStatus {
+        let mut d = [0u8; 128];
+        d[8] = upper_track;
+        d[9] = lower_track;
+        d[28] = upper_angle;
+        d[29] = lower_angle;
+        d[10] = 69;
+        d[11] = 200;
+        ChairStatus::decode_standard_payload(&d).unwrap()
+    }
+
+    #[test]
+    fn decodes_positions_and_tracks_which_mech_is_kneading() {
+        let st = status(169, 40, 26, 38);
+        assert_eq!((st.mechs.upper_track, st.mechs.lower_track), (169, 40));
+        assert_eq!((st.mechs.backrest, st.mechs.legrest), (69, 200));
+        assert_eq!(LiveMechs::upper_pct(65), 0);
+        assert_eq!(LiveMechs::upper_pct(250), 100);
+        assert_eq!(LiveMechs::lower_pct(119), 100);
+
+        // Upper-only knead as recorded on the chair: byte 28 turns, byte 29 holds at 38.
+        let mut tracker = MechMotionTracker::new(1500);
+        let mut flags = Vec::new();
+        for (i, angle) in [26u8, 30, 34, 38, 42].into_iter().enumerate() {
+            let mut st = status(169 - i as u8, 40, angle, 38);
+            tracker.update(i as u64 * 180, &mut st);
+            flags.push(st.mechs);
+        }
+        assert!(!flags[0].upper_kneading, "first sample has nothing to compare with");
+        let last = flags[4];
+        assert!(last.upper_kneading && last.upper_travelling);
+        assert!(!last.lower_kneading && !last.lower_travelling);
+
+        // Motor stops: the flag drops once the hold time passes.
+        let mut st = status(165, 40, 42, 38);
+        tracker.update(4 * 180 + 2000, &mut st);
+        assert!(!st.mechs.upper_kneading);
     }
 }

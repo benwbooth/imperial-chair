@@ -7,7 +7,8 @@ use futures::StreamExt;
 use imperial_protocol::{
     build_base_info_query, build_key_command, build_status_poll, build_version_query,
     bytes_to_hex, decode_base_info, decode_board_versions, AppSnapshot, BleConnectionState,
-    BleDeviceInfo, BleLinkQuality, ChairCommand, ChairStatus, FrameReassembler, RawPacketEntry,
+    BleDeviceInfo, BleLinkQuality, ChairCommand, ChairStatus, FrameReassembler, MechMotionTracker,
+    RawPacketEntry,
     CMD_ALL_VERSIONS, CMD_BASE_INFO, CMD_STANDARD, FORBIDDEN_OTA_SERVICE_UUID, LOCAL_BLE,
     MANUFACTURER_COMPANY_ID, MANUFACTURER_MAGIC, NOTIFY_CHAR_UUID, SERVICE_UUID, WRITE_CHAR_UUID,
 };
@@ -410,6 +411,8 @@ impl ChairController {
         let notify_task = tokio::spawn(async move {
             let mut reassembler = FrameReassembler::new();
             let mut last_telemetry_broadcast_ms: u64 = 0;
+            // Marks each mech as kneading / travelling while its motor angle or position changes.
+            let mut mech_tracker = MechMotionTracker::new(1500);
             while let Some(data) = notif_stream.next().await {
                 let frames = reassembler.push(&data.value);
                 for frame in frames {
@@ -422,7 +425,8 @@ impl ChairController {
                         && rx_now.saturating_sub(last_telemetry_broadcast_ms) < TELEMETRY_BROADCAST_MIN_MS
                     {
                         // Recorders still get every frame; only the UI snapshot push is throttled.
-                        if let Some(status) = ChairStatus::decode_standard_payload(&frame.payload) {
+                        if let Some(mut status) = ChairStatus::decode_standard_payload(&frame.payload) {
+                            mech_tracker.update(rx_now, &mut status);
                             let _ = ctrl_notify
                                 .telemetry_tx
                                 .send((status.clone(), frame.payload.clone()));
@@ -437,7 +441,8 @@ impl ChairController {
                     }
                     match frame.cmd {
                         CMD_STANDARD => {
-                            if let Some(status) = ChairStatus::decode_standard_payload(&frame.payload) {
+                            if let Some(mut status) = ChairStatus::decode_standard_payload(&frame.payload) {
+                                mech_tracker.update(rx_now, &mut status);
                                 let _ = ctrl_notify
                                     .telemetry_tx
                                     .send((status.clone(), frame.payload.clone()));

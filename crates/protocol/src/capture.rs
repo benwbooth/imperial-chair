@@ -6,7 +6,7 @@ use crate::commands::{
     FocusZone, LowerMechTechnique, MassageTechnique, MassageWidth, ULTRA_IMPERIAL_AUTO_PROGRAMS,
 };
 use crate::routine::{AirbagLevels, Routine, RoutineStep, StepMode};
-use crate::status::{ChairStatus, LiveAirbags};
+use crate::status::{ChairStatus, LiveMechs, MechMotionTracker};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -269,14 +269,26 @@ fn effective_air_level(st: &ChairStatus) -> u8 {
     st.air_all_level.min(5)
 }
 
+/// Measured lower-mech activity (built-in programs never report the lower technique).
+pub const LOWER_IDLE: u8 = 0;
+/// Its kneading motor is turning (knead or sync).
+pub const LOWER_KNEADING: u8 = 1;
+/// It is travelling its track with the kneading motor still (tap, knock or repositioning).
+pub const LOWER_TRAVELLING: u8 = 2;
+
+/// The settings that define a stage. Live values that change every frame (kneading-motor
+/// angle, knead-arm width while kneading, 4D depth) are deliberately left out: including them
+/// used to split every kneading stretch into sub-second spans that then merged into the
+/// wrong neighbour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PhaseSignature {
     pub upper_mode: u8,
+    /// Lower technique as reported by the chair (manual sessions only).
     pub lower_mode: u8,
+    /// [`LOWER_IDLE`], [`LOWER_KNEADING`] or [`LOWER_TRAVELLING`], from the motion flags.
+    pub lower_activity: u8,
     pub focus_zone: u8,
-    pub width: u8,
     pub speed: u8,
-    pub strength_4d: u8,
     pub zero_gravity: u8,
     pub heat_back: u8,
     pub heat_foot: u8,
@@ -287,13 +299,19 @@ pub struct PhaseSignature {
 
 impl PhaseSignature {
     pub fn from_status(st: &ChairStatus) -> Self {
+        let lower_activity = if st.mechs.lower_kneading {
+            LOWER_KNEADING
+        } else if st.mechs.lower_travelling {
+            LOWER_TRAVELLING
+        } else {
+            LOWER_IDLE
+        };
         Self {
             upper_mode: st.upper_manual_mode,
             lower_mode: st.lower_manual_mode,
+            lower_activity,
             focus_zone: st.upper_focus_zone,
-            width: st.width_level,
             speed: st.upper_speed,
-            strength_4d: st.strength_4d,
             zero_gravity: st.zero_gravity.min(2),
             heat_back: st.heat_back.max(st.heat_all).min(3),
             heat_foot: st.heat_foot.min(3),
@@ -304,17 +322,81 @@ impl PhaseSignature {
     }
 }
 
+/// How long a motor counts as still turning after its last observed change. Full-rate
+/// captures sample every ~180 ms; older captures saved a frame at most every ~5 s.
+const DENSE_HOLD_MS: u64 = 2_500;
+const SPARSE_HOLD_MS: u64 = 6_500;
+
+struct Sample {
+    t_ms: u64,
+    st: ChairStatus,
+}
+
+fn track_motion(samples: &mut [Sample], hold_ms: u64) {
+    let mut tracker = MechMotionTracker::new(hold_ms);
+    for s in samples {
+        tracker.update(s.t_ms, &mut s.st);
+    }
+}
+
+/// Deduplicated frames as samples, re-decoded from their stored payload so fields added since
+/// the recording (live airbags, mech positions, the corrected 4D level) are filled in.
+fn frame_samples(frames: &[CapturedFrame]) -> Vec<Sample> {
+    let mut out: Vec<Sample> = frames
+        .iter()
+        .map(|f| {
+            let bytes: Vec<u8> = f
+                .raw_hex
+                .split_whitespace()
+                .filter_map(|h| u8::from_str_radix(h, 16).ok())
+                .collect();
+            let st = ChairStatus::decode_standard_payload(&bytes).unwrap_or_else(|| f.status.clone());
+            Sample { t_ms: f.t_ms, st }
+        })
+        .collect();
+    track_motion(&mut out, SPARSE_HOLD_MS);
+    out
+}
+
+/// Every raw frame when the capture kept them, otherwise its deduplicated frames.
+fn capture_samples(rec: &CaptureRecord) -> Vec<Sample> {
+    if rec.raw_frames.is_empty() {
+        return frame_samples(&rec.frames);
+    }
+    let mut out: Vec<Sample> = rec
+        .raw_frames
+        .iter()
+        .filter_map(|f| {
+            ChairStatus::decode_standard_payload(&f.bytes()).map(|st| Sample { t_ms: f.t_ms(), st })
+        })
+        .collect();
+    track_motion(&mut out, DENSE_HOLD_MS);
+    out
+}
+
 /// Counts distinct debounced phases currently observed in a list of frames.
 pub fn count_detected_phases(frames: &[CapturedFrame]) -> usize {
-    build_raw_phases(frames, &[]).len()
+    build_raw_phases(&frame_samples(frames)).len()
 }
 
 struct RawPhase {
     sig: PhaseSignature,
     duration_ms: u64,
-    min_walk: u8,
-    max_walk: u8,
-    /// Live-airbag samples in this phase where each zone was inflating, and total samples.
+    /// Upper / lower mech track positions seen (raw status bytes 8 and 9).
+    upper_min: u8,
+    upper_max: u8,
+    lower_min: u8,
+    lower_max: u8,
+    /// Time the lower kneading motor was turning, and time the lower mech travelled without it.
+    lower_knead_ms: u64,
+    lower_travel_ms: u64,
+    /// Highest 4D level seen. Built-ins vary it; the 4D key sets the ceiling, so the peak is
+    /// what reproduces the stage.
+    depth_max: u8,
+    /// Time at each knead-arm width (codes 1–3) while the upper kneading motor was still;
+    /// while it turns the width just cycles.
+    width_ms: [u64; 4],
+    /// Samples in this phase where each airbag zone was inflating, and total samples.
     air_on: [u32; 5],
     air_n: u32,
     /// Configured pressure per zone (shoulder, back, hips, calf/leg, foot) at phase start.
@@ -324,8 +406,16 @@ struct RawPhase {
 impl RawPhase {
     fn absorb(&mut self, other: &RawPhase) {
         self.duration_ms += other.duration_ms;
-        self.min_walk = self.min_walk.min(other.min_walk);
-        self.max_walk = self.max_walk.max(other.max_walk);
+        self.upper_min = self.upper_min.min(other.upper_min);
+        self.upper_max = self.upper_max.max(other.upper_max);
+        self.lower_min = self.lower_min.min(other.lower_min);
+        self.lower_max = self.lower_max.max(other.lower_max);
+        self.lower_knead_ms += other.lower_knead_ms;
+        self.lower_travel_ms += other.lower_travel_ms;
+        self.depth_max = self.depth_max.max(other.depth_max);
+        for w in 0..4 {
+            self.width_ms[w] += other.width_ms[w];
+        }
         for z in 0..5 {
             self.air_on[z] += other.air_on[z];
         }
@@ -352,33 +442,37 @@ impl RawPhase {
             foot: lvl(4),
         })
     }
-}
 
-/// Time-ordered live-airbag samples: every raw frame when the capture kept them, otherwise
-/// the raw payload stored with each (deduplicated) frame of older captures.
-fn airbag_samples(rec: &CaptureRecord) -> Vec<(u64, [bool; 5])> {
-    if !rec.raw_frames.is_empty() {
-        return rec
-            .raw_frames
-            .iter()
-            .map(|f| (f.t_ms(), LiveAirbags::decode(&f.bytes()).as_array()))
-            .collect();
+    /// The lower technique for this phase, and whether it is a guess. The chair's own report
+    /// wins (manual sessions). Otherwise it is measured: a turning kneading motor is Knead;
+    /// travel without it is reported as Tap but flagged, because the percussion motor is not
+    /// in the status frame and tap and knock look the same.
+    fn lower_technique(&self) -> (Option<LowerMechTechnique>, bool) {
+        if let Some(t) = decode_lower_mode(self.sig.lower_mode) {
+            return (Some(t), false);
+        }
+        let d = self.duration_ms.max(1);
+        if self.lower_knead_ms * 4 >= d {
+            (Some(LowerMechTechnique::Knead), false)
+        } else if self.lower_travel_ms * 4 >= d {
+            (Some(LowerMechTechnique::Tap), true)
+        } else {
+            (None, false)
+        }
     }
-    rec.frames
-        .iter()
-        .filter_map(|f| {
-            let bytes: Vec<u8> = f
-                .raw_hex
-                .split_whitespace()
-                .filter_map(|h| u8::from_str_radix(h, 16).ok())
-                .collect();
-            (bytes.len() >= 72).then(|| (f.t_ms, LiveAirbags::decode(&bytes).as_array()))
-        })
-        .collect()
+
+    fn width(&self) -> MassageWidth {
+        let best = (1..=3).max_by_key(|&w| self.width_ms[w]).unwrap_or(2);
+        if self.width_ms[best] == 0 {
+            MassageWidth::Medium
+        } else {
+            decode_width(best as u8)
+        }
+    }
 }
 
-fn build_raw_phases(frames: &[CapturedFrame], air: &[(u64, [bool; 5])]) -> Vec<RawPhase> {
-    if frames.is_empty() {
+fn build_raw_phases(samples: &[Sample]) -> Vec<RawPhase> {
+    if samples.is_empty() {
         return Vec::new();
     }
 
@@ -386,8 +480,8 @@ fn build_raw_phases(frames: &[CapturedFrame], air: &[(u64, [bool; 5])]) -> Vec<R
     // so extracted routine stages start cleanly at massage time 00:00.
     // On RT8801A, running_state is 2 or 3 during active massage (0=standby, 1=resetting).
     let mut spans: Vec<RawPhase> = Vec::new();
-    for i in 0..frames.len() {
-        let st = &frames[i].status;
+    for i in 0..samples.len() {
+        let st = &samples[i].st;
         if !st.powered_on || st.paused {
             continue;
         }
@@ -395,31 +489,32 @@ fn build_raw_phases(frames: &[CapturedFrame], air: &[(u64, [bool; 5])]) -> Vec<R
             continue;
         }
         let sig = PhaseSignature::from_status(st);
-        let dt = if i + 1 < frames.len() {
-            frames[i + 1]
+        let dt = if i + 1 < samples.len() {
+            samples[i + 1]
                 .t_ms
-                .saturating_sub(frames[i].t_ms)
+                .saturating_sub(samples[i].t_ms)
                 .min(15_000)
         } else {
             600
         };
-        // Airbag samples recorded between this frame and the next.
-        let t0 = frames[i].t_ms;
-        let lo = air.partition_point(|s| s.0 < t0);
-        let hi = air.partition_point(|s| s.0 < t0 + dt.max(1));
-        let mut air_on = [0u32; 5];
-        for s in &air[lo..hi] {
-            for z in 0..5 {
-                air_on[z] += s.1[z] as u32;
-            }
+        let mut width_ms = [0u64; 4];
+        if !st.mechs.upper_kneading && (1..=3).contains(&st.width_level) {
+            width_ms[st.width_level as usize] = dt;
         }
+        let air = st.air_live.as_array();
         let span = RawPhase {
             sig,
             duration_ms: dt,
-            min_walk: st.walk_percent,
-            max_walk: st.walk_percent,
-            air_on,
-            air_n: (hi - lo) as u32,
+            upper_min: st.walk_percent,
+            upper_max: st.walk_percent,
+            lower_min: st.mechs.lower_track,
+            lower_max: st.mechs.lower_track,
+            lower_knead_ms: if st.mechs.lower_kneading { dt } else { 0 },
+            lower_travel_ms: if st.mechs.lower_travelling && !st.mechs.lower_kneading { dt } else { 0 },
+            depth_max: st.strength_4d.min(5),
+            width_ms,
+            air_on: [air[0] as u32, air[1] as u32, air[2] as u32, air[3] as u32, air[4] as u32],
+            air_n: 1,
             air_levels: [
                 st.air_shoulder_level,
                 st.air_back_level,
@@ -480,34 +575,6 @@ fn lower_short_name(t: LowerMechTechnique) -> &'static str {
     }
 }
 
-/// Built-in programs never report their lower-mech technique (byte 19 stays 0), and no live
-/// telemetry separates the lower mech from the upper (lower-mech probe, 2026-11-30). This fills
-/// it in from the owner's manual program descriptions (pp. 12–13):
-/// - Neck & Shoulder targets neck, shoulders and upper back only → lower mech off.
-/// - Night ("mild") and Rest & Restore ("light kneading on the back, waist and hips") → Knead.
-/// - Everything else uses both mechs "in choreographed rhythm" (Syner-D, p. 14) → the lower
-///   mech mirrors the stage's upper technique family.
-pub fn infer_lower_from_manual(program_id: u8, upper: MassageTechnique) -> Option<LowerMechTechnique> {
-    match program_id {
-        0 | 3 => None,
-        9 | 10 => Some(LowerMechTechnique::Knead),
-        _ => Some(match upper {
-            MassageTechnique::Tap | MassageTechnique::TappingRhythm | MassageTechnique::TappingVariable => {
-                LowerMechTechnique::Tap
-            }
-            MassageTechnique::Knock => LowerMechTechnique::Knock,
-            MassageTechnique::Sync => LowerMechTechnique::Sync,
-            MassageTechnique::Knead
-            | MassageTechnique::KneadReverse
-            | MassageTechnique::KneadRub
-            | MassageTechnique::Shiatsu
-            | MassageTechnique::Shiatsu4D
-            | MassageTechnique::Tuina
-            | MassageTechnique::BoneRelax => LowerMechTechnique::Knead,
-        }),
-    }
-}
-
 fn tech_short_name(t: MassageTechnique) -> &'static str {
     match t {
         MassageTechnique::Knead => "Knead",
@@ -527,8 +594,8 @@ fn tech_short_name(t: MassageTechnique) -> &'static str {
 
 /// Transforms a captured telemetry log into an editable Custom Routine.
 pub fn capture_to_routine(rec: &CaptureRecord) -> Routine {
-    let air = airbag_samples(rec);
-    let phases = build_raw_phases(&rec.frames, &air);
+    let samples = capture_samples(rec);
+    let phases = build_raw_phases(&samples);
     // Each recording gets its own copy; never replace another recording or a built-in.
     let routine_id = format!("captured-{}", rec.id);
 
@@ -544,43 +611,39 @@ pub fn capture_to_routine(rec: &CaptureRecord) -> Routine {
         if duration_secs == 0 {
             continue;
         }
-        let walk_suffix = if p.max_walk <= 100 && p.min_walk <= 100 && p.max_walk > 0 {
-            format!(" · Track {}–{}%", p.min_walk, p.max_walk)
-        } else {
-            String::new()
-        };
 
         let (mode, title) = if let Some(upper_tech) = decode_upper_mode(p.sig.upper_mode) {
-            let reported_lower = decode_lower_mode(p.sig.lower_mode);
-            let inferred_lower = if reported_lower.is_none() {
-                infer_lower_from_manual(rec.program_id, upper_tech)
-            } else {
-                None
+            let (lower_tech, lower_is_guess) = p.lower_technique();
+            let lower_suffix = match lower_tech {
+                Some(l) if lower_is_guess => format!(" + Lower {}?", lower_short_name(l)),
+                Some(l) => format!(" + Lower {}", lower_short_name(l)),
+                None => String::new(),
             };
-            let lower_tech = reported_lower.or(inferred_lower);
-            let lower_suffix = match (reported_lower, inferred_lower) {
-                (Some(l), _) => format!(" + Lower {}", lower_short_name(l)),
-                (None, Some(l)) => format!(" + Lower {} (inferred)", lower_short_name(l)),
-                _ => String::new(),
-            };
-            let zone = decode_focus_zone(p.sig.focus_zone);
-            let width = decode_width(p.sig.width);
-            let speed = p.sig.speed.clamp(1, 5);
-            let strength_4d = p.sig.strength_4d.min(5);
+            let mut details = format!("4D {}", p.depth_max.min(5));
+            if p.upper_max > 0 {
+                details.push_str(&format!(
+                    " · Upper {}–{}%",
+                    LiveMechs::upper_pct(p.upper_min),
+                    LiveMechs::upper_pct(p.upper_max)
+                ));
+            }
+            if lower_tech.is_some() && p.lower_max > 0 {
+                details.push_str(&format!(
+                    " · Lower {}–{}%",
+                    LiveMechs::lower_pct(p.lower_min),
+                    LiveMechs::lower_pct(p.lower_max)
+                ));
+            }
             (
                 StepMode::Manual {
                     upper_technique: upper_tech,
                     lower_technique: lower_tech,
-                    focus_zone: zone,
-                    width,
-                    speed,
-                    strength_4d,
+                    focus_zone: decode_focus_zone(p.sig.focus_zone),
+                    width: p.width(),
+                    speed: p.sig.speed.clamp(1, 5),
+                    strength_4d: p.depth_max.min(5),
                 },
-                format!(
-                    "{}{lower_suffix} (4D {}{walk_suffix})",
-                    tech_short_name(upper_tech),
-                    strength_4d
-                ),
+                format!("{}{lower_suffix} ({details})", tech_short_name(upper_tech)),
             )
         } else {
             continue;
@@ -626,16 +689,14 @@ pub fn capture_to_routine(rec: &CaptureRecord) -> Routine {
         }
     }
 
+    let detail = if rec.raw_frames.is_empty() {
+        "an older recording that kept a frame only every few seconds, so short changes are missed"
+    } else {
+        "a full-rate recording"
+    };
     let desc = format!(
-        "Editable approximation from {} ({} samples, {} unmapped bytes changed{}). Stages are debounced and limited to 16. Airbag zones are those that inflated during each stage (the chair cycles them itself). Built-ins don't report the lower mech, so stages marked '(inferred)' take it from the owner's manual descriptions; track movement, separate lower speed and 3D depth are not reproduced; lower technique 0 leaves the lower mechanism unchanged.",
-        rec.program_name,
-        rec.sample_count,
-        rec.unmapped_byte_changes.len(),
-        if rec.exposed_manual_telemetry {
-            ", manual techniques exposed"
-        } else {
-            ", firmware-internal techniques"
-        }
+        "Editable approximation from {} ({} samples, {detail}). Stages are debounced and limited to 16. The lower mech is measured, not guessed: 'Lower Knead' means its kneading motor was turning; 'Lower Tap?' means it travelled its track without kneading, where the chair does not report whether it tapped or knocked. 4D is the highest level the stage reached. Airbag zones are those that inflated during the stage. Upper/Lower percentages show where each mech worked (0% = top of its travel); stages still run on the reported focus zone, so those positions are not reproduced.",
+        rec.program_name, rec.sample_count,
     );
 
     Routine {
@@ -787,15 +848,13 @@ mod tests {
         let st = ChairStatus {
             upper_speed: 1,
             lower_speed: 5,
-            strength_4d: 0,
-            strength_3d: 5,
             air_shoulder_level: 5,
             ..Default::default()
         };
         let sig = PhaseSignature::from_status(&st);
         assert_eq!(sig.speed, 1);
-        assert_eq!(sig.strength_4d, 0);
         assert_eq!(sig.air_all, 0);
+        assert_eq!(sig.lower_activity, LOWER_IDLE);
     }
 
     fn mk_status(mode: u8, zg: u8, air: u8, walk: u8) -> ChairStatus {
@@ -971,7 +1030,7 @@ mod real_capture_tests {
             let r = capture_to_routine(&rec);
             println!("== {} ({} steps)", rec.program_name, r.steps.len());
             for s in &r.steps {
-                println!("  {:4}s {:40} air: {}", s.duration_secs, s.title,
+                println!("  {:4}s {:62} air: {}", s.duration_secs, s.title,
                     s.airbags.map(|a| a.summary()).unwrap_or_else(|| format!("all {}", s.air_all)));
             }
         }
@@ -996,15 +1055,81 @@ mod toggle_tests {
 }
 
 #[cfg(test)]
-mod lower_inference_tests {
+mod measured_lower_mech_tests {
     use super::*;
 
+    /// A running, post-scan built-in frame (program 3) with the given mech bytes.
+    fn payload(upper_mode: u8, upper_track: u8, lower_track: u8, upper_angle: u8, lower_angle: u8) -> Vec<u8> {
+        let mut d = vec![0u8; 128];
+        d[16] = 3;
+        d[18] = upper_mode;
+        d[20] = 0x11;
+        d[22] = 0x04; // upper speed 2
+        d[24] = 0x13;
+        d[27] = 0x08;
+        d[44] = 3 << 3; // 4D level 3
+        d[8] = upper_track;
+        d[9] = lower_track;
+        d[28] = upper_angle;
+        d[29] = lower_angle;
+        d
+    }
+
     #[test]
-    fn lower_mech_follows_manual_descriptions() {
-        assert_eq!(infer_lower_from_manual(3, MassageTechnique::Knead), None);
-        assert_eq!(infer_lower_from_manual(10, MassageTechnique::Tap), Some(LowerMechTechnique::Knead));
-        assert_eq!(infer_lower_from_manual(11, MassageTechnique::Knock), Some(LowerMechTechnique::Knock));
-        assert_eq!(infer_lower_from_manual(11, MassageTechnique::BoneRelax), Some(LowerMechTechnique::Knead));
-        assert_eq!(infer_lower_from_manual(6, MassageTechnique::TappingVariable), Some(LowerMechTechnique::Tap));
+    fn lower_mech_is_measured_from_its_motor_and_track() {
+        let mut raw = Vec::new();
+        for i in 0..900u64 {
+            let t = i * 200;
+            let turn = ((i * 4) % 81) as u8;
+            let walk = (i % 60) as u8;
+            let p = match i {
+                // Upper kneads alone: lower parked at 40, its motor still at 38.
+                0..=299 => payload(1, 100 + walk, 40, turn, 38),
+                // Lower kneads too: its motor turns and it walks.
+                300..=599 => payload(1, 100 + walk, walk, turn, turn),
+                // Lower travels with its kneading motor parked: tap or knock.
+                _ => payload(1, 100 + walk, walk, turn, 0),
+            };
+            raw.push(RawFrame::new(t, &p));
+        }
+        let rec = CaptureRecord {
+            id: "measured".into(),
+            program_id: 3,
+            program_name: "Neck & Shoulder".into(),
+            started_at_ms: 0,
+            duration_secs: 180,
+            sample_count: raw.len() as u32,
+            exposed_manual_telemetry: true,
+            min_walk_pct: 0,
+            max_walk_pct: 0,
+            unmapped_byte_changes: Vec::new(),
+            frames: Vec::new(),
+            generated_routine_id: None,
+            poll_interval_ms: 150,
+            raw_frames: raw,
+            segments: Vec::new(),
+        };
+        let routine = capture_to_routine(&rec);
+        let lowers: Vec<Option<LowerMechTechnique>> = routine
+            .steps
+            .iter()
+            .map(|s| match &s.mode {
+                StepMode::Manual { lower_technique, .. } => *lower_technique,
+                StepMode::Auto { .. } => None,
+            })
+            .collect();
+        assert_eq!(
+            lowers,
+            vec![None, Some(LowerMechTechnique::Knead), Some(LowerMechTechnique::Tap)],
+            "{:?}",
+            routine.steps.iter().map(|s| (&s.title, s.duration_secs)).collect::<Vec<_>>()
+        );
+        assert!(routine.steps[1].title.contains("+ Lower Knead ("));
+        assert!(routine.steps[2].title.contains("+ Lower Tap? ("), "{}", routine.steps[2].title);
+        assert_eq!(routine.total_secs(), 180);
+        for step in &routine.steps {
+            assert!((55..=65).contains(&step.duration_secs), "{}", step.duration_secs);
+            assert!(matches!(step.mode, StepMode::Manual { strength_4d: 3, speed: 2, .. }));
+        }
     }
 }

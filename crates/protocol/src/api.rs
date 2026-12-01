@@ -164,10 +164,8 @@ pub enum ClientAction {
         per_program_mins: u8,
         cooldown_mins: u8,
     },
-    /// Labeled telemetry-map probe: each airbag zone and lower-mech technique alone (~11 min).
+    /// Labeled airbag-map probe: each airbag zone alone, then all together (~7 min).
     StartTelemetryProbe,
-    /// Lower-mech probe: lower techniques alone, power cycle, then upper alone (~12 min).
-    StartLowerMechProbe,
     /// Re-transform a saved capture into an editable Custom Routine.
     TransformCapture { capture_id: String },
     /// Delete a saved telemetry capture file.

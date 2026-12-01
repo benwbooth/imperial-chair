@@ -398,9 +398,6 @@ pub async fn handle_action(state: &AppState, action: ClientAction) -> Result<(),
         ClientAction::StartTelemetryProbe => {
             state.cap.start_probe().await?;
         }
-        ClientAction::StartLowerMechProbe => {
-            state.cap.start_lower_probe().await?;
-        }
         ClientAction::TransformCapture { capture_id } => {
             state.cap.retransform_capture(&capture_id).await?;
         }

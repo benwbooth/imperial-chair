@@ -545,7 +545,7 @@ pub fn AutoView(
                                 </button>
                                 <button
                                     class="btn sm"
-                                    title="Runs ~11 min: each airbag zone alone, then each lower-mech technique alone, recording every status frame with a label so the live airbag and lower-mech bytes can be decoded. Safe with nobody in the chair."
+                                    title="Runs ~7 min: each airbag zone alone, then all together, recording every status frame with a label so the live airbag valves can be checked against the zone that inflated. Safe with nobody in the chair."
                                     disabled=move || {
                                         let snap = snapshot.get();
                                         snap.read_only || snap.capture_run.active
@@ -555,9 +555,9 @@ pub fn AutoView(
                                     {move || {
                                         let snap = snapshot.get();
                                         if snap.capture_run.active && snap.capture_run.mode == "probe" {
-                                            "🧭 Mapping Airbags & Lower…".to_string()
+                                            "🧭 Mapping Airbags…".to_string()
                                         } else {
-                                            "🧭 Map Airbag & Lower Telemetry (~11 min)".to_string()
+                                            "🧭 Map Airbag Telemetry (~7 min)".to_string()
                                         }
                                     }}
                                 </button>
