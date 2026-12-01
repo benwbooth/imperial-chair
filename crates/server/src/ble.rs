@@ -6,7 +6,7 @@ use btleplug::platform::{Adapter, Manager, Peripheral};
 use futures::StreamExt;
 use imperial_protocol::{
     build_base_info_query, build_key_command, build_status_poll, build_version_query,
-    build_board_info_query, bytes_to_hex, decode_base_info, decode_board_firmware_info,
+    build_board_info_query, build_board_status_probe, bytes_to_hex, decode_base_info, decode_board_firmware_info,
     decode_board_versions, AppSnapshot, BleConnectionState, INFO_QUERY_BOARDS, TARGET_MAIN,
     BleDeviceInfo, BleLinkQuality, ChairCommand, ChairStatus, FrameReassembler, MechMotionTracker,
     RawPacketEntry,
@@ -46,6 +46,8 @@ pub struct ChairController {
     /// Who currently needs fast status polling (bitmask of `POLL_BOOST_*`). Normal UI use
     /// polls gently; captures and position-steered routines raise the rate.
     poll_boost: Arc<AtomicU8>,
+    /// While a board probe is waiting for its answer, every received frame is logged in full.
+    probe_log_until_ms: Arc<AtomicU64>,
 }
 
 /// Fast polling requested by a telemetry capture.
@@ -107,6 +109,7 @@ impl ChairController {
             active: Arc::new(Mutex::new(None)),
             write_lock: Arc::new(Mutex::new(())),
             poll_boost: Arc::new(AtomicU8::new(0)),
+            probe_log_until_ms: Arc::new(AtomicU64::new(0)),
         })
     }
 
@@ -456,6 +459,32 @@ impl ChairController {
                         continue;
                     }
                     let rx_now = now_ms();
+                    if rx_now < ctrl_notify.probe_log_until_ms.load(Ordering::Relaxed) {
+                        info!(
+                            "PROBE RX: target=0x{:02X} source=0x{:02X} seq={} cmd={:02X}{:02X} len={} payload={}",
+                            frame.target,
+                            frame.source,
+                            frame.seq,
+                            frame.raw_cmd[0],
+                            frame.raw_cmd[1],
+                            frame.payload.len(),
+                            bytes_to_hex(&frame.payload)
+                        );
+                    }
+                    // An answer from a board other than the main one is never the chair's status.
+                    if frame.source != TARGET_MAIN && frame.cmd != CMD_BASE_INFO {
+                        ctrl_notify
+                            .push_packet_log(
+                                "RX",
+                                format!(
+                                    "Board 0x{:02X} answered {:02X}{:02X} ({} B)",
+                                    frame.source, frame.raw_cmd[0], frame.raw_cmd[1], frame.payload.len()
+                                ),
+                                &frame.raw,
+                            )
+                            .await;
+                        continue;
+                    }
                     notify_rx_ms.store(rx_now, Ordering::Relaxed);
                     if frame.cmd == CMD_STANDARD
                         && rx_now.saturating_sub(last_telemetry_broadcast_ms) < TELEMETRY_BROADCAST_MIN_MS
@@ -755,6 +784,38 @@ impl ChairController {
             tokio::time::sleep(Duration::from_millis(400)).await;
         }
         Ok(())
+    }
+
+    /// Experimental: send one empty status request to a mech board and log everything received
+    /// in the next three seconds. Only with the chair in standby and nothing running, because
+    /// what a motor controller does with this request is unknown.
+    pub async fn probe_board_status(&self, addr: u8) -> Result<(), String> {
+        {
+            let snap = self.snapshot.read().await;
+            if snap.status.powered_on || snap.routine_run.active || snap.capture_run.active {
+                return Err("Board probes are only allowed with the chair in standby and nothing running.".into());
+            }
+        }
+        let Some(pkt) = build_board_status_probe(addr, self.next_seq()) else {
+            return Err(format!("0x{addr:02X} is not a mech board"));
+        };
+        let (peripheral, write_char) = {
+            let guard = self.active.lock().await;
+            let Some(conn) = guard.as_ref() else {
+                return Err("Chair is not connected over BLE".into());
+            };
+            (conn.peripheral.clone(), conn.write_char.clone())
+        };
+        self.probe_log_until_ms.store(now_ms() + 3_000, Ordering::Relaxed);
+        info!("PROBE TX to board 0x{addr:02X}: {}", bytes_to_hex(&pkt));
+        self.write_raw_internal(
+            &peripheral,
+            &write_char,
+            &pkt,
+            &format!("Status request to board 0x{addr:02X} (0x2001, empty)"),
+            true,
+        )
+        .await
     }
 
     pub async fn send_command(&self, cmd: ChairCommand) -> Result<(), String> {

@@ -314,6 +314,9 @@ pub async fn handle_action(state: &AppState, action: ClientAction) -> Result<(),
         ClientAction::QueryBoardFirmware => {
             state.ctrl.query_board_firmware().await?;
         }
+        ClientAction::ProbeBoardStatus { addr } => {
+            state.ctrl.probe_board_status(addr).await?;
+        }
         ClientAction::EmergencyStop => {
             state.seq.stop().await;
             state.cap.stop().await;
