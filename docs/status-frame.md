@@ -46,6 +46,7 @@ that skip it (the first three on 2026-11-30) only ever recorded the scan.
 | 22 bit 7, 23 bits 0–1 | Lower speed (copy in 23 bits 5–7) | vendor + probe |
 | 44 bits 3–5 | **4D level**, 0–5. Follows the 4D key (0x2200+n) exactly; built-ins vary it live. Bytes 46 (level × 36) and 47 (level × 9) are scaled copies. | probe |
 | 50 bits 6–7 | Upper mech travel direction (1 = byte 8 rising, 2 = falling, 0 = stopped) | probe |
+| 51 bits 0–1 | 4D depth motor direction (1 = level rising, 2 = falling). Active through built-ins, which vary the depth; idle in manual sessions at a fixed level. | built-in recordings |
 
 Evidence (track probe, 2026-11-30, all after the scan):
 
@@ -75,6 +76,8 @@ back. With only the lower mech on Point, neither key moved anything.
 | 10 | Backrest recline, 0 upright .. 200 flat | probe (program start, stretch programs) |
 | 11 | Legrest, 0 down .. 200 raised. The recline key raises it before the backrest moves. | probe (actuator nudges at idle) |
 | 32 bits 0–1 | Zero-gravity preset | vendor |
+| 48 bits 2–3 | Backrest motor direction (1 = reclining, 2 = returning) | built-in recordings (95–100% agreement with byte 10) |
+| 48 bits 4–5 | Legrest motor direction (1 = rising, 2 = lowering) | built-in recordings (98–100% agreement with byte 11) |
 
 ## Airbags
 
@@ -103,7 +106,8 @@ not noise.
   included. It is a heartbeat, not a tap rhythm.
 - Byte 73 bits 5 and 7 go low for seconds at a time only while the calf rollers run
   (byte 34 = 0x50); they belong to that mechanism.
-- Bytes 48–49 and 51 hold small motion flags for the recline and depth motors; not needed.
+- Byte 49 bits 0–1 take values 1 and 2 only while the upper mech travels on Whole track; they
+  follow neither mech position nor the backrest. Undecoded (possibly leg extension).
 
 ## Percussion (tap / knock): searched for and not found
 
@@ -114,6 +118,10 @@ trace in this frame, for either mech (track and settings probes, 2026-11-30):
   knead-on-Point, apart from the technique code (byte 19, manual mode only) and the kneading
   bytes. Upper tap versus upper knead shows the same.
 - The mech's travel speed has no periodic component near 1 Hz in tap that knock lacks.
+- The lower mech travels at the same speed in every technique (7.0–7.2 units/s at speed 2),
+  so travel speed is no fingerprint either.
+- Every 2-bit motion flag in bytes 48–51 is accounted for by another motor (see above); none
+  belongs to percussion.
 - The bridge relays no frames addressed to anything but us (the server logs any it sees as
   "RX frame for another address"); nothing arrives besides replies to our polls.
 
