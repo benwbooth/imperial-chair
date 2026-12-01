@@ -5,16 +5,22 @@
 //! pose; this module turns "where it is" and "where it should be" into the same actuator keys
 //! a person would hold on the remote, and lets go of them again.
 //!
-//! What is known about the keys (docs/status-frame.md, "Recline"):
+//! How the keys behave, measured on the chair (docs/status-frame.md, "Recline keys and
+//! replay"; `scripts/probes/recline_probe.py` and `recline_probe2.py`, 2026-12-01):
 //! - Legrest: 0x2E20 raises byte 11, 0x2E21 lowers it, about 12 units/s; 0x2E22 stops it
 //!   within a frame, after which it coasts 1–3 units.
-//! - Backrest: 0x2E11 is the recline key and 0x2E10 the upright key; the built-ins move it at
-//!   about 6 units/s. From fully upright the recline key first raises the legrest (and runs a
-//!   lead-in motor) before the backrest itself moves.
+//! - Backrest: 0x2E11 reclines (byte 10 rises), 0x2E10 brings it upright, 7–8 units/s. The
+//!   first recline after power-on is preceded by a lead-in of about 24 s in which the backrest
+//!   stands still (byte 48 bits 0–1 are set throughout).
+//! - A backrest key carries the legrest along (recline raises it, upright lowers it), but
+//!   only until the legrest gets a key of its own: a legrest key or a legrest STOP sent after
+//!   the backrest key makes the legrest do exactly that while the backrest carries on.
+//! - Every key latches, and the chair stops the motor itself at the end of the travel.
 //!
-//! Because a backrest key can move the legrest too, the backrest is placed first and the
-//! legrest afterwards. Every move ends by itself: on reaching the target, when nothing has
-//! moved for a few seconds, or after a fixed time, whichever comes first.
+//! So the two actuators are driven at the same time, each to its own target, and whenever a
+//! backrest key goes out the legrest's own command is sent right after it. Every move ends by
+//! itself: on reaching the target, when nothing has moved for a few seconds, or after a fixed
+//! time, whichever comes first.
 
 use serde::{Deserialize, Serialize};
 
@@ -126,10 +132,17 @@ impl Axis {
         }
     }
 
-    /// Look at the position afresh (the other actuator's key may have moved this one).
     fn retry(&mut self) {
         self.attempts = 0;
         self.settled = false;
+    }
+
+    /// What this actuator is doing right now, as the key that says so.
+    fn current_cmd(&self) -> ChairCommand {
+        match self.held {
+            Some(dir) => self.key(dir),
+            None => self.stop_cmd(),
+        }
     }
 
     fn release(&mut self, t_ms: u64) -> Option<ChairCommand> {
@@ -142,13 +155,6 @@ impl Axis {
     /// Done with the current target: in place, given up on, or there is none.
     fn finished(&self) -> bool {
         self.target.is_none() || self.settled || (self.held.is_none() && self.attempts >= MAX_ATTEMPTS)
-    }
-
-    fn wants_to_move(&self, pos: u8) -> bool {
-        match self.target {
-            Some(t) if self.held.is_none() && !self.finished() => (t as i16 - pos as i16).abs() > RECLINE_TOLERANCE,
-            _ => false,
-        }
     }
 
     /// `activity`: something else shows the chair is still acting on the held key (the
@@ -219,9 +225,8 @@ impl Default for ReclineSteering {
 impl ReclineSteering {
     pub fn new() -> Self {
         Self {
-            // Backrest: ~6 units/s. From upright the chair runs a lead-in of up to ~25 s before
-            // the backrest moves, during which other things do, so its stall clock is fed by
-            // that activity; a full sweep after the lead-in fits well inside 75 s.
+            // Backrest: 7–8 units/s. The first recline after power-on waits out a lead-in of
+            // about 24 s, which feeds the stall clock; a full sweep after it fits inside 75 s.
             back: Axis::new(ActuatorAxis::Backrest, 2, 6_000, 75_000),
             // Legrest: ~12 units/s, so the full range takes about 17 s.
             legs: Axis::new(ActuatorAxis::Footrest, 3, 3_000, 30_000),
@@ -279,23 +284,19 @@ impl ReclineSteering {
         let m = st.mechs;
         let mut out = Vec::new();
 
-        // The backrest goes first. If the legrest is mid-move when the backrest needs one,
-        // it lets go and is revisited afterwards.
-        if self.back.wants_to_move(m.backrest) && self.legs.held.is_some() {
-            out.extend(self.legs.release(t_ms));
-            return out;
+        // While the chair runs its lead-in the backrest stands still but is not stuck.
+        let back_cmd = self.back.update(t_ms, m.backrest, m.recline_lead_in, true);
+        let back_key_pressed = back_cmd.is_some() && self.back.held.is_some();
+        out.extend(back_cmd);
+
+        let legs_cmd = self.legs.update(t_ms, m.legrest, false, true);
+        match legs_cmd {
+            Some(cmd) => out.push(cmd),
+            // A backrest key takes the legrest with it unless the legrest is told otherwise
+            // afterwards: repeat what it is meant to be doing (moving, or standing still).
+            None if back_key_pressed => out.push(self.legs.current_cmd()),
+            None => {}
         }
-        let back_was_held = self.back.held.is_some();
-        // While the chair runs its lead-in the backrest stands still but is not stuck. Its
-        // own direction flag does not count: a motor driving against a stop may still show it.
-        let lead_in = m.recline_lead_in || m.legrest_dir != 0;
-        out.extend(self.back.update(t_ms, m.backrest, lead_in, true));
-        if back_was_held && self.back.held.is_none() {
-            // Its key may have carried the legrest along.
-            self.legs.retry();
-        }
-        let legs_may_start = self.back.held.is_none() && self.back.finished();
-        out.extend(self.legs.update(t_ms, m.legrest, false, legs_may_start));
         out
     }
 }
@@ -304,51 +305,69 @@ impl ReclineSteering {
 mod tests {
     use super::*;
 
-    /// A chair that answers the actuator keys the way the recordings show.
+    /// A chair that answers the actuator keys the way the probes of 2026-12-01 show.
     struct Sim {
         back: f32,
         legs: f32,
         back_key: i8,
-        legs_key: i8,
-        /// Seconds of lead-in left before the backrest starts reclining from upright.
+        /// What the legrest follows: its own last key, or the backrest key carrying it.
+        legs_own: Option<i8>,
+        /// Seconds of lead-in left before the backrest starts on its first recline.
         lead_in: f32,
-        /// A backrest that cannot pass this position (an obstacle).
+        /// A backrest that cannot pass this position (the key's own limit, or an obstacle).
         back_limit: f32,
         log: Vec<u16>,
+        legs_seen: (f32, f32),
     }
 
     impl Sim {
         fn new(back: f32, legs: f32) -> Self {
-            Self { back, legs, back_key: 0, legs_key: 0, lead_in: 0.0, back_limit: 200.0, log: Vec::new() }
+            Self {
+                back,
+                legs,
+                back_key: 0,
+                legs_own: Some(0),
+                lead_in: 0.0,
+                back_limit: 200.0,
+                log: Vec::new(),
+                legs_seen: (legs, legs),
+            }
         }
 
         fn apply(&mut self, cmd: &ChairCommand) {
-            self.log.push(cmd.to_key_code().unwrap());
-            match cmd.to_key_code().unwrap() {
-                0x2E11 => self.back_key = 1,
-                0x2E10 => self.back_key = -1,
-                0x2E12 => self.back_key = 0,
-                0x2E20 => self.legs_key = 1,
-                0x2E21 => self.legs_key = -1,
-                0x2E22 => self.legs_key = 0,
+            let code = cmd.to_key_code().unwrap();
+            self.log.push(code);
+            match code {
+                // A backrest key takes the legrest with it until the legrest gets its own key.
+                0x2E11 => (self.back_key, self.legs_own) = (1, None),
+                0x2E10 => (self.back_key, self.legs_own) = (-1, None),
+                0x2E12 => {
+                    self.back_key = 0;
+                    self.legs_own.get_or_insert(0);
+                }
+                0x2E20 => self.legs_own = Some(1),
+                0x2E21 => self.legs_own = Some(-1),
+                0x2E22 => self.legs_own = Some(0),
                 other => panic!("unexpected key {other:04x}"),
             }
         }
 
         fn step(&mut self, dt: f32) -> ChairStatus {
-            let mut legs_dir = self.legs_key;
-            let mut back_dir = 0i8;
+            let legs_dir = self.legs_own.unwrap_or(self.back_key);
+            let mut back_dir = self.back_key;
             let mut lead_in = false;
             if self.back_key == 1 && self.lead_in > 0.0 {
-                // Lead-in: the recline key raises the legrest first.
                 self.lead_in -= dt;
                 lead_in = true;
-                legs_dir = 1;
-            } else {
-                back_dir = self.back_key;
+                back_dir = 0;
             }
-            self.back = (self.back + back_dir as f32 * 6.0 * dt).clamp(0.0, self.back_limit);
+            let back_before = self.back;
+            self.back = (self.back + back_dir as f32 * 7.4 * dt).clamp(0.0, self.back_limit);
+            if self.back == back_before {
+                back_dir = 0; // the chair stops the motor itself at the end of the travel
+            }
             self.legs = (self.legs + legs_dir as f32 * 12.0 * dt).clamp(0.0, 200.0);
+            self.legs_seen = (self.legs_seen.0.min(self.legs), self.legs_seen.1.max(self.legs));
             let mut d = [0u8; 128];
             d[24] = 0x13;
             d[27] = 0x08; // scan finished
@@ -380,6 +399,10 @@ mod tests {
             }
             t
         }
+
+        fn at_rest(&self) -> bool {
+            self.back_key == 0 && self.legs_own == Some(0)
+        }
     }
 
     fn near(a: f32, b: u8) -> bool {
@@ -387,7 +410,7 @@ mod tests {
     }
 
     #[test]
-    fn reaches_a_pose_backrest_first_and_lets_go() {
+    fn both_actuators_travel_together_to_the_pose() {
         // The massage posture to the stretch posture: back flat, legs down.
         let mut sim = Sim::new(70.0, 200.0);
         let mut steer = ReclineSteering::new();
@@ -395,10 +418,11 @@ mod tests {
         let took = sim.run(&mut steer, 0, 120.0);
         assert!(near(sim.back, 200) && near(sim.legs, 5), "ended at {:.0}/{:.0}", sim.back, sim.legs);
         assert!(!steer.is_moving() && !steer.is_active());
-        assert_eq!((sim.back_key, sim.legs_key), (0, 0), "no key left held");
-        // Backrest key, its stop, then the legrest key and its stop.
-        assert_eq!(sim.log, vec![0x2E11, 0x2E12, 0x2E21, 0x2E22]);
-        assert!(took < 45.0, "took {took:.0} s");
+        assert!(sim.at_rest(), "no key left held");
+        // Recline, and at once the legrest's own key so it goes down instead of being carried
+        // up; the legrest arrives first, the backrest about 18 s in.
+        assert_eq!(sim.log, vec![0x2E11, 0x2E21, 0x2E22, 0x2E12]);
+        assert!(took < 22.0, "took {took:.0} s");
     }
 
     #[test]
@@ -414,29 +438,44 @@ mod tests {
     }
 
     #[test]
-    fn legrest_is_corrected_after_the_backrest_key_carried_it_along() {
-        // From upright the recline key raises the legrest for a while before the backrest
-        // moves. The pose wants the legs low, so they are brought back down afterwards.
+    fn legrest_stays_put_while_only_the_backrest_moves() {
+        let mut sim = Sim::new(130.0, 97.0);
+        let mut steer = ReclineSteering::new();
+        steer.set_target(0, Some(ReclinePose::new(179, 97)));
+        sim.run(&mut steer, 0, 60.0);
+        assert!(near(sim.back, 179), "ended at {:.0}", sim.back);
+        // The recline key would carry the legrest up; the stop sent right after it pins it.
+        assert_eq!(sim.log, vec![0x2E11, 0x2E22, 0x2E12]);
+        assert!(sim.legs_seen.1 - sim.legs_seen.0 < 3.0, "legrest wandered {:?}", sim.legs_seen);
+        assert!(sim.at_rest());
+    }
+
+    #[test]
+    fn the_lead_in_is_waited_out_and_the_legrest_is_not_carried_past_its_target() {
+        // First recline after power-on: the backrest stands still for a while. The pose wants
+        // the legs low.
         let mut sim = Sim::new(0.0, 0.0);
-        sim.lead_in = 12.0;
+        sim.lead_in = 24.0;
         let mut steer = ReclineSteering::new();
         steer.set_target(0, Some(ReclinePose::new(100, 20)));
         sim.run(&mut steer, 0, 120.0);
         assert!(near(sim.back, 100) && near(sim.legs, 20), "ended at {:.0}/{:.0}", sim.back, sim.legs);
-        assert_eq!((sim.back_key, sim.legs_key), (0, 0));
-        assert_eq!(&sim.log[..2], &[0x2E11, 0x2E12], "the lead-in is waited out, not treated as a stall");
+        assert!(sim.at_rest());
+        assert_eq!(sim.log, vec![0x2E11, 0x2E20, 0x2E22, 0x2E12], "one backrest move, not a stall and retry");
+        assert!(sim.legs_seen.1 <= 26.0, "legrest went up to {:.0}", sim.legs_seen.1);
     }
 
     #[test]
-    fn a_blocked_actuator_is_released_and_left_alone() {
+    fn a_backrest_that_stops_short_is_released_and_left_alone() {
+        // Outside a session the recline key stops at 130 by itself.
         let mut sim = Sim::new(70.0, 200.0);
-        sim.back_limit = 120.0;
+        sim.back_limit = 130.0;
         let mut steer = ReclineSteering::new();
         steer.set_target(0, Some(ReclinePose::new(200, 200)));
         let took = sim.run(&mut steer, 0, 120.0);
-        assert!((sim.back - 120.0).abs() < 1.0);
-        assert_eq!(sim.log, vec![0x2E11, 0x2E12], "one try, then the key is released for good");
-        assert!(took < 20.0, "gave up after {took:.0} s, 6 s after the last movement");
+        assert!((sim.back - 130.0).abs() < 1.0);
+        assert_eq!(sim.log, vec![0x2E11, 0x2E22, 0x2E12], "one try, then the key is released for good");
+        assert!(took < 18.0, "gave up after {took:.0} s, 6 s after the last movement");
         assert!(!steer.is_active());
         // A new pose is a fresh start.
         steer.set_target(200_000, Some(ReclinePose::new(70, 200)));
@@ -448,12 +487,12 @@ mod tests {
         for case in 0..3 {
             let mut sim = Sim::new(70.0, 200.0);
             let mut steer = ReclineSteering::new();
-            steer.set_target(0, Some(ReclinePose::new(200, 200)));
+            steer.set_target(0, Some(ReclinePose::new(200, 5)));
             let st = sim.step(0.16);
             for cmd in steer.on_status(0, &st, false) {
                 sim.apply(&cmd);
             }
-            assert!(steer.is_moving());
+            assert_eq!(steer.held(), (true, true));
             let st = sim.step(0.16);
             let cmds = match case {
                 0 => steer.on_status(160, &st, true),
@@ -464,7 +503,8 @@ mod tests {
                 }
                 _ => steer.set_target(160, None),
             };
-            assert_eq!(cmds.iter().map(|c| c.to_key_code().unwrap()).collect::<Vec<_>>(), vec![0x2E12], "case {case}");
+            let codes: Vec<u16> = cmds.iter().map(|c| c.to_key_code().unwrap()).collect();
+            assert_eq!(codes, vec![0x2E12, 0x2E22], "case {case}");
             assert!(!steer.is_moving());
         }
     }
@@ -499,11 +539,13 @@ mod tests {
             }
             t += 160;
         }
-        assert!(sim.back > 90.0);
+        assert!(sim.back > 95.0);
         steer.set_target(t, Some(ReclinePose::new(70, 200)));
         sim.run(&mut steer, t, 60.0);
-        assert!(near(sim.back, 70), "ended at {:.0}", sim.back);
-        assert_eq!(sim.log, vec![0x2E11, 0x2E12, 0x2E10, 0x2E12]);
+        assert!(near(sim.back, 70) && near(sim.legs, 200), "ended at {:.0}/{:.0}", sim.back, sim.legs);
+        // Each backrest key is followed by a legrest stop so the legs stay raised.
+        assert_eq!(sim.log, vec![0x2E11, 0x2E22, 0x2E12, 0x2E10, 0x2E22, 0x2E12]);
+        assert!(sim.at_rest());
     }
 
     #[test]
