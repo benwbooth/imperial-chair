@@ -152,6 +152,33 @@ only, and whether the tapping stops when the state returns to 1 1 1 is not yet c
 flags stay low through the breaks in the tapping, so they show that percussion is running,
 not its rhythm: tap versus knock still comes from a person, not from the frame.
 
+What the recordings add without another run (2026-12-01), pointing both ways:
+
+- The lower board is alive in this state. In Morning, each stretch opens with about five quick
+  jogs of the lower mech, 3 → 0 → 3, some 7 s apart; during a jog the bits read 1 1 0 and
+  then drop back to all-low. So it is a state the program holds the mech in, not missing data.
+- Angle 38 is the lower mech's home angle (it also rests there right after the body scan).
+  It is not one of the three width angles at which the arms park for manual tap and knock
+  (0 narrow, 22 medium, 42 wide; the upper mech's are 3, 20, 40).
+- Morning's stretches keep the mech on one spot for four to six minutes at a time.
+- Tapping never produces an equivalent state where the technique is known: not in manual
+  sessions, and not for the upper mech in built-ins (label 3 or 4), whose bits stay 1 1 1 1
+  or show travel.
+- In Neck & Shoulder the upper label during the first stretch runs knead 13 s, then knock
+  10 s / knead 4 s five times over (knock at 18, 33, 48, 63 and 77 s), then shiatsu at 88 s.
+  That is "percussion with a break every few seconds", first felt some 18 s after the scan.
+  The owner's report matches this timing; it settles the question only if the tapping was
+  felt at the lower back rather than the shoulders.
+
+**Lower percussion while travelling is not flagged either way.** Eight programs have the
+lower mech sweeping back and forth with the kneading motor parked at a width angle (0, 42 or
+78), which is exactly how manual tap and knock look (byte 9 walks, byte 29 parked). Bits 7 6 5
+read 1 1 0 throughout. Time in such sweeps: Waist & Glutes 189 s, Extension 118 s, Night
+108 s, Vigor 103 s, Back & Spine 55 s, Breathe 54 s, Post Workout 26 s, Mid-day 23 s; none in
+Morning, Neck & Shoulder, Rest & Restore or Demo. There is no manual "rolling" technique on
+this chair, so these are most likely tap or knock passes, but nothing in the frame says
+which, or proves the percussion motor is on.
+
 Upper group, same recordings: bit 0 low goes with the upper mech travelling under program
 control, bit 1 low only ever occurs while it kneads, bit 3 low goes with shiatsu and tap
 moves where the kneading motor is parked. The upper group is never all-low for longer than
