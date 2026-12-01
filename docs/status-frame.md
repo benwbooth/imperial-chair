@@ -105,8 +105,8 @@ How the keys behave, measured with the chair empty on 2026-12-01
 - **Lead-in.** The first recline after power-on is preceded by 24 s in which the backrest
   stands still with byte 48 bits 0–1 set (the legrest is carried up meanwhile). A second
   recline in the same power-on started at once.
-- **Outside a session the recline key stops at 130** by itself. Built-ins take the backrest
-  to 200; whether the key goes past 130 inside a session is not known yet.
+- **Outside a session the recline key stops at 130** by itself. Inside a session it goes
+  on to 200, like the built-ins (end-to-end check below).
 - **Inside a manual session** (after the scan) the keys act the same: upright 5 s took
   102/200 to 62/144, recline 5 s took it back to 100/199, and both pairs of keys moved both
   actuators together.
@@ -120,8 +120,28 @@ the mech steering. A stage with a pose does not send the zero-gravity preset: ke
 (preset 0), which every stage used to send, drives the chair upright (the steering check of
 2026-11-30 shows it going from 135/158 to 0/0 during the first stages).
 
-Not yet run on the chair: the steering itself (`scripts/probes/recline_check.py` is the
-end-to-end check), and therefore whether poses beyond backrest 130 are reachable.
+End-to-end check on the chair (`scripts/probes/recline_check.py`, 2026-12-01, empty chair, a
+four-stage routine after the body scan):
+
+| Stage | Pose wanted | Started at | Ended at | Time to arrive |
+|---|---|---|---|---|
+| 1 | 70 / 200 | 96 / 199 | 72 / 199 (see below) | 3.3 s |
+| 2 | 200 / 5 | 72 / 96 | 200 / 2 | 28.9 s |
+| 3 | 130 / 97 | 200 / 2 | 132 / 93 | 16.1 s |
+| 4 | 70 / 200 | 132 / 93 | 72 / 200 | 11.2 s |
+
+Every pose was reached within 4 units; each move was one key per actuator and one stop, and
+no key was left held. The backrest ran at about 4.5 units/s on the long recline.
+
+**The chair moves the legrest by itself while the foot and calf airbags grip.** In stage 1,
+after the pose was reached and with no key from us, the legrest went 199 → 97, back to 200
+and down to 97 again (about 8 s each way), each time with the foot and calf valves on and
+never otherwise: the airbag program's leg stretch. The steering leaves a pose alone once it
+has been reached, so it does not fight this; the price is that a stage can end with the
+legrest mid-stretch. It also means some of the legrest's 95–100 positions in the built-in
+recordings are this stretch rather than a pose of their own. (The airbags were on in this
+check because the built-in used to pass the scan had enabled them; a stage's `air_all: 0`
+sends only key 0x251D, which does not switch the zones off.)
 
 ## Airbags
 
