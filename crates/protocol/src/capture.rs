@@ -343,6 +343,11 @@ impl PhaseSignature {
     }
 }
 
+/// A stretch shorter than this is folded into the stage before it. Long enough for the chair to
+/// take a stage's commands and steer to it; short enough that a lower-mech sweep of the track
+/// (10–30 s) stays a stage of its own. There is no limit on the number of stages.
+const MIN_STAGE_MS: u64 = 8_000;
+
 /// How long a motor counts as still turning after its last observed change. Full-rate
 /// captures sample every ~180 ms; older captures saved a frame at most every ~5 s.
 const DENSE_HOLD_MS: u64 = 2_500;
@@ -615,10 +620,10 @@ fn build_raw_phases(samples: &[Sample]) -> Vec<RawPhase> {
         spans.push(span);
     }
 
-    // Merge brief transient spikes (< 12s) into their neighbor when multiple phases exist.
+    // Merge brief spans into their neighbour when multiple phases exist.
     let mut merged: Vec<RawPhase> = Vec::new();
     for phase in spans {
-        if phase.duration_ms < 12_000 {
+        if phase.duration_ms < MIN_STAGE_MS {
             if let Some(prev) = merged.last_mut() {
                 prev.absorb(&phase);
                 continue;
@@ -633,7 +638,7 @@ fn build_raw_phases(samples: &[Sample]) -> Vec<RawPhase> {
         merged.push(phase);
     }
     // A brief opening span has no earlier neighbour to fold into, so it joins the next one.
-    if merged.len() > 1 && merged[0].duration_ms < 12_000 {
+    if merged.len() > 1 && merged[0].duration_ms < MIN_STAGE_MS {
         let first = merged.remove(0);
         merged[0].absorb(&first);
     }
@@ -651,23 +656,9 @@ fn build_raw_phases(samples: &[Sample]) -> Vec<RawPhase> {
             _ => joined.push(phase),
         }
     }
-    let mut merged = joined;
-
-    // Cap at 16 cleanest stages by merging shortest adjacent pairs if noisy.
-    while merged.len() > 16 {
-        let mut min_idx = 0;
-        for i in 1..merged.len() {
-            if merged[i].duration_ms < merged[min_idx].duration_ms {
-                min_idx = i;
-            }
-        }
-        let removed = merged.remove(min_idx);
-        let target = if min_idx > 0 { min_idx - 1 } else { 0 };
-        merged[target].absorb(&removed);
-    }
-
-    merged
+    joined
 }
+
 
 fn lower_short_name(t: LowerMechTechnique) -> &'static str {
     match t {
@@ -801,7 +792,7 @@ pub fn capture_to_routine(rec: &CaptureRecord) -> Routine {
         "a full-rate recording"
     };
     let desc = format!(
-        "Editable approximation from {} ({} samples, {detail}). Stages are debounced and limited to 16. The lower mech is measured, not guessed: 'Lower Knead' means its kneading motor was turning; 'Lower Tap in place' means the built-in held it in its percussion state on one spot (the chair does not say whether that is tap or knock, and real passages come in bursts); 'Lower Tap?' means it travelled its track without kneading, where percussion is likely but not shown. 4D is the highest level the stage reached. Airbag zones are those that inflated during the stage. Upper/Lower percentages are where each mech spent the stage (0% = top of its travel); when the routine runs, each mech is steered to that range.",
+        "Editable approximation from {} ({} samples, {detail}). Anything shorter than 8 s is folded into the stage before it; there is no limit on the number of stages. The lower mech is measured, not guessed: 'Lower Knead' means its kneading motor was turning; 'Lower Tap in place' means the built-in held it in its percussion state on one spot (the chair does not say whether that is tap or knock, and real passages come in bursts); 'Lower Tap?' means it travelled its track without kneading, where percussion is likely but not shown. 4D is the highest level the stage reached. Airbag zones are those that inflated during the stage. Upper/Lower percentages are where each mech spent the stage (0% = top of its travel); when the routine runs, each mech is steered to that range.",
         rec.program_name, rec.sample_count,
     );
 
@@ -1297,13 +1288,18 @@ mod measured_lower_mech_tests {
                 StepMode::Auto { .. } => (s.title.as_str(), s.duration_secs, None, None),
             })
             .collect();
-        assert_eq!(got.len(), 2, "{got:?}");
-        assert!(got[0].0.starts_with("Knock + Lower Tap in place ("), "{}", got[0].0);
-        assert_eq!(got[0].2, Some(LowerMechTechnique::Tap));
-        assert_eq!(got[0].3, Some(TrackRange::new(2, 2)), "held on the spot it was recorded at");
-        assert_eq!(got[0].1 + got[1].1, 160);
-        assert!((78..=82).contains(&got[0].1), "{}", got[0].1);
-        assert!(got[1].0.starts_with("Shiatsu ("), "{}", got[1].0);
-        assert_eq!((got[1].2, got[1].3), (None, None), "idle afterwards, dips ignored");
+        assert_eq!(got.len(), 3, "{got:?}");
+        // The 13 s of kneading that open the passage stand alone; the knock bursts with their
+        // 4 s breaks are one stage, named for the technique that ran longest.
+        assert!(got[0].0.starts_with("Knead + Lower Tap in place ("), "{}", got[0].0);
+        assert!(got[1].0.starts_with("Knock + Lower Tap in place ("), "{}", got[1].0);
+        for stage in &got[..2] {
+            assert_eq!(stage.2, Some(LowerMechTechnique::Tap));
+            assert_eq!(stage.3, Some(TrackRange::new(2, 2)), "held on the spot it was recorded at");
+        }
+        assert_eq!(got[0].1 + got[1].1 + got[2].1, 160);
+        assert!((78..=82).contains(&(got[0].1 + got[1].1)), "{} + {}", got[0].1, got[1].1);
+        assert!(got[2].0.starts_with("Shiatsu ("), "{}", got[2].0);
+        assert_eq!((got[2].2, got[2].3), (None, None), "idle afterwards, dips ignored");
     }
 }

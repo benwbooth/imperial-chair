@@ -128,6 +128,10 @@ pub struct LiveMechs {
 impl LiveMechs {
     /// The lower mech's flags in [`Self::mech_busy`].
     pub const LOWER_FLAGS: u8 = 0xE0;
+    /// Lower mech travelling under program control (byte 72 bit 5).
+    pub const LOWER_TRAVEL_FLAG: u8 = 0x20;
+    /// Lower mech kneading under program control (byte 72 bit 6).
+    pub const LOWER_KNEAD_FLAG: u8 = 0x40;
     /// A lower-flags state has to last this long to count; the refresh dip is shorter.
     pub const PERCUSSION_MIN_MS: u64 = 500;
 
@@ -184,13 +188,15 @@ pub struct MechMotionTracker {
     prev: Option<LiveMechs>,
     last_change: [Option<u64>; 4],
     lower_flags_since: Option<u64>,
+    /// The lower mech's (kneading, travelling) as of the previous built-in frame.
+    prev_lower: (bool, bool),
 }
 
 impl MechMotionTracker {
     /// `hold_ms` should exceed the sampling gap: ~1500 for live 150–600 ms polling, longer for
     /// sparse recordings.
     pub fn new(hold_ms: u64) -> Self {
-        Self { hold_ms, prev: None, last_change: [None; 4], lower_flags_since: None }
+        Self { hold_ms, prev: None, last_change: [None; 4], lower_flags_since: None, prev_lower: (false, false) }
     }
 
     pub fn update(&mut self, t_ms: u64, status: &mut ChairStatus) {
@@ -208,6 +214,10 @@ impl MechMotionTracker {
                 }
             }
         }
+        let lower_moved = self
+            .prev
+            .map(|p| (cur.lower_knead_angle != p.lower_knead_angle, cur.lower_track != p.lower_track))
+            .unwrap_or((false, false));
         self.prev = Some(cur);
         let recent = |slot: Option<u64>| slot.map(|t| t_ms.saturating_sub(t) <= self.hold_ms).unwrap_or(false);
         status.mechs.upper_kneading = recent(self.last_change[0]);
@@ -228,6 +238,28 @@ impl MechMotionTracker {
         } else {
             self.lower_flags_since = None;
             status.mechs.lower_percussing = false;
+        }
+
+        // In a built-in the chair's own flags say what the lower mech is doing in this very
+        // frame, so the hold time (which keeps a motor "turning" for seconds after it stops,
+        // and swallows short moves) is not needed: flag, or a change since the last frame.
+        if in_builtin {
+            let lower = if status.mechs.lower_percussing {
+                (false, false)
+            } else if cur.lower_flags_all_active() {
+                // The one-frame refresh dip carries no information: keep the last reading.
+                self.prev_lower
+            } else {
+                (
+                    cur.mech_busy & LiveMechs::LOWER_KNEAD_FLAG != 0 || lower_moved.0,
+                    cur.mech_busy & LiveMechs::LOWER_TRAVEL_FLAG != 0 || lower_moved.1,
+                )
+            };
+            status.mechs.lower_kneading = lower.0;
+            status.mechs.lower_travelling = lower.1;
+            self.prev_lower = lower;
+        } else {
+            self.prev_lower = (false, false);
         }
     }
 }
@@ -736,6 +768,28 @@ mod live_mech_tests {
             tracker.update(i * 600, &mut manual);
             assert!(!manual.mechs.lower_percussing);
         }
+
+        // Kneading and travelling come straight from the flags, with no lag when they stop.
+        let mut tracker = MechMotionTracker::new(6500);
+        let mut seen = Vec::new();
+        for (i, flags) in [0xBFu8, 0xBF, 0x1F, 0xBF, 0xDF, 0xDF, 0xFF, 0xFF].into_iter().enumerate() {
+            let mut st = builtin(flags, 3);
+            tracker.update(i as u64 * 600, &mut st);
+            seen.push((st.mechs.lower_kneading, st.mechs.lower_travelling));
+        }
+        assert_eq!(
+            seen,
+            vec![
+                (true, false),
+                (true, false),
+                (true, false), // refresh dip: previous reading kept
+                (true, false),
+                (false, true),
+                (false, true),
+                (false, false),
+                (false, false),
+            ]
+        );
 
         // Older recordings kept a frame every 0.6-1.2 s: two in a row are enough.
         let mut tracker = MechMotionTracker::new(6500);
