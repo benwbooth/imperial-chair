@@ -84,6 +84,7 @@ async fn main() {
     let captures = storage::load_capture_summaries();
 
     let ctrl = ChairController::new(args.demo, read_only, routines, captures);
+    ctrl.spawn_link_supervisor();
     let seq = RoutineSequencer::new(ctrl.clone());
     let cap = CaptureEngine::new(ctrl.clone(), seq.clone());
 

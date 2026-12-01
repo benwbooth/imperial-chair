@@ -46,7 +46,18 @@ pub struct ChairController {
     /// Who currently needs fast status polling (bitmask of `POLL_BOOST_*`). Normal UI use
     /// polls gently; captures and position-steered routines raise the rate.
     poll_boost: Arc<AtomicU8>,
+    /// The chair we are meant to stay connected to: set by `connect`, cleared when the user
+    /// disconnects. The link supervisor reconnects to it whenever the link is lost.
+    reconnect_target: Arc<Mutex<Option<String>>>,
+    /// Serialises connection attempts (the user's and the supervisor's).
+    connect_gate: Arc<Mutex<()>>,
 }
+
+/// A link that stays silent this long while we keep polling is treated as lost.
+const LINK_SILENCE_LIMIT_MS: u64 = 15_000;
+/// How often the supervisor looks at the link, and its longest wait between attempts.
+const RECONNECT_CHECK_SECS: u64 = 5;
+const RECONNECT_MAX_WAIT_SECS: u64 = 30;
 
 /// Fast polling requested by a telemetry capture.
 pub const POLL_BOOST_CAPTURE: u8 = 1;
@@ -107,7 +118,53 @@ impl ChairController {
             active: Arc::new(Mutex::new(None)),
             write_lock: Arc::new(Mutex::new(())),
             poll_boost: Arc::new(AtomicU8::new(0)),
+            reconnect_target: Arc::new(Mutex::new(None)),
+            connect_gate: Arc::new(Mutex::new(())),
         })
+    }
+
+    /// Keep the chair connected: whenever the link is found lost while a chair is still
+    /// wanted, connect to it again. Runs for the life of the server.
+    pub fn spawn_link_supervisor(self: &Arc<Self>) {
+        let ctrl = Arc::clone(self);
+        tokio::spawn(async move {
+            let mut wait_secs = RECONNECT_CHECK_SECS;
+            loop {
+                tokio::time::sleep(Duration::from_secs(wait_secs)).await;
+                let lost = {
+                    let snap = ctrl.snapshot.read().await;
+                    !snap.demo_mode && snap.connection == BleConnectionState::Disconnected
+                };
+                let target = ctrl.reconnect_target.lock().await.clone();
+                let (true, Some(target)) = (lost, target) else {
+                    wait_secs = RECONNECT_CHECK_SECS;
+                    continue;
+                };
+                info!("Chair link is down; reconnecting to {target}");
+                match ctrl.connect(&target).await {
+                    Ok(()) => wait_secs = RECONNECT_CHECK_SECS,
+                    Err(e) => {
+                        wait_secs = (wait_secs * 2).min(RECONNECT_MAX_WAIT_SECS);
+                        warn!("Reconnect to {target} failed ({e}); next attempt in {wait_secs} s");
+                    }
+                }
+            }
+        });
+    }
+
+    /// The link stopped working underneath us: say so instead of showing stale data. The
+    /// supervisor picks it up from here.
+    async fn mark_link_lost(&self, why: &str) {
+        {
+            let mut snap = self.snapshot.write().await;
+            if snap.demo_mode || snap.connection != BleConnectionState::Connected {
+                return;
+            }
+            snap.connection = BleConnectionState::Disconnected;
+            snap.link_quality = BleLinkQuality::default();
+            snap.last_error = Some(format!("Lost the Bluetooth link to the chair ({why}). Reconnecting."));
+        }
+        self.broadcast().await;
     }
 
     /// Ask for (or release) fast status polling on behalf of `source` (a `POLL_BOOST_*` bit).
@@ -292,7 +349,9 @@ impl ChairController {
         if self.snapshot.read().await.demo_mode {
             return Ok(());
         }
-        self.disconnect().await;
+        let _gate = self.connect_gate.lock().await;
+        *self.reconnect_target.lock().await = Some(target_address.to_string());
+        self.drop_link().await;
 
         {
             let mut snap = self.snapshot.write().await;
@@ -606,10 +665,16 @@ impl ChairController {
                 .await;
 
             let mut last_rssi_ms: u64 = 0;
+            let poll_started_ms = now_ms();
             loop {
                 tokio::time::sleep(Duration::from_millis(ctrl_poll.poll_interval_ms())).await;
                 let prev_tx = poll_tx_ms.load(Ordering::Relaxed);
                 let prev_rx = poll_rx_ms.load(Ordering::Relaxed);
+                if prev_tx > 0 && prev_tx.saturating_sub(prev_rx.max(poll_started_ms)) > LINK_SILENCE_LIMIT_MS {
+                    error!("No answer from the chair for {} s; treating the BLE link as lost", LINK_SILENCE_LIMIT_MS / 1000);
+                    ctrl_poll.mark_link_lost("the chair stopped answering").await;
+                    break;
+                }
                 if prev_tx > 0 {
                     let answered = prev_rx >= prev_tx;
                     let pct = {
@@ -652,6 +717,7 @@ impl ChairController {
                     .await
                 {
                     error!("BLE status poll write failed: {e}");
+                    ctrl_poll.mark_link_lost("a status request could not be sent").await;
                     break;
                 }
             }
@@ -701,7 +767,14 @@ impl ChairController {
         Ok(None)
     }
 
+    /// The user asked to disconnect: forget the chair so the supervisor leaves it alone.
     pub async fn disconnect(&self) {
+        *self.reconnect_target.lock().await = None;
+        self.drop_link().await;
+    }
+
+    /// Tear down the current link, if any, and show the chair as disconnected.
+    async fn drop_link(&self) {
         let taken = self.active.lock().await.take();
         if let Some(conn) = taken {
             conn.poll_task.abort();
