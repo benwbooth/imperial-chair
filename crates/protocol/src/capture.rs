@@ -276,6 +276,22 @@ pub const LOWER_IDLE: u8 = 0;
 pub const LOWER_KNEADING: u8 = 1;
 /// It is travelling its track with the kneading motor still (tap, knock or repositioning).
 pub const LOWER_TRAVELLING: u8 = 2;
+/// A built-in has it percussing on one spot (the chair's own state flags, byte 72).
+pub const LOWER_PERCUSSING: u8 = 3;
+
+/// How a stage's lower technique was arrived at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LowerSource {
+    /// The chair named it (manual sessions).
+    Reported,
+    /// Its kneading motor was turning.
+    Kneading,
+    /// The chair's state flags showed percussion on one spot. Tap versus knock is not known.
+    InPlace,
+    /// It travelled with the kneading motor parked: probably tap or knock, not proven.
+    TravelGuess,
+    Idle,
+}
 
 /// The settings that define a stage. Live values that change every frame (kneading-motor
 /// angle, knead-arm width while kneading, 4D depth) are deliberately left out: including them
@@ -286,7 +302,7 @@ pub struct PhaseSignature {
     pub upper_mode: u8,
     /// Lower technique as reported by the chair (manual sessions only).
     pub lower_mode: u8,
-    /// [`LOWER_IDLE`], [`LOWER_KNEADING`] or [`LOWER_TRAVELLING`], from the motion flags.
+    /// [`LOWER_IDLE`], [`LOWER_KNEADING`], [`LOWER_TRAVELLING`] or [`LOWER_PERCUSSING`].
     pub lower_activity: u8,
     pub focus_zone: u8,
     pub speed: u8,
@@ -300,7 +316,11 @@ pub struct PhaseSignature {
 
 impl PhaseSignature {
     pub fn from_status(st: &ChairStatus) -> Self {
-        let lower_activity = if st.mechs.lower_kneading {
+        // The percussion state comes from the chair's flags and is exact; the motion flags
+        // linger for their hold time after a motor stops, so it is checked first.
+        let lower_activity = if st.mechs.lower_percussing {
+            LOWER_PERCUSSING
+        } else if st.mechs.lower_kneading {
             LOWER_KNEADING
         } else if st.mechs.lower_travelling {
             LOWER_TRAVELLING
@@ -390,6 +410,11 @@ struct RawPhase {
     /// Time the lower kneading motor was turning, and time the lower mech travelled without it.
     lower_knead_ms: u64,
     lower_travel_ms: u64,
+    /// Time a built-in had the lower mech percussing on one spot.
+    lower_percuss_ms: u64,
+    /// Time under each upper technique code. A passage that alternates two techniques every
+    /// few seconds is folded into one stage, which should carry the one that ran longest.
+    upper_ms: [u64; 32],
     /// Highest 4D level seen. Built-ins vary it; the 4D key sets the ceiling, so the peak is
     /// what reproduces the stage.
     depth_max: u8,
@@ -414,6 +439,10 @@ impl RawPhase {
         }
         self.lower_knead_ms += other.lower_knead_ms;
         self.lower_travel_ms += other.lower_travel_ms;
+        self.lower_percuss_ms += other.lower_percuss_ms;
+        for (a, b) in self.upper_ms.iter_mut().zip(&other.upper_ms) {
+            *a += b;
+        }
         self.depth_max = self.depth_max.max(other.depth_max);
         for w in 0..4 {
             self.width_ms[w] += other.width_ms[w];
@@ -445,21 +474,24 @@ impl RawPhase {
         })
     }
 
-    /// The lower technique for this phase, and whether it is a guess. The chair's own report
+    /// The lower technique for this phase, and where it comes from. The chair's own report
     /// wins (manual sessions). Otherwise it is measured: a turning kneading motor is Knead;
-    /// travel without it is reported as Tap but flagged, because the percussion motor is not
-    /// in the status frame and tap and knock look the same.
-    fn lower_technique(&self) -> (Option<LowerMechTechnique>, bool) {
+    /// the built-in percussion state is Tap on one spot (the chair does not say tap or
+    /// knock; the owner described what he felt there as tapping); travel with the kneading
+    /// motor parked is reported as Tap but flagged as a guess.
+    fn lower_technique(&self) -> (Option<LowerMechTechnique>, LowerSource) {
         if let Some(t) = decode_lower_mode(self.sig.lower_mode) {
-            return (Some(t), false);
+            return (Some(t), LowerSource::Reported);
         }
         let d = self.duration_ms.max(1);
-        if self.lower_knead_ms * 4 >= d {
-            (Some(LowerMechTechnique::Knead), false)
+        if self.lower_percuss_ms * 4 >= d && self.lower_percuss_ms >= self.lower_knead_ms {
+            (Some(LowerMechTechnique::Tap), LowerSource::InPlace)
+        } else if self.lower_knead_ms * 4 >= d {
+            (Some(LowerMechTechnique::Knead), LowerSource::Kneading)
         } else if self.lower_travel_ms * 4 >= d {
-            (Some(LowerMechTechnique::Tap), true)
+            (Some(LowerMechTechnique::Tap), LowerSource::TravelGuess)
         } else {
-            (None, false)
+            (None, LowerSource::Idle)
         }
     }
 
@@ -540,8 +572,9 @@ fn build_raw_phases(samples: &[Sample]) -> Vec<RawPhase> {
         if st.walk_percent > 0 {
             upper_hist[st.walk_percent as usize] = weight;
         }
+        let percussing = st.mechs.lower_percussing;
         let mut lower_hist = vec![0u32; 256];
-        if st.mechs.lower_kneading || st.mechs.lower_travelling {
+        if st.mechs.lower_kneading || st.mechs.lower_travelling || percussing {
             lower_hist[st.mechs.lower_track as usize] = weight;
         }
         let span = RawPhase {
@@ -549,8 +582,18 @@ fn build_raw_phases(samples: &[Sample]) -> Vec<RawPhase> {
             duration_ms: dt,
             upper_hist,
             lower_hist,
-            lower_knead_ms: if st.mechs.lower_kneading { dt } else { 0 },
-            lower_travel_ms: if st.mechs.lower_travelling && !st.mechs.lower_kneading { dt } else { 0 },
+            lower_knead_ms: if st.mechs.lower_kneading && !percussing { dt } else { 0 },
+            lower_travel_ms: if st.mechs.lower_travelling && !st.mechs.lower_kneading && !percussing {
+                dt
+            } else {
+                0
+            },
+            lower_percuss_ms: if percussing { dt } else { 0 },
+            upper_ms: {
+                let mut m = [0u64; 32];
+                m[(st.upper_manual_mode as usize).min(31)] = dt;
+                m
+            },
             depth_max: st.strength_4d.min(5),
             width_ms,
             air_on: [air[0] as u32, air[1] as u32, air[2] as u32, air[3] as u32, air[4] as u32],
@@ -589,6 +632,26 @@ fn build_raw_phases(samples: &[Sample]) -> Vec<RawPhase> {
         }
         merged.push(phase);
     }
+    // A brief opening span has no earlier neighbour to fold into, so it joins the next one.
+    if merged.len() > 1 && merged[0].duration_ms < 12_000 {
+        let first = merged.remove(0);
+        merged[0].absorb(&first);
+    }
+    // Each stage takes the upper technique that ran longest in it, not the one it opened
+    // with; stages that then match their neighbour join it.
+    for p in &mut merged {
+        if let Some((code, _)) = p.upper_ms.iter().enumerate().max_by_key(|&(_, &ms)| ms).filter(|&(_, &ms)| ms > 0) {
+            p.sig.upper_mode = code as u8;
+        }
+    }
+    let mut joined: Vec<RawPhase> = Vec::new();
+    for phase in merged {
+        match joined.last_mut() {
+            Some(prev) if prev.sig == phase.sig => prev.absorb(&phase),
+            _ => joined.push(phase),
+        }
+    }
+    let mut merged = joined;
 
     // Cap at 16 cleanest stages by merging shortest adjacent pairs if noisy.
     while merged.len() > 16 {
@@ -654,11 +717,12 @@ pub fn capture_to_routine(rec: &CaptureRecord) -> Routine {
 
         let ranges;
         let (mode, title) = if let Some(upper_tech) = decode_upper_mode(p.sig.upper_mode) {
-            let (lower_tech, lower_is_guess) = p.lower_technique();
-            let lower_suffix = match lower_tech {
-                Some(l) if lower_is_guess => format!(" + Lower {}?", lower_short_name(l)),
-                Some(l) => format!(" + Lower {}", lower_short_name(l)),
-                None => String::new(),
+            let (lower_tech, lower_source) = p.lower_technique();
+            let lower_suffix = match (lower_tech, lower_source) {
+                (Some(l), LowerSource::TravelGuess) => format!(" + Lower {}?", lower_short_name(l)),
+                (Some(l), LowerSource::InPlace) => format!(" + Lower {} in place", lower_short_name(l)),
+                (Some(l), _) => format!(" + Lower {}", lower_short_name(l)),
+                (None, _) => String::new(),
             };
             let upper_range = p.upper_range();
             let lower_range = lower_tech.and(p.lower_range());
@@ -737,7 +801,7 @@ pub fn capture_to_routine(rec: &CaptureRecord) -> Routine {
         "a full-rate recording"
     };
     let desc = format!(
-        "Editable approximation from {} ({} samples, {detail}). Stages are debounced and limited to 16. The lower mech is measured, not guessed: 'Lower Knead' means its kneading motor was turning; 'Lower Tap?' means it travelled its track without kneading, where the chair does not report whether it tapped or knocked. 4D is the highest level the stage reached. Airbag zones are those that inflated during the stage. Upper/Lower percentages are where each mech spent the stage (0% = top of its travel); when the routine runs, each mech is steered to that range.",
+        "Editable approximation from {} ({} samples, {detail}). Stages are debounced and limited to 16. The lower mech is measured, not guessed: 'Lower Knead' means its kneading motor was turning; 'Lower Tap in place' means the built-in held it in its percussion state on one spot (the chair does not say whether that is tap or knock, and real passages come in bursts); 'Lower Tap?' means it travelled its track without kneading, where percussion is likely but not shown. 4D is the highest level the stage reached. Airbag zones are those that inflated during the stage. Upper/Lower percentages are where each mech spent the stage (0% = top of its travel); when the routine runs, each mech is steered to that range.",
         rec.program_name, rec.sample_count,
     );
 
@@ -1105,6 +1169,7 @@ mod measured_lower_mech_tests {
     /// A running, post-scan built-in frame (program 3) with the given mech bytes.
     fn payload(upper_mode: u8, upper_track: u8, lower_track: u8, upper_angle: u8, lower_angle: u8) -> Vec<u8> {
         let mut d = vec![0u8; 128];
+        d[72] = 0xFF; // no mech flags active, as in a real frame
         d[16] = 3;
         d[18] = upper_mode;
         d[20] = 0x11;
@@ -1175,5 +1240,70 @@ mod measured_lower_mech_tests {
             assert!((55..=65).contains(&step.duration_secs), "{}", step.duration_secs);
             assert!(matches!(step.mode, StepMode::Manual { strength_4d: 3, speed: 2, .. }));
         }
+    }
+
+    fn record(raw: Vec<RawFrame>, secs: u32) -> CaptureRecord {
+        CaptureRecord {
+            id: "flags".into(),
+            program_id: 3,
+            program_name: "Neck & Shoulder".into(),
+            started_at_ms: 0,
+            duration_secs: secs,
+            sample_count: raw.len() as u32,
+            exposed_manual_telemetry: true,
+            min_walk_pct: 0,
+            max_walk_pct: 0,
+            unmapped_byte_changes: Vec::new(),
+            frames: Vec::new(),
+            generated_routine_id: None,
+            poll_interval_ms: 150,
+            raw_frames: raw,
+            segments: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn builtin_percussion_state_becomes_a_lower_tap_stage_on_its_spot() {
+        // Neck & Shoulder's opening as recorded: the upper mech knocks while the lower one
+        // sits at position 2, angle 38, with all three of its flags active; then the flags
+        // clear and it stays put, idle.
+        let mut raw = Vec::new();
+        for i in 0..800u64 {
+            let t = i * 200;
+            let walk = (i % 40) as u8;
+            let turn = ((i * 4) % 81) as u8;
+            // Opening passage as recorded: knead 13 s, then knock 10 s / knead 4 s repeating.
+            let upper = match i {
+                0..=64 => 1,
+                65..=399 => if (i - 65) % 70 < 50 { 4 } else { 1 },
+                _ => 10,
+            };
+            let mut p = payload(upper, 120 + walk, 2, turn, 38);
+            if i < 400 {
+                p[72] = 0x1F;
+            } else if i % 7 == 0 {
+                p[72] = 0x1F; // the one-frame refresh dip must not count
+            }
+            raw.push(RawFrame::new(t, &p));
+        }
+        let routine = capture_to_routine(&record(raw, 160));
+        let got: Vec<(&str, u32, Option<LowerMechTechnique>, Option<TrackRange>)> = routine
+            .steps
+            .iter()
+            .map(|s| match &s.mode {
+                StepMode::Manual { lower_technique, .. } => {
+                    (s.title.as_str(), s.duration_secs, *lower_technique, s.lower_range)
+                }
+                StepMode::Auto { .. } => (s.title.as_str(), s.duration_secs, None, None),
+            })
+            .collect();
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(got[0].0.starts_with("Knock + Lower Tap in place ("), "{}", got[0].0);
+        assert_eq!(got[0].2, Some(LowerMechTechnique::Tap));
+        assert_eq!(got[0].3, Some(TrackRange::new(2, 2)), "held on the spot it was recorded at");
+        assert_eq!(got[0].1 + got[1].1, 160);
+        assert!((78..=82).contains(&got[0].1), "{}", got[0].1);
+        assert!(got[1].0.starts_with("Shiatsu ("), "{}", got[1].0);
+        assert_eq!((got[1].2, got[1].3), (None, None), "idle afterwards, dips ignored");
     }
 }

@@ -77,6 +77,9 @@ pub fn ManualView(snapshot: ReadSignal<AppSnapshot>) -> impl IntoView {
                                             }>
                                                 <span class="badge accent" title="It is moving along its track right now">"↕ travelling"</span>
                                             </Show>
+                                            <Show when=move || !upper && status().mechs.lower_percussing>
+                                                <span class="badge teal" title="A built-in program has this mech tapping or knocking on one spot. The chair shows the passage, not each burst, and not which of the two it is.">"● tapping in place"</span>
+                                            </Show>
                                             <span
                                                 class="badge"
                                                 title=if upper {
@@ -109,7 +112,7 @@ pub fn ManualView(snapshot: ReadSignal<AppSnapshot>) -> impl IntoView {
                             </span>
                         </div>
                         <div class="card-sub">
-                            "The chair reports kneading and position for each mech. It does not report tapping or knocking."
+                            "The chair reports kneading and position for each mech. In built-in programs it also shows when the lower mech taps on one spot; other tapping and knocking is not reported."
                         </div>
                     </div>
                 </div>

@@ -112,9 +112,29 @@ pub struct LiveMechs {
     pub upper_travelling: bool,
     #[serde(default)]
     pub lower_travelling: bool,
+    /// Byte 72 inverted, so a set bit is an active flag: bits 0–3 belong to the upper mech,
+    /// bits 5–7 to the lower one. The flags only mean something while a built-in program
+    /// runs (docs/status-frame.md, "Byte 72").
+    #[serde(default)]
+    pub mech_busy: u8,
+    /// Filled in by [`MechMotionTracker`]: a built-in program has the lower mech percussing
+    /// on one spot. That is the state with all three lower flags active for longer than the
+    /// one-frame refresh dip; the owner felt the mech tapping in it (2026-11-30). It marks
+    /// the passage, not each burst, and does not tell tap from knock.
+    #[serde(default)]
+    pub lower_percussing: bool,
 }
 
 impl LiveMechs {
+    /// The lower mech's flags in [`Self::mech_busy`].
+    pub const LOWER_FLAGS: u8 = 0xE0;
+    /// A lower-flags state has to last this long to count; the refresh dip is shorter.
+    pub const PERCUSSION_MIN_MS: u64 = 500;
+
+    pub fn lower_flags_all_active(&self) -> bool {
+        self.mech_busy & Self::LOWER_FLAGS == Self::LOWER_FLAGS
+    }
+
     pub const UPPER_TRACK_TOP: u8 = 65;
     pub const UPPER_TRACK_BOTTOM: u8 = 250;
     pub const LOWER_TRACK_BOTTOM: u8 = 119;
@@ -130,6 +150,7 @@ impl LiveMechs {
             lower_knead_angle: data[29],
             backrest: data[10],
             legrest: data[11],
+            mech_busy: data.get(72).map(|b| !b).unwrap_or(0),
             ..Self::default()
         }
     }
@@ -162,13 +183,14 @@ pub struct MechMotionTracker {
     hold_ms: u64,
     prev: Option<LiveMechs>,
     last_change: [Option<u64>; 4],
+    lower_flags_since: Option<u64>,
 }
 
 impl MechMotionTracker {
     /// `hold_ms` should exceed the sampling gap: ~1500 for live 150–600 ms polling, longer for
     /// sparse recordings.
     pub fn new(hold_ms: u64) -> Self {
-        Self { hold_ms, prev: None, last_change: [None; 4] }
+        Self { hold_ms, prev: None, last_change: [None; 4], lower_flags_since: None }
     }
 
     pub fn update(&mut self, t_ms: u64, status: &mut ChairStatus) {
@@ -192,6 +214,21 @@ impl MechMotionTracker {
         status.mechs.lower_kneading = recent(self.last_change[1]);
         status.mechs.upper_travelling = recent(self.last_change[2]);
         status.mechs.lower_travelling = recent(self.last_change[3]);
+
+        // The flags are only live in a built-in program that is past its body scan; with no
+        // session the byte is zero, which would read as every flag active.
+        let in_builtin = status.running_state == 3
+            && !status.paused
+            && (1..=199).contains(&status.auto_program_id)
+            && status.shoulder_scanning == 0
+            && status.shoulder_adjust_countdown == 0;
+        if in_builtin && cur.lower_flags_all_active() {
+            let since = *self.lower_flags_since.get_or_insert(t_ms);
+            status.mechs.lower_percussing = t_ms.saturating_sub(since) >= LiveMechs::PERCUSSION_MIN_MS;
+        } else {
+            self.lower_flags_since = None;
+            status.mechs.lower_percussing = false;
+        }
     }
 }
 
@@ -650,6 +687,63 @@ mod live_mech_tests {
         let mut st = status(165, 40, 42, 38);
         tracker.update(4 * 180 + 2000, &mut st);
         assert!(!st.mechs.upper_kneading);
+    }
+
+    /// A built-in frame (program 3, running, past the scan) with the given byte 72.
+    fn builtin(flags: u8, program: u8) -> ChairStatus {
+        let mut d = [0u8; 128];
+        d[16] = program;
+        d[24] = 0x13;
+        d[27] = 0x08;
+        d[9] = 2;
+        d[29] = 38;
+        d[72] = flags;
+        ChairStatus::decode_standard_payload(&d).unwrap()
+    }
+
+    #[test]
+    fn lower_percussion_needs_all_three_flags_held_in_a_builtin() {
+        // 0x1F: bits 5-7 low, as recorded through Neck & Shoulder's opening knock passage.
+        let mut tracker = MechMotionTracker::new(1500);
+        let mut seen = Vec::new();
+        for i in 0..6u64 {
+            let mut st = builtin(0x1F, 3);
+            tracker.update(i * 160, &mut st);
+            seen.push(st.mechs.lower_percussing);
+        }
+        assert_eq!(seen, vec![false, false, false, false, true, true], "counts once it has lasted 500 ms");
+
+        // The refresh dip: one frame of all-low between idle frames never counts.
+        let mut tracker = MechMotionTracker::new(1500);
+        for (i, flags) in [0xFFu8, 0x1F, 0xFF, 0xFF, 0x1F, 0xFF].into_iter().enumerate() {
+            let mut st = builtin(flags, 3);
+            tracker.update(i as u64 * 160, &mut st);
+            assert!(!st.mechs.lower_percussing, "frame {i}");
+        }
+
+        // Kneading (bit 6 only) and travelling (bit 5 only) are not percussion.
+        let mut tracker = MechMotionTracker::new(1500);
+        for (i, flags) in [0xBFu8, 0xBF, 0xBF, 0xBF, 0xDF, 0xDF, 0xDF, 0xDF].into_iter().enumerate() {
+            let mut st = builtin(flags, 3);
+            tracker.update(i as u64 * 600, &mut st);
+            assert!(!st.mechs.lower_percussing, "frame {i}");
+        }
+
+        // Outside a built-in the byte is not live: zero with no session, high in manual.
+        let mut tracker = MechMotionTracker::new(1500);
+        for i in 0..6u64 {
+            let mut manual = builtin(0x00, 254);
+            tracker.update(i * 600, &mut manual);
+            assert!(!manual.mechs.lower_percussing);
+        }
+
+        // Older recordings kept a frame every 0.6-1.2 s: two in a row are enough.
+        let mut tracker = MechMotionTracker::new(6500);
+        let mut a = builtin(0x1F, 1);
+        tracker.update(0, &mut a);
+        let mut b = builtin(0x1F, 1);
+        tracker.update(600, &mut b);
+        assert!(!a.mechs.lower_percussing && b.mechs.lower_percussing);
     }
 }
 
