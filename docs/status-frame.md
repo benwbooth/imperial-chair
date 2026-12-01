@@ -83,26 +83,45 @@ back. With only the lower mech on Point, neither key moved anything.
 pose (`recline: {backrest, legrest}`, raw 0–200). The converter fills it with the position
 each actuator last rested at, so a new pose starts a new stage and the travel to it counts
 for the stage before. While the routine runs, `ReclineSteering` holds the actuator keys
-until the pose is reached:
+until the pose is reached.
 
-| Key | Effect | Measured |
-|---|---|---|
-| 0x2E20 / 0x2E21 / 0x2E22 | Legrest up (byte 11 rises) / down / stop | 12 units/s; stops within a frame, then coasts 1–3 units (track probe, at idle) |
-| 0x2E11 / 0x2E10 / 0x2E12 | Backrest recline / upright / stop | Built-ins move it at about 6 units/s. From upright, 4.5 s of the recline key raised the legrest (0 → 52) with byte 48 bits 0–1 set and the backrest still at 0: a lead-in before the backrest itself moves |
+How the keys behave, measured with the chair empty on 2026-12-01
+(`scripts/probes/recline_probe.py`, `recline_probe2.py`; recordings in the probes folder):
 
-Because a backrest key can carry the legrest along, the backrest is placed first and the
-legrest afterwards. A key is released on arrival (within 5 units is left alone), when nothing
-has moved for 3 s (legrest) or 6 s (backrest; the lead-in counts as movement), after 30 s /
-75 s at most, on pause, on a pinch sensor, and when the routine ends or is stopped. It waits
-for the body scan like the mech steering. A stage with a pose does not send the zero-gravity
-preset: key 0x2440 (preset 0), which every stage used to send, drives the chair upright (the
-steering check of 2026-11-30 shows it going from 135/158 to 0/0 during the first stages).
+| Key | Effect |
+|---|---|
+| 0x2E20 / 0x2E21 / 0x2E22 | Legrest up (byte 11 rises) / down / stop. 12–14 units/s; stops within a frame, then coasts 1–3 units |
+| 0x2E11 / 0x2E10 / 0x2E12 | Backrest recline (byte 10 rises) / upright / stop. 7–8 units/s |
 
-Not yet verified on the chair (`scripts/probes/recline_probe.py` and `recline_check.py` are
-written for it): how long the lead-in lasts and whether it recurs away from upright, which
-way byte 10 moves for each backrest key, whether both actuators can be driven at once (the
-built-ins do that; done one after the other, a move from 70/200 to 200/5 takes about 40 s
-against the built-in's 22 s), and whether the keys act the same inside a manual session.
+- **A backrest key carries the legrest along.** Recline raises it, upright lowers it, at the
+  legrest's normal speed: the upright key took the chair from 130/200 to 0/3 in 18 s.
+- **Until the legrest gets a key of its own.** A legrest key, or a legrest STOP, sent after
+  the backrest key makes the legrest do exactly that while the backrest carries on: recline
+  plus legrest-down moved 63/200 to 107/116 in 6 s; recline followed by a legrest stop moved
+  the backrest 63 → 94 with the legrest fixed at 97; and a legrest stopped mid-way stayed
+  at 68 while the backrest ran on for 4 s.
+- **Keys latch, and the chair stops at the end of the travel by itself** (legrest raise with
+  no stop sent: ran to 200 and the direction flag cleared).
+- **Lead-in.** The first recline after power-on is preceded by 24 s in which the backrest
+  stands still with byte 48 bits 0–1 set (the legrest is carried up meanwhile). A second
+  recline in the same power-on started at once.
+- **Outside a session the recline key stops at 130** by itself. Built-ins take the backrest
+  to 200; whether the key goes past 130 inside a session is not known yet.
+- **Inside a manual session** (after the scan) the keys act the same: upright 5 s took
+  102/200 to 62/144, recline 5 s took it back to 100/199, and both pairs of keys moved both
+  actuators together.
+
+So both actuators are driven at once, each to its own target, and whenever a backrest key
+goes out the legrest's own command (its move key, or a stop) is sent right after it. A key is
+released on arrival (within 5 units is left alone), when nothing has moved for 3 s (legrest)
+or 6 s (backrest; the lead-in counts as movement), after 30 s / 75 s at most, on pause, on a
+pinch sensor, and when the routine ends or is stopped. Steering waits for the body scan like
+the mech steering. A stage with a pose does not send the zero-gravity preset: key 0x2440
+(preset 0), which every stage used to send, drives the chair upright (the steering check of
+2026-11-30 shows it going from 135/158 to 0/0 during the first stages).
+
+Not yet run on the chair: the steering itself (`scripts/probes/recline_check.py` is the
+end-to-end check), and therefore whether poses beyond backrest 130 are reachable.
 
 ## Airbags
 
