@@ -139,8 +139,10 @@ after the pose was reached and with no key from us, the legrest went 199 → 97,
 and down to 97 again (about 8 s each way), each time with the foot and calf valves on and
 never otherwise: the airbag program's leg stretch. The steering leaves a pose alone once it
 has been reached, so it does not fight this; the price is that a stage can end with the
-legrest mid-stretch. It also means some of the legrest's 95–100 positions in the built-in
-recordings are this stretch rather than a pose of their own. (The airbags were on in this
+legrest mid-stretch. The legrest's 95–100 positions in the built-in recordings are mostly
+poses of their own all the same: of the 154 moves there between about 200 and about 97 with
+the backrest still, 49 had the foot and calf bags gripping, 55 only the foot bags and 50
+neither, so gripping does not mark them out and the converter keeps them all. (The airbags were on in this
 check because the built-in used to pass the scan had enabled them; a stage's `air_all: 0`
 sends only key 0x251D, which does not switch the zones off.)
 
@@ -245,6 +247,20 @@ the one-frame dip.
 
 During the body scan the pattern is bit 1 and bit 6 low; with no session the byte is 0.
 
+## Stage fields beyond the mechs' techniques
+
+| Field | Meaning | Replay |
+|---|---|---|
+| `upper_range`, `lower_range` | Where each mech works (raw track units) | Steered, see "Steering the mechs" |
+| `recline` | Backrest / legrest pose | Steered, see "Recline keys and replay" |
+| `lower_speed` | The lower mech's own speed, when it differs from the stage's | Speed keys for each mech |
+| `upper_off` | The upper mech rests: a lower-only stage, or a pause | No upper technique is sent, and a running one is switched off (the keys toggle) |
+| `airbags` / `air_all` | Per-zone levels, or one level for all | With no airbags at all, 0x250F is sent: strength 0 (0x251D) leaves the zones on |
+
+Not replayable: a lower-mech sweep over less than about half its track. The lower mech can be
+let run its whole track or be caught on one spot; nothing found so far sets its direction or
+turning points, so such a sweep becomes a held spot.
+
 ## What else the built-in recordings hold (2026-12-01)
 
 From `scripts/probes/builtin_extras.py`, over the twelve Nov 28 recordings.
@@ -281,7 +297,9 @@ turn; from the unwrapped angle):
 | Lower | 21.3 | 25.7 | 29.9 | 31.6 | 34.2 |
 
 A full-rate recording therefore gives the lower mech's real kneading speed in a built-in,
-where its speed fields are frozen. The Nov 28 recordings are too coarse for it.
+where its speed fields are frozen; the converter does this (`RawPhase::lower_speed`, from
+frames at most 0.4 s apart over at least 3 s of kneading) and stores it as the stage's
+`lower_speed`. The Nov 28 recordings are too coarse for it, so their stages carry none.
 
 **Programs repeat.** Neck & Shoulder matches itself 85% at a lag of 1,495 s and 65% at
 760 s (a block of about 12.5 minutes played twice and a bit), Morning 70% at 885 s, Waist &
