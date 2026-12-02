@@ -17,6 +17,25 @@ So a probe of mech behaviour must first get past the scan: start a built-in prog
 byte 27 & 7 == 0 and byte 6 == 0, then switch to manual. `track_probe.py` does this. Probes
 that skip it (the first three on 2026-11-30) only ever recorded the scan.
 
+## Demo (program 199) does not massage an empty chair
+
+Two recordings, both with nobody in the chair, and in neither do the mechs work:
+
+| | Nov 28 (after 11 other programs, scan done) | Dec 1 (cold start, full rate) |
+|---|---|---|
+| Body scan | already done (26 bits 0–2 = 7, 27 = 0x08) | never starts (27 = 0x00, 26 = 0x90, byte 6 stays 10) |
+| Recline | 177/193 → 99/156 | 0/0 → 100/158 in 47 s |
+| Mechs | upper track 94–98, lower 0, byte 72 all high | parked 174/70, byte 72 all high |
+| Timer | remaining frozen at 1800, elapsed wraps 0–59 | remaining frozen at 600, elapsed wraps 0–59 |
+| Length | cut off by the batch at 8 min | still the same after 18 min |
+
+So the "8 minutes" in the batch recorder was its own cut-off, not something the chair
+reported, and the routine made from the Nov 28 recording holds only the recline. Whether
+Demo does more with someone seated is not known. `rerun_builtins.py` leaves it out.
+
+A chair that is on with a program selected is therefore not proof that the program runs:
+check that the timer counts down and that byte 26 bits 0–2 read 7.
+
 ## Session state
 
 | Byte | Meaning | Source |
