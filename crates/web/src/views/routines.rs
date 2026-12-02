@@ -444,11 +444,22 @@ fn RoutineViewer(
                         } => {
                             vec![
                                 ("Mode", "Manual Syner-D".to_string()),
-                                ("Upper Mech", tech_label(upper_technique).to_string()),
+                                (
+                                    "Upper Mech",
+                                    if step.upper_off { "Off (rests)".to_string() } else { tech_label(upper_technique).to_string() },
+                                ),
                                 ("Lower Mech", lower_tech_label(lower_technique).to_string()),
                                 ("Focus Zone", zone_label(focus_zone).to_string()),
                                 ("Width", width_label(width).to_string()),
-                                ("Speed / 4D Depth", format!("Speed {speed}/5 · 4D {strength_4d}/5")),
+                                (
+                                    "Speed / 4D Depth",
+                                    match step.lower_speed.filter(|_| lower_technique.is_some()) {
+                                        Some(lower) if lower != speed => {
+                                            format!("Speed {speed}/5 (lower mech {lower}/5) · 4D {strength_4d}/5")
+                                        }
+                                        _ => format!("Speed {speed}/5 · 4D {strength_4d}/5"),
+                                    },
+                                ),
                             ]
                         }
                     };
@@ -974,8 +985,10 @@ fn StageCard(
                                 <label>"Technique"</label>
                                 <select
                                     class="select"
+                                    title="What the upper mech does. Off lets it rest, so only the lower mech works during this stage."
                                     prop:value=move || {
                                         step_sig.with(|s| match s.mode {
+                                            _ if s.upper_off => "off".to_string(),
                                             StepMode::Manual { upper_technique, .. } => {
                                                 tech_to_str(upper_technique).to_string()
                                             }
@@ -983,15 +996,19 @@ fn StageCard(
                                         })
                                     }
                                     on:change=move |ev| {
-                                        let t = str_to_tech(&event_target_value(&ev));
+                                        let value = event_target_value(&ev);
                                         step_sig.update(|s| {
-                                            if let StepMode::Manual { upper_technique, .. } = &mut s.mode {
-                                                *upper_technique = t;
+                                            s.upper_off = value == "off";
+                                            if !s.upper_off {
+                                                if let StepMode::Manual { upper_technique, .. } = &mut s.mode {
+                                                    *upper_technique = str_to_tech(&value);
+                                                }
                                             }
                                         });
                                     }
                                 >
                                     {[
+                                        ("off", "Off (upper mech rests)"),
                                         ("knead", "Knead"),
                                         ("tap", "Tap"),
                                         ("knock", "Knock"),
@@ -1010,6 +1027,7 @@ fn StageCard(
                                                     value=val
                                                     selected=move || {
                                                         step_sig.with(|s| match s.mode {
+                                                            _ if s.upper_off => val == "off",
                                                             StepMode::Manual { upper_technique, .. } => {
                                                                 tech_to_str(upper_technique) == val
                                                             }
@@ -1209,6 +1227,31 @@ fn StageCard(
                         }
                     })
                     .collect_view()}
+                <div class="field">
+                    <label title="The lower mech can run at its own speed">"Lower mech speed"</label>
+                    <select
+                        class="input"
+                        title="Same as the stage: one speed for both mechs. A level: the lower mech runs at that speed while the upper one keeps the stage's."
+                        on:change=move |ev| {
+                            let level = event_target_value(&ev).parse::<u8>().ok().filter(|l| (1..=5).contains(l));
+                            step_sig.update(|s| s.lower_speed = level);
+                        }
+                    >
+                        <option value="same" selected=move || step_sig.with(|s| s.lower_speed.is_none())>"Same as the stage"</option>
+                        {(1u8..=5)
+                            .map(|level| {
+                                view! {
+                                    <option
+                                        value=level.to_string()
+                                        selected=move || step_sig.with(|s| s.lower_speed == Some(level))
+                                    >
+                                        {format!("Level {level}")}
+                                    </option>
+                                }
+                            })
+                            .collect_view()}
+                    </select>
+                </div>
                 <div class="field">
                     <label title="The chair's posture during this stage">"Recline"</label>
                     <select
