@@ -165,6 +165,28 @@
             };
           };
 
+          # Command-line measurements on the chair (unattended recordings of the built-in
+          # programs); drives the server like the web app does.
+          probe = pkgs.rustPlatform.buildRustPackage {
+            pname = "imperial-probe";
+            version = "0.1.0";
+            inherit src;
+            inherit cargoDeps;
+            nativeBuildInputs = [ pkgs.pkg-config pkgs.rsync pkgs.mold pkgs.flock ];
+            buildPhase = persistentCargo "imperial-chair" "--profile dev -p imperial-probe";
+            installPhase = ''
+              runHook preInstall
+              install -Dm755 target/debug/imperial-probe $out/bin/imperial-probe
+              runHook postInstall
+            '';
+            doCheck = false;
+            meta = {
+              description = "Measurements on the Infinity Ultra Imperial, driven through imperial-server";
+              license = lib.licenses.mit;
+              mainProgram = "imperial-probe";
+            };
+          };
+
           docker = pkgs.dockerTools.buildLayeredImage {
             name = "imperial";
             tag = "latest";
@@ -190,7 +212,7 @@
           };
         in
         {
-          inherit web server docker;
+          inherit web server docker probe;
           default = server;
         });
 

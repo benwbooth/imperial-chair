@@ -1,0 +1,17 @@
+[package]
+name = "imperial-probe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Command-line tools that drive imperial-server for measurements on the chair (unattended recordings of the built-in programs)"
+
+[[bin]]
+name = "imperial-probe"
+path = "src/main.rs"
+
+[dependencies]
+imperial-protocol = { path = "../protocol" }
+imperial-client = { path = "../client" }
+clap = { version = "4", features = ["derive", "env"] }
+serde_json = { workspace = true }
+libc = "0.2"

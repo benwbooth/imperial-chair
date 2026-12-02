@@ -4,6 +4,7 @@ members = [
     "crates/server",
     "crates/web",
     "crates/client",
+    "crates/probe",
 ]
 resolver = "2"
 
