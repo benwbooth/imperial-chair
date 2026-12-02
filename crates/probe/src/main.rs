@@ -2,12 +2,18 @@
 //! chair. They sign in and send actions like the web app does, so the server stays the one
 //! place that talks to the chair.
 
+mod audit;
+mod chair;
+mod extras;
+mod marks;
+mod recordings;
 mod rerun;
 
+use chair::{Chair, Res, Stop};
 use clap::{Parser, Subcommand};
 use imperial_client::{block_on, ClientError, ImperialClient};
-use imperial_protocol::ClientAction;
-use rerun::{Chair, Plan, Res, Stop, View};
+use imperial_protocol::{AppSnapshot, ClientAction};
+use rerun::Plan;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -54,6 +60,58 @@ enum Command {
         #[arg(long, default_value_t = 30)]
         minutes: u8,
     },
+    /// Account for every bit of the status frame across all recordings: which bits change,
+    /// and which of those the byte map does not explain.
+    AuditBits {
+        /// Count the bits the audit itself attributed as unexplained again.
+        #[arg(long)]
+        all: bool,
+        /// Every bit that differs between steps with a known lower-mech technique.
+        #[arg(long)]
+        lower: bool,
+        /// Per-recording, per-step detail for these bytes.
+        #[arg(long, num_args = 1..)]
+        byte: Vec<usize>,
+        #[command(flatten)]
+        data: Recordings,
+    },
+    /// What the built-in recordings hold beyond the techniques: recline, kneading
+    /// direction, where a program repeats, the timer.
+    BuiltinExtras {
+        /// Kneading direction and rate in manual sessions instead.
+        #[arg(long)]
+        manual: bool,
+        #[command(flatten)]
+        data: Recordings,
+    },
+    /// Summarize a full-rate recording against a probe's marks file.
+    Marks {
+        capture: PathBuf,
+        marks: PathBuf,
+        /// Print the frames of the steps whose label contains this, instead of the summary.
+        #[arg(long)]
+        dump: Option<String>,
+        /// With --dump: print every Nth frame.
+        #[arg(long, default_value_t = 3)]
+        every: usize,
+    },
+}
+
+/// Which recordings an analysis reads.
+#[derive(clap::Args)]
+struct Recordings {
+    /// The server's data folder (with `captures/` and `probes/`).
+    #[arg(long, env = "IMPERIAL_DATA")]
+    root: Option<PathBuf>,
+    /// Keep the frames the server stored twice after a reconnect (dropped by default).
+    #[arg(long)]
+    keep_copies: bool,
+}
+
+impl Recordings {
+    fn load(&self) -> Vec<recordings::Row> {
+        recordings::load_all(&self.root.clone().unwrap_or_else(recordings::default_root), self.keep_copies)
+    }
 }
 
 /// Set by SIGTERM / SIGINT; every wait checks it.
@@ -126,10 +184,13 @@ impl Server {
 }
 
 impl Chair for Server {
-    fn view(&mut self) -> Res<View> {
-        let snap = self.call(false, &|c| block_on(c.snapshot()))?;
+    fn snapshot(&mut self) -> Res<AppSnapshot> {
         // `call` only hands back a refusal when asked to.
-        snap.map(|s| View::from(&s)).map_err(|why| Stop::Abort { why, hands_off: false })
+        self.call(false, &|c| block_on(c.snapshot()))?.map_err(|why| Stop::Abort { why, hands_off: false })
+    }
+
+    fn epoch_ms(&self) -> u64 {
+        SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
     }
 
     fn act(&mut self, action: ClientAction) -> Res<()> {
@@ -175,6 +236,39 @@ fn main() {
                 all_ok &= out.ok;
             }
             std::process::exit(if all_ok { 0 } else { 1 });
+        }
+        Command::AuditBits { all, lower, byte, data } => {
+            let rows = data.load();
+            let known = audit::known_masks(!all);
+            print!(
+                "{}",
+                if !byte.is_empty() {
+                    audit::detail(&rows, &byte, &known)
+                } else if lower {
+                    audit::lower(&rows, &known)
+                } else {
+                    audit::summary(&rows, &known)
+                }
+            );
+            return;
+        }
+        Command::BuiltinExtras { manual, data } => {
+            let rows = data.load();
+            print!("{}", if manual { extras::manual(&rows) } else { extras::builtins(&rows) });
+            return;
+        }
+        Command::Marks { capture, marks, dump, every } => {
+            match marks::load(&capture, &marks) {
+                Ok((frames, ms)) => print!("{}", match dump {
+                    Some(want) => marks::dump(&frames, &ms, &want, every),
+                    None => marks::summary(&frames, &ms),
+                }),
+                Err(why) => {
+                    eprintln!("{why}");
+                    std::process::exit(1);
+                }
+            }
+            return;
         }
     };
     let plan = Plan {

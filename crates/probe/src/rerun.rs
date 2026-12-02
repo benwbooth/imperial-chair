@@ -24,7 +24,8 @@
 //! Everything the run does to the chair goes through [`Chair`], so the tests drive the same
 //! code with a simulated chair and clock.
 
-use imperial_protocol::{auto_program_name, AppSnapshot, BleConnectionState, ChairCommand, ClientAction};
+use crate::chair::{abort, check_pinch, hands_off, send, wait_connected, wait_off, wait_scan, Chair, Res, Stop, View};
+use imperial_protocol::{auto_program_name, ChairCommand, ClientAction};
 use std::path::{Path, PathBuf};
 
 /// The programs recorded when none are named.
@@ -37,173 +38,11 @@ const REST_BETWEEN_S: f64 = 90.0;
 const STALL_S: f64 = 180.0;
 /// Give up on a program after this long without the Bluetooth link.
 const LINK_LOST_S: f64 = 300.0;
-/// With nobody in the chair the scan times out after about 110 s.
-const SCAN_LIMIT_S: f64 = 330.0;
-
-/// Why a run stops before its plan is done.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Stop {
-    /// Stop the whole run. `hands_off`: send the chair nothing more, not even power off
-    /// (a pinch sensor triggered, or someone else is using the chair).
-    Abort { why: String, hands_off: bool },
-    /// Stopped from outside (SIGTERM or Ctrl-C): switch the chair off and leave.
-    Outside,
-}
-
-pub type Res<T> = Result<T, Stop>;
-
-fn abort<T>(why: impl Into<String>) -> Res<T> {
-    Err(Stop::Abort { why: why.into(), hands_off: false })
-}
-
-fn hands_off<T>(why: impl Into<String>) -> Res<T> {
-    Err(Stop::Abort { why: why.into(), hands_off: true })
-}
-
-/// What the run reads from one snapshot of the server.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct View {
-    /// The server has its Bluetooth link to the chair.
-    pub connected: bool,
-    /// Status frames received over this link so far.
-    pub rx_frames: u64,
-    pub powered_on: bool,
-    /// 0 standby, 1 resetting (returning upright), 2 on, 3 running.
-    pub running_state: u8,
-    pub program: u8,
-    pub paused: bool,
-    pub scanning: u8,
-    pub adjust_countdown: u8,
-    pub remain_s: u16,
-    pub elapsed_s: u16,
-    pub pinch: bool,
-    /// A recording is running on the server.
-    pub recording: bool,
-    /// A custom routine is running on the server.
-    pub routine: bool,
-    pub upper_track: u8,
-    pub lower_track: u8,
-    pub backrest: u8,
-    pub legrest: u8,
-}
-
-impl From<&AppSnapshot> for View {
-    fn from(s: &AppSnapshot) -> Self {
-        let st = &s.status;
-        View {
-            connected: s.connection == BleConnectionState::Connected,
-            rx_frames: s.link_quality.rx_frames,
-            powered_on: st.powered_on,
-            running_state: st.running_state,
-            program: st.auto_program_id,
-            paused: st.paused,
-            scanning: st.shoulder_scanning,
-            adjust_countdown: st.shoulder_adjust_countdown,
-            remain_s: st.remain_seconds,
-            elapsed_s: st.elapsed_seconds,
-            pinch: st.pinch.any_triggered(),
-            recording: s.capture_run.active,
-            routine: s.routine_run.active,
-            upper_track: st.mechs.upper_track,
-            lower_track: st.mechs.lower_track,
-            backrest: st.mechs.backrest,
-            legrest: st.mechs.legrest,
-        }
-    }
-}
-
-/// What the run needs from the outside world. The real one talks to imperial-server; the
-/// tests use a simulated chair with its own clock.
-pub trait Chair {
-    /// The server's current state. Waits out a server restart; `Err` once it gives up.
-    fn view(&mut self) -> Res<View>;
-    /// Do something on the server or chair. A refusal is logged, not an error: every step
-    /// that matters is checked against the next [`View`].
-    fn act(&mut self, action: ClientAction) -> Res<()>;
-    /// Seconds on a clock that only moves forward.
-    fn now(&self) -> f64;
-    fn sleep(&mut self, secs: f64) -> Res<()>;
-    fn log(&mut self, msg: &str);
-}
-
 /// One program's outcome.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Outcome {
     pub ok: bool,
     pub note: String,
-}
-
-fn send(c: &mut impl Chair, command: ChairCommand) -> Res<()> {
-    c.act(ClientAction::SendCommand { command })?;
-    c.sleep(0.45)
-}
-
-fn check_pinch(v: &View) -> Res<()> {
-    if v.pinch {
-        return hands_off("a pinch sensor triggered");
-    }
-    Ok(())
-}
-
-/// The server connected to the chair, with frames arriving.
-pub fn wait_connected(c: &mut impl Chair, wait_s: f64) -> Res<View> {
-    let t0 = c.now();
-    loop {
-        let v = c.view()?;
-        if v.connected && v.rx_frames > 3 {
-            return Ok(v);
-        }
-        if c.now() - t0 >= wait_s {
-            return abort("the server did not get its Bluetooth link to the chair back");
-        }
-        c.sleep(3.0)?;
-    }
-}
-
-/// The chair connected and fully off. After a power-off it reports state 1 while it returns
-/// upright, which is waited for; state 2 or 3 means someone switched it on.
-pub fn wait_off(c: &mut impl Chair, wait_s: f64) -> Res<View> {
-    let t0 = c.now();
-    loop {
-        let v = wait_connected(c, 600.0)?;
-        if !v.powered_on {
-            return Ok(v);
-        }
-        check_pinch(&v)?;
-        if v.running_state >= 2 {
-            return hands_off("the chair is on although this run left it off: someone may be using it");
-        }
-        if c.now() - t0 > wait_s {
-            return abort(format!("the chair did not finish switching off within {wait_s:.0} s"));
-        }
-        c.sleep(3.0)?;
-    }
-}
-
-/// Body scan: nobody is in the chair, so it times out after about 110 s. The adjust prompt
-/// that follows is skipped. True once the program itself is running.
-pub fn wait_scan(c: &mut impl Chair, pid: u8) -> Res<bool> {
-    let t0 = c.now();
-    let mut last_skip = f64::NEG_INFINITY;
-    while c.now() - t0 < SCAN_LIMIT_S {
-        let v = c.view()?;
-        check_pinch(&v)?;
-        let wall = c.now() - t0;
-        // The countdown byte reads 10 from power-on and through the scan, so this presses
-        // the skip key every 8 s all along; the chair ignores it until the prompt is up.
-        if v.adjust_countdown > 0 && wall >= 6.0 && c.now() - last_skip >= 8.0 {
-            send(c, ChairCommand::SkipShoulderAdjust)?;
-            last_skip = c.now();
-        }
-        if wall >= 6.0 && v.running_state >= 2 && !v.paused && v.scanning == 0 && v.adjust_countdown == 0 && v.program == pid {
-            return Ok(true);
-        }
-        if wall >= 20.0 && !v.powered_on {
-            return Ok(false);
-        }
-        c.sleep(1.0)?;
-    }
-    Ok(false)
 }
 
 /// Watch the program until the chair ends it. Returns what went wrong, or `None`.
@@ -594,6 +433,8 @@ pub fn run(c: &mut impl Chair, plan: &Plan, epoch_s: &dyn Fn() -> u64) -> Vec<(u
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chair::snapshot_of;
+    use imperial_protocol::AppSnapshot;
 
     /// A chair that follows a script: `script(t, &mut view)` adjusts the default view of a
     /// program 3 run that started at t = 0 with a 30 minute timer.
@@ -605,7 +446,10 @@ mod tests {
     }
 
     impl<F: Fn(f64, &mut View)> Chair for Scripted<F> {
-        fn view(&mut self) -> Res<View> {
+        fn epoch_ms(&self) -> u64 {
+            1_800_000_000_000 + (self.t * 1000.0) as u64
+        }
+        fn snapshot(&mut self) -> Res<AppSnapshot> {
             let mut v = View {
                 connected: true,
                 rx_frames: 100,
@@ -618,7 +462,7 @@ mod tests {
                 ..View::default()
             };
             (self.script)(self.t, &mut v);
-            Ok(v)
+            Ok(snapshot_of(&v))
         }
         fn act(&mut self, action: ClientAction) -> Res<()> {
             self.acts.push(serde_json::to_string(&action).unwrap());
@@ -858,10 +702,13 @@ mod tests {
     }
 
     impl Chair for Reactive {
-        fn view(&mut self) -> Res<View> {
+        fn epoch_ms(&self) -> u64 {
+            self.epoch.get() * 1000
+        }
+        fn snapshot(&mut self) -> Res<AppSnapshot> {
             let mut v = self.state();
             v.pinch = self.pinch_at.is_some_and(|at| self.t >= at);
-            Ok(v)
+            Ok(snapshot_of(&v))
         }
         fn act(&mut self, action: ClientAction) -> Res<()> {
             match &action {
