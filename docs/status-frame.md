@@ -2,8 +2,34 @@
 
 What each byte means on the Infinity Ultra Imperial (Rongtai RT8801A), and how it was
 verified. "Vendor" means the Rotai phone app's `StandardBleOrderConsumer` reads it that way;
-"probe" means it was confirmed on the chair with `scripts/probes/track_probe.py` or the
+"probe" means it was confirmed on the chair with `imperial-probe track` or the
 airbag probe. Recordings from the probes are kept in `~/.config/imperial-chair/probes/`.
+
+## The tool: `imperial-probe`
+
+Everything in this document was measured or checked with `imperial-probe` (`crates/probe`;
+`nix build .#probe`, or `cargo run -p imperial-probe --` in the dev shell). It signs in to
+imperial-server and sends actions like the web app does. Until 2026-12-01 these were Python
+scripts in `scripts/probes/`; each was ported with its key sequence compared against the
+original, and the recordings and marks files they left keep their names.
+
+| Command | What it does |
+|---|---|
+| `track [--settings] [--skip-actuators] [--attach]` | Actuators at idle, then upper-only and lower-only manual sessions after the scan; `--settings` steps 4D, width and speed instead |
+| `calibrate` | Lower kneading rate per speed, kneading direction per technique, leg extension keys |
+| `handoff [program]` | Whether a built-in hands its lower technique over to manual mode |
+| `position` | How the position keys and focus zones steer each mech |
+| `recline-keys [--skip-session]`, `recline-coupling` | How the recline keys behave, alone and together |
+| `steering-check`, `recline-check` | A temporary routine run end to end: position steering, recline poses |
+| `rerun [--minutes N] [programs]` | Every built-in at full rate, each from a cold start, unattended |
+| `judge <recordings>` | Whether a recording shows its program really running, full length, full rate |
+| `audit-bits [--all] [--lower] [--byte N...]` | Which bits of the frame change, and which the byte map does not explain |
+| `builtin-extras [--manual]` | Recline, kneading direction, repeats and timer in the built-in recordings |
+| `marks <capture> <marks> [--dump text]` | A probe's recording step by step |
+
+The chair probes need the chair EMPTY and off, refuse to start otherwise, write
+`probes/<name>-<time>.marks.jsonl` and copy their recording next to it. They stop on a pinch
+sensor, sending only actuator STOP keys and no power-off.
 
 ## Read this first: the body-scan trap
 
@@ -14,7 +40,7 @@ selected (techniques even read back as set). A built-in program does time out of
 (about 110 s) and then really runs.
 
 So a probe of mech behaviour must first get past the scan: start a built-in program, wait for
-byte 27 & 7 == 0 and byte 6 == 0, then switch to manual. `track_probe.py` does this. Probes
+byte 27 & 7 == 0 and byte 6 == 0, then switch to manual. `imperial-probe track` does this. Probes
 that skip it (the first three on 2026-11-30) only ever recorded the scan.
 
 ## Demo (program 199) does not massage an empty chair
@@ -107,7 +133,7 @@ for the stage before. While the routine runs, `ReclineSteering` holds the actuat
 until the pose is reached.
 
 How the keys behave, measured with the chair empty on 2026-12-01
-(`scripts/probes/recline_probe.py`, `recline_probe2.py`; recordings in the probes folder):
+(`imperial-probe recline-keys` and `recline-coupling`; recordings in the probes folder):
 
 | Key | Effect |
 |---|---|
@@ -141,7 +167,7 @@ the mech steering. A stage with a pose does not send the zero-gravity preset: ke
 (preset 0), which every stage used to send, drives the chair upright (the steering check of
 2026-11-30 shows it going from 135/158 to 0/0 during the first stages).
 
-End-to-end check on the chair (`scripts/probes/recline_check.py`, 2026-12-01, empty chair, a
+End-to-end check on the chair (`imperial-probe recline-check`, 2026-12-01, empty chair, a
 four-stage routine after the body scan):
 
 | Stage | Pose wanted | Started at | Ended at | Time to arrive |
@@ -283,7 +309,7 @@ turning points, so such a sweep becomes a held spot.
 
 ## What else the built-in recordings hold (2026-12-01)
 
-From `scripts/probes/builtin_extras.py`, over the twelve Nov 28 recordings.
+From `imperial-probe builtin-extras`, over the twelve Nov 28 recordings.
 
 **Recline, which the generated routines did not replay until 2026-12-01** (see "Recline keys and
 replay" above). Every program moves the
@@ -296,7 +322,7 @@ routine stage carries today, so a replayed routine leaves the chair wherever it 
 positions, the direction flags (byte 48) and the drive lines (byte 73 bits 1–2) are enough
 to steer both actuators to each stage's pose with the actuator keys.
 
-**Kneading direction.** Measured in a manual session (`scripts/probes/calibration_probe.py`,
+**Kneading direction.** Measured in a manual session (`imperial-probe calibrate`,
 2026-12-01): Knead, Sync and the lower mech's Knead and Sync all turn the motor one way (angle
 rising); Reverse Knead (label 2) turns it the other way at the same rate; Knead & Rub rocks
 back and forth with no net rotation. Built-ins use both directions for long stretches. Upper
@@ -328,7 +354,7 @@ Restore are the same, bin for bin, at the 10-minute and the 30-minute setting.
 
 ## Bit audit (2026-11-30)
 
-`scripts/probes/audit_bits.py` loads every recording (37,362 frames from 24 recordings) and
+`imperial-probe audit-bits` loads every recording (37,362 frames from 24 recordings) and
 classifies all 1,024 bits: 657 are never set, 63 always set, 304 change. Of the changing
 bits 230 were in this file and 74 were not. What the 74 turned out to be:
 
@@ -434,7 +460,7 @@ microphone or accelerometer near the chair, or the main board's firmware.
 
 Two more chair-only routes, both closed (2026-11-30):
 
-- **Handing a built-in over to manual mode** (`scripts/probes/handoff_probe.py`). Manual mode
+- **Handing a built-in over to manual mode** (`imperial-probe handoff`). Manual mode
   reports the lower technique, so if the lower mech kept working across the switch, byte 19
   would name what it was doing. It does not: focus-zone keys leave the built-in running
   untouched, and the upper technique key switches to manual (program 254) with the upper
@@ -450,8 +476,8 @@ Two more chair-only routes, both closed (2026-11-30):
 
 ## Steering the mechs (position control)
 
-Measured with `scripts/probes/position_probe.py` and verified end to end with
-`scripts/probes/steering_check.py` (2026-11-30). The logic lives in
+Measured with `imperial-probe position` and verified end to end with
+`imperial-probe steering-check` (2026-11-30). The logic lives in
 `crates/protocol/src/position.rs`.
 
 **Upper mech**
@@ -501,7 +527,7 @@ A stage with no lower technique switches the lower mech off (its key toggles).
 
 Steering only runs once the chair is actually massaging. An empty chair started cold never
 leaves the body scan (see the top of this file), so testing a routine without a person needs
-a built-in started first; `steering_check.py` does that.
+a built-in started first; `imperial-probe steering-check` does that.
 
 ## Querying the firmware
 

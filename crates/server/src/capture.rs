@@ -716,7 +716,7 @@ impl CaptureEngine {
     /// Takes ~7 minutes. Airbags run without a massage session, so this needs no body scan.
     ///
     /// Mech behaviour cannot be probed this way: a technique selected right after power-on
-    /// leaves an empty chair in its scan state. Use `scripts/probes/track_probe.py`, which
+    /// leaves an empty chair in its scan state. Use `imperial-probe track`, which
     /// first lets a built-in program finish the scan (see `docs/status-frame.md`).
     pub async fn start_probe(self: &Arc<Self>) -> Result<(), String> {
         self.start_probe_plan(probe_plan(), "Airbag map probe").await

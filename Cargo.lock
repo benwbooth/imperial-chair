@@ -1398,6 +1398,7 @@ dependencies = [
  "imperial-client",
  "imperial-protocol",
  "libc",
+ "serde",
  "serde_json",
 ]
 

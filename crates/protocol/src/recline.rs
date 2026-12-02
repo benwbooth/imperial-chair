@@ -6,7 +6,7 @@
 //! a person would hold on the remote, and lets go of them again.
 //!
 //! How the keys behave, measured on the chair (docs/status-frame.md, "Recline keys and
-//! replay"; `scripts/probes/recline_probe.py` and `recline_probe2.py`, 2026-12-01):
+//! replay"; `imperial-probe recline-keys` and `recline-coupling`, 2026-12-01):
 //! - Legrest: 0x2E20 raises byte 11, 0x2E21 lowers it, about 12 units/s; 0x2E22 stops it
 //!   within a frame, after which it coasts 1–3 units.
 //! - Backrest: 0x2E11 reclines (byte 10 rises), 0x2E10 brings it upright, 7–8 units/s. The

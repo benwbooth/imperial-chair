@@ -13,5 +13,6 @@ path = "src/main.rs"
 imperial-protocol = { path = "../protocol" }
 imperial-client = { path = "../client" }
 clap = { version = "4", features = ["derive", "env"] }
+serde = { workspace = true }
 serde_json = { workspace = true }
 libc = "0.2"

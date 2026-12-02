@@ -306,6 +306,22 @@ pub fn recording_for(captures: &Path, pid: u8, since_s: u64) -> Option<PathBuf> 
     best.map(|(_, p)| p)
 }
 
+/// The newest saved recording started at or after `since_s`, whatever it holds (the
+/// server names a recording after the first program it sees: `auto-<program>-<started>`).
+pub fn newest_recording(captures: &Path, since_s: u64) -> Option<PathBuf> {
+    let mut best: Option<(u64, PathBuf)> = None;
+    for entry in std::fs::read_dir(captures).ok()?.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(started) = name.strip_suffix(".json").and_then(|s| s.rsplit_once('-')).and_then(|(_, s)| s.parse::<u64>().ok()) else {
+            continue;
+        };
+        if started + 5 >= since_s && best.as_ref().map_or(true, |(b, _)| started > *b) {
+            best = Some((started, entry.path()));
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
 /// Find the recording a program left, keep a copy, and judge it.
 pub fn check_recording(captures: &Path, keep: &Path, pid: u8, since_s: u64, minutes: u8, trouble: Option<&str>) -> Outcome {
     let Some(path) = recording_for(captures, pid, since_s) else {
