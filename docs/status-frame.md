@@ -339,6 +339,15 @@ whether each motor of the upper mech is on, and how fast:
 | Sync | Both on |
 | Bone Relax | Mostly percussion 0, sometimes 1–2 |
 
+The capture converter uses this for built-in recordings (`RawPhase::upper_technique`): a
+stage gets the manual technique closest to what the upper mech's motors did under its label.
+Kneading that turned in reverse becomes Reverse Knead; a "Knock" with the kneading motor on
+becomes Sync; a "Sync" with percussion off becomes kneading, and with kneading off, Knock.
+The stage speed is the kneading speed, or the percussion speed when only percussion runs. A
+built-in "Sync" (reversed kneading plus percussion) has no manual equivalent and is replayed
+as Sync, kneading forward. Manual sessions keep their labels, because there both fields just
+show the speed setting.
+
 **Lower mech.** Its two speed fields read 2 / 2 in all 18,573 built-in frames, and its label
 (byte 19) reads 0. With the upper mech's percussion now known frame by frame, every other bit
 was tested against it: none follows it (the best, byte 32 bit 3, is set in 80% of percussion
