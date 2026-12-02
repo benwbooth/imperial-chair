@@ -1,6 +1,6 @@
 use crate::ble::{ChairController, POLL_BOOST_ROUTINE};
 use imperial_protocol::{
-    command_already_active, decode_lower_mode, mech_stop, ActuatorAxis, ActuatorDirection, ChairCommand,
+    command_already_active, decode_lower_mode, decode_upper_mode, mech_stop, ActuatorAxis, ActuatorDirection, ChairCommand,
     ReclineSteering, Routine, RoutineRunState, StageSteering, StepMode,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -116,6 +116,16 @@ impl RoutineSequencer {
                     if let Some(technique) = running {
                         info!("Stage {}: lower mech off (was {:?})", idx + 1, technique);
                         let _ = ctrl.send_command(ChairCommand::LowerTechnique { technique }).await;
+                        tokio::time::sleep(Duration::from_millis(350)).await;
+                    }
+                }
+
+                // The same for an upper mech that is to rest.
+                if step.upper_off && matches!(&step.mode, StepMode::Manual { .. }) {
+                    let running = decode_upper_mode(ctrl.snapshot.read().await.status.upper_manual_mode);
+                    if let Some(technique) = running {
+                        info!("Stage {}: upper mech off (was {:?})", idx + 1, technique);
+                        let _ = ctrl.send_command(ChairCommand::UpperTechnique { technique }).await;
                         tokio::time::sleep(Duration::from_millis(350)).await;
                     }
                 }

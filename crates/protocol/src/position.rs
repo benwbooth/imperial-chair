@@ -381,7 +381,8 @@ impl StageSteering {
         }
         let lower = step.lower_range.filter(|_| lower_active).map(lower_plan);
         let pinned = matches!(lower, Some(LowerPlan::Point(_)));
-        let upper = step.upper_range.map(|r| UpperDriver::new(upper_plan(r, pinned)));
+        // An upper mech that rests is not steered.
+        let upper = step.upper_range.filter(|_| !step.upper_off).map(|r| UpperDriver::new(upper_plan(r, pinned)));
         if upper.is_none() && lower.is_none() {
             return None;
         }
@@ -522,6 +523,8 @@ mod steering_tests {
             upper_range: upper,
             lower_range: lower,
             recline: None,
+            lower_speed: None,
+            upper_off: false,
         }
     }
 

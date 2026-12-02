@@ -114,6 +114,14 @@ pub struct RoutineStep {
     /// would drive the chair to its own posture, upright for preset 0).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recline: Option<crate::recline::ReclinePose>,
+    /// The lower mech's speed (1–5) when it is to differ from the stage's speed, which
+    /// otherwise applies to both mechs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lower_speed: Option<u8>,
+    /// The upper mech rests during this stage: only the lower mech works (or neither, for a
+    /// pause). The stage's upper technique is then ignored.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub upper_off: bool,
 }
 
 impl RoutineStep {
@@ -139,9 +147,13 @@ impl RoutineStep {
                 speed,
                 strength_4d,
             } => {
-                cmds.push(ChairCommand::UpperTechnique {
-                    technique: *upper_technique,
-                });
+                // An upper mech that is to rest gets no technique here; the sequencer switches
+                // off whatever it is running (the technique keys toggle).
+                if !self.upper_off {
+                    cmds.push(ChairCommand::UpperTechnique {
+                        technique: *upper_technique,
+                    });
+                }
                 if let Some(lower) = lower_technique {
                     cmds.push(ChairCommand::LowerTechnique { technique: *lower });
                 }
@@ -162,10 +174,22 @@ impl RoutineStep {
                     _ => {}
                 }
                 cmds.push(ChairCommand::Width { width: *width });
-                cmds.push(ChairCommand::Speed {
-                    mech: MechSelector::Both,
-                    level: (*speed).clamp(1, 5),
-                });
+                match self.lower_speed.filter(|_| lower_technique.is_some()) {
+                    Some(lower) if lower.clamp(1, 5) != (*speed).clamp(1, 5) => {
+                        cmds.push(ChairCommand::Speed {
+                            mech: MechSelector::Upper,
+                            level: (*speed).clamp(1, 5),
+                        });
+                        cmds.push(ChairCommand::Speed {
+                            mech: MechSelector::Lower,
+                            level: lower.clamp(1, 5),
+                        });
+                    }
+                    _ => cmds.push(ChairCommand::Speed {
+                        mech: MechSelector::Both,
+                        level: (*speed).clamp(1, 5),
+                    }),
+                }
                 cmds.push(ChairCommand::Strength4D {
                     level: (*strength_4d).min(5),
                 });
@@ -192,6 +216,13 @@ impl RoutineStep {
                     cmds.push(ChairCommand::AirbagStrength { zone, level });
                 }
             }
+        } else if self.air_all == 0 {
+            // Strength 0 (0x251D) leaves the zones enabled, and an enabled leg zone has the
+            // chair working the legrest by itself; 0x250F is what switches them off.
+            cmds.push(ChairCommand::AirbagToggle {
+                zone: AirbagZone::All,
+                on: false,
+            });
         } else {
             cmds.push(ChairCommand::AirbagStrength {
                 zone: AirbagZone::All,
@@ -276,6 +307,8 @@ fn manual_step(
         upper_range: None,
         lower_range: None,
         recline: None,
+        lower_speed: None,
+        upper_off: false,
     }
 }
 
@@ -305,6 +338,8 @@ fn auto_step(
         upper_range: None,
         lower_range: None,
         recline: None,
+        lower_speed: None,
+        upper_off: false,
     }
 }
 
@@ -536,6 +571,8 @@ pub fn routine_from_auto_program(program_id: u8) -> Option<Routine> {
             upper_range: None,
             lower_range: None,
             recline: None,
+            lower_speed: None,
+            upper_off: false,
         }],
     })
 }
@@ -708,6 +745,31 @@ mod tests {
 #[cfg(test)]
 mod airbag_tests {
     use super::*;
+
+    #[test]
+    fn a_stage_without_airbags_switches_the_zones_off() {
+        // Strength 0 alone (0x251D) leaves the zones enabled; 0x250F is what clears them.
+        let mut step = crate::editing::blank_step(1);
+        step.air_all = 0;
+        let codes: Vec<u16> = step.to_commands().iter().filter_map(|c| c.to_key_code()).collect();
+        assert!(codes.contains(&0x250F), "{codes:04x?}");
+        assert!(!codes.contains(&0x251D), "{codes:04x?}");
+        step.air_all = 3;
+        let codes: Vec<u16> = step.to_commands().iter().filter_map(|c| c.to_key_code()).collect();
+        assert!(codes.contains(&0x2512) && !codes.contains(&0x250F), "{codes:04x?}");
+    }
+
+    #[test]
+    fn an_upper_mech_that_rests_gets_no_technique_and_no_steering() {
+        let mut step = crate::editing::blank_step(1);
+        step.upper_off = true;
+        step.upper_range = Some(crate::position::TrackRange::new(100, 104));
+        assert!(!step.to_commands().iter().any(|c| matches!(c, ChairCommand::UpperTechnique { .. })));
+        assert!(step.to_commands().iter().any(|c| matches!(c, ChairCommand::LowerTechnique { .. })));
+        assert!(crate::position::StageSteering::for_step(&step).is_none(), "nothing to steer");
+        step.upper_off = false;
+        assert!(crate::position::StageSteering::for_step(&step).is_some());
+    }
 
     #[test]
     fn per_zone_airbags_clear_then_add_each_zone() {

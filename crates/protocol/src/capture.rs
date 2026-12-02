@@ -282,6 +282,15 @@ pub const LOWER_TRAVELLING: u8 = 2;
 /// A built-in has it percussing on one spot (the chair's own state flags, byte 72).
 pub const LOWER_PERCUSSING: u8 = 3;
 
+/// How fast the lower kneading motor turns at speed levels 1–5, in angle units per second
+/// (calibration probe, 2026-12-01). Levels 3 and 4 are close together.
+const LOWER_KNEAD_RATES: [f32; 5] = [21.3, 25.7, 29.9, 31.6, 34.2];
+/// Frames this far apart at most are used for the turning rate; the older recordings, a
+/// frame every 0.6 s or more with uneven timing, are too coarse for it.
+const LOWER_RATE_MAX_GAP_MS: u64 = 400;
+/// The rate is only trusted over at least this much kneading.
+const LOWER_RATE_MIN_MS: u64 = 3_000;
+
 /// What the upper mech's motors did under one technique label (time in ms).
 #[derive(Debug, Clone, Copy, Default)]
 struct UpperMotors {
@@ -445,6 +454,12 @@ struct RawPhase {
     /// Time under each upper technique code. A passage that alternates two techniques every
     /// few seconds is folded into one stage, which should carry the one that ran longest.
     upper_ms: [u64; 32],
+    /// How far (angle units) the lower kneading motor turned over how long, counted only
+    /// between frames close enough together to trust; gives its speed in a built-in.
+    lower_turn_units: u64,
+    lower_turn_ms: u64,
+    /// Time at each reported lower speed (manual sessions, where the field is live).
+    lower_speed_ms: [u64; 8],
     /// Per upper technique code, what the upper mech's motors were doing under that label:
     /// time with the kneading motor on, with percussion on, turning forward, turning in reverse.
     upper_motors: [UpperMotors; 32],
@@ -474,6 +489,11 @@ impl RawPhase {
         self.lower_travel_ms += other.lower_travel_ms;
         self.lower_percuss_ms += other.lower_percuss_ms;
         for (a, b) in self.upper_ms.iter_mut().zip(&other.upper_ms) {
+            *a += b;
+        }
+        self.lower_turn_units += other.lower_turn_units;
+        self.lower_turn_ms += other.lower_turn_ms;
+        for (a, b) in self.lower_speed_ms.iter_mut().zip(&other.lower_speed_ms) {
             *a += b;
         }
         for (a, b) in self.upper_motors.iter_mut().zip(&other.upper_motors) {
@@ -584,6 +604,25 @@ impl RawPhase {
         })
     }
 
+    /// The lower mech's speed level in this stage, when it can be told. A manual session
+    /// reports it. A built-in does not (the field reads 2 throughout), but the kneading motor's
+    /// turning rate gives it, provided the recording has frames close enough together.
+    fn lower_speed(&self) -> Option<u8> {
+        if decode_lower_mode(self.sig.lower_mode).is_some() {
+            let (level, &ms) = self.lower_speed_ms.iter().enumerate().max_by_key(|&(_, &ms)| ms)?;
+            return (ms > 0 && (1..=5).contains(&level)).then_some(level as u8);
+        }
+        if self.lower_turn_ms < LOWER_RATE_MIN_MS {
+            return None;
+        }
+        let rate = self.lower_turn_units as f32 * 1000.0 / self.lower_turn_ms as f32;
+        let nearest = LOWER_KNEAD_RATES
+            .iter()
+            .enumerate()
+            .min_by(|a, b| (a.1 - rate).abs().total_cmp(&(b.1 - rate).abs()))?;
+        Some(nearest.0 as u8 + 1)
+    }
+
     /// The pose the chair rested in for most of this stage.
     fn recline(&self) -> Option<ReclinePose> {
         let mode = |hist: &[u32]| {
@@ -661,6 +700,21 @@ fn build_raw_phases(samples: &[Sample]) -> Vec<RawPhase> {
             upper_hist[st.walk_percent as usize] = weight;
         }
         let percussing = st.mechs.lower_percussing;
+        // How far the lower kneading motor turned since the previous frame, when the two are
+        // close enough together for that to be a rate.
+        let lower_turn = match i.checked_sub(1).map(|j| &samples[j]) {
+            Some(prev) if st.mechs.lower_kneading => {
+                let gap = samples[i].t_ms.saturating_sub(prev.t_ms);
+                let step = crate::status::LiveMechs::knead_step(prev.st.mechs.lower_knead_angle, st.mechs.lower_knead_angle)
+                    .unsigned_abs() as u64;
+                if (100..=LOWER_RATE_MAX_GAP_MS).contains(&gap) && step <= crate::status::LiveMechs::KNEAD_DIR_MAX_STEP as u64 {
+                    (step, gap)
+                } else {
+                    (0, 0)
+                }
+            }
+            _ => (0, 0),
+        };
         let mut lower_hist = vec![0u32; 256];
         if st.mechs.lower_kneading || st.mechs.lower_travelling || percussing {
             lower_hist[st.mechs.lower_track as usize] = weight;
@@ -690,6 +744,15 @@ fn build_raw_phases(samples: &[Sample]) -> Vec<RawPhase> {
             upper_ms: {
                 let mut m = [0u64; 32];
                 m[(st.upper_manual_mode as usize).min(31)] = dt;
+                m
+            },
+            lower_turn_units: lower_turn.0,
+            lower_turn_ms: lower_turn.1,
+            lower_speed_ms: {
+                let mut m = [0u64; 8];
+                if st.lower_manual_mode > 0 {
+                    m[(st.lower_speed as usize).min(7)] = dt;
+                }
                 m
             },
             upper_motors: {
@@ -815,15 +878,27 @@ pub fn capture_to_routine(rec: &CaptureRecord) -> Routine {
         }
 
         let ranges;
-        let (mode, title) = if let Some(upper_tech) = p.upper_technique(builtin) {
+        // Label 0 is an upper mech that rests: a stage for the lower mech alone, or a pause.
+        let upper_off = p.sig.upper_mode == 0;
+        let upper = if upper_off { Some(MassageTechnique::Knead) } else { p.upper_technique(builtin) };
+        let lower_speed;
+        let (mode, title) = if let Some(upper_tech) = upper {
             let (lower_tech, lower_source) = p.lower_technique();
-            let lower_suffix = match (lower_tech, lower_source) {
-                (Some(l), LowerSource::TravelGuess) => format!(" + Lower {}?", lower_short_name(l)),
-                (Some(l), LowerSource::InPlace) => format!(" + Lower {} in place", lower_short_name(l)),
-                (Some(l), _) => format!(" + Lower {}", lower_short_name(l)),
-                (None, _) => String::new(),
+            let lower_name = match (lower_tech, lower_source) {
+                (Some(l), LowerSource::TravelGuess) => Some(format!("Lower {}?", lower_short_name(l))),
+                (Some(l), LowerSource::InPlace) => Some(format!("Lower {} in place", lower_short_name(l))),
+                (Some(l), _) => Some(format!("Lower {}", lower_short_name(l))),
+                (None, _) => None,
             };
-            let upper_range = p.upper_range();
+            let head = match (upper_off, lower_name) {
+                (false, Some(l)) => format!("{} + {l}", tech_short_name(upper_tech)),
+                (false, None) => tech_short_name(upper_tech).to_string(),
+                (true, Some(l)) => l,
+                (true, None) => "Rest".to_string(),
+            };
+            let speed = p.sig.speed.clamp(1, 5);
+            lower_speed = lower_tech.and(p.lower_speed());
+            let upper_range = p.upper_range().filter(|_| !upper_off);
             let lower_range = lower_tech.and(p.lower_range());
             let mut details = format!("4D {}", p.depth_max.min(5));
             if let Some(r) = upper_range {
@@ -833,6 +908,9 @@ pub fn capture_to_routine(rec: &CaptureRecord) -> Routine {
             if let Some(r) = lower_range {
                 let (a, b) = r.lower_pct();
                 details.push_str(&format!(" · Lower {a}–{b}%"));
+            }
+            if let Some(l) = lower_speed.filter(|&l| l != speed || upper_off) {
+                details.push_str(&format!(" · Lower speed {l}"));
             }
             if let Some(pose) = p.recline().filter(|_| reclined) {
                 let (back, legs) = pose.pct();
@@ -845,10 +923,10 @@ pub fn capture_to_routine(rec: &CaptureRecord) -> Routine {
                     lower_technique: lower_tech,
                     focus_zone: decode_focus_zone(p.sig.focus_zone),
                     width: p.width(),
-                    speed: p.sig.speed.clamp(1, 5),
+                    speed,
                     strength_4d: p.depth_max.min(5),
                 },
-                format!("{}{lower_suffix} ({details})", tech_short_name(upper_tech)),
+                format!("{head} ({details})"),
             )
         } else {
             continue;
@@ -868,7 +946,13 @@ pub fn capture_to_routine(rec: &CaptureRecord) -> Routine {
             upper_range: ranges.0,
             lower_range: ranges.1,
             recline: p.recline().filter(|_| reclined),
+            lower_speed,
+            upper_off,
         });
+    }
+    // A recording in which neither mech ever worked has nothing to turn into a routine.
+    if steps.iter().all(|s| s.upper_off && matches!(s.mode, StepMode::Manual { lower_technique: None, .. })) {
+        steps.clear();
     }
 
     // Unknown techniques cannot be translated into manual commands. A single native
@@ -876,7 +960,7 @@ pub fn capture_to_routine(rec: &CaptureRecord) -> Routine {
     if !phases.is_empty()
         && phases
             .iter()
-            .any(|p| decode_upper_mode(p.sig.upper_mode).is_none())
+            .any(|p| p.sig.upper_mode != 0 && decode_upper_mode(p.sig.upper_mode).is_none())
     {
         steps.clear();
         if rec.program_id > 0 {
@@ -896,6 +980,8 @@ pub fn capture_to_routine(rec: &CaptureRecord) -> Routine {
                 upper_range: None,
                 lower_range: None,
                 recline: None,
+                lower_speed: None,
+                upper_off: false,
             });
         }
     }
@@ -1437,6 +1523,93 @@ mod measured_lower_mech_tests {
             upper_techniques(&routine),
             vec![(MassageTechnique::Knock, 2), (MassageTechnique::Knead, 2), (MassageTechnique::KneadReverse, 2)]
         );
+    }
+
+    /// 60 s of lower kneading in place per entry, the angle advancing `step` every `gap_ms`.
+    fn lower_kneading(program_id: u8, gap_ms: u64, stretches: &[i32]) -> Routine {
+        let mut raw = Vec::new();
+        let mut angle = 0i32;
+        let mut t = 0u64;
+        for (n, &step) in stretches.iter().enumerate() {
+            let frames = 60_000 / gap_ms;
+            for _ in 0..frames {
+                angle = (angle + step).rem_euclid(81);
+                // A different upper label per stretch keeps the stretches apart as stages.
+                let mut p = payload(if n % 2 == 0 { 1 } else { 10 }, 120, 3, 40, angle as u8);
+                p[16] = program_id;
+                p[72] = 0xBF; // lower kneading flag
+                raw.push(RawFrame::new(t, &p));
+                t += gap_ms;
+            }
+        }
+        let mut rec = record(raw, stretches.len() as u32 * 60);
+        rec.program_id = program_id;
+        capture_to_routine(&rec)
+    }
+
+    #[test]
+    fn a_builtins_lower_speed_comes_from_how_fast_its_kneading_motor_turns() {
+        // 4 units per 200 ms is 20 units/s (level 1 turns at 21.3); 6 per 200 ms is 30 (level 3
+        // at 29.9); 7 per 200 ms is 35 (level 5 at 34.2).
+        let routine = lower_kneading(3, 200, &[4, 6, 7]);
+        let speeds: Vec<Option<u8>> = routine.steps.iter().map(|s| s.lower_speed).collect();
+        assert_eq!(speeds, vec![Some(1), Some(3), Some(5)], "{:?}", routine.steps.iter().map(|s| &s.title).collect::<Vec<_>>());
+        // The stage speed (upper, 2) differs, so the title says so and both keys are sent.
+        assert!(routine.steps[1].title.contains("· Lower speed 3"), "{}", routine.steps[1].title);
+        let cmds = routine.steps[1].to_commands();
+        use crate::commands::{ChairCommand, MechSelector};
+        assert!(cmds.contains(&ChairCommand::Speed { mech: MechSelector::Upper, level: 2 }));
+        assert!(cmds.contains(&ChairCommand::Speed { mech: MechSelector::Lower, level: 3 }));
+
+        // The older recordings, a frame every 0.6 s, are too coarse: no speed is claimed.
+        let coarse = lower_kneading(3, 600, &[12, 18]);
+        assert!(coarse.steps.iter().all(|s| s.lower_speed.is_none()));
+        assert!(coarse.steps.iter().all(|s| matches!(s.mode, StepMode::Manual { lower_technique: Some(LowerMechTechnique::Knead), .. })));
+    }
+
+    #[test]
+    fn a_resting_upper_mech_gives_a_lower_only_stage() {
+        // A manual session: lower tap alone at lower speed 4, then nothing at all.
+        let mut raw = Vec::new();
+        for i in 0..600u64 {
+            // The lower mech walks its track while it taps, then stands still.
+            let mut p = payload(0, 174, if i < 300 { (i % 60) as u8 } else { 70 }, 0, 0);
+            p[16] = 254;
+            p[22] = 0; // upper speed 0
+            if i < 300 {
+                p[19] = 3; // lower tap
+                p[20] = 0x10;
+                p[23] = 0x02 | (4 << 5); // lower speed 4 (its second field shows the same)
+            }
+            raw.push(RawFrame::new(i * 200, &p));
+        }
+        let mut rec = record(raw, 120);
+        rec.program_id = 254;
+        let routine = capture_to_routine(&rec);
+        assert_eq!(routine.steps.len(), 2, "{:?}", routine.steps.iter().map(|s| &s.title).collect::<Vec<_>>());
+        let lower_only = &routine.steps[0];
+        assert!(lower_only.upper_off);
+        assert!(
+            lower_only.title.starts_with("Lower Tap ("),
+            "{:?}",
+            routine.steps.iter().map(|s| (&s.title, s.duration_secs)).collect::<Vec<_>>()
+        );
+        assert_eq!(lower_only.lower_speed, Some(4));
+        assert!(lower_only.upper_range.is_none());
+        assert!(!lower_only.to_commands().iter().any(|c| matches!(c, crate::commands::ChairCommand::UpperTechnique { .. })));
+        assert!(routine.steps[1].upper_off && routine.steps[1].title.starts_with("Rest ("), "{}", routine.steps[1].title);
+
+        // Nothing but rest is not a routine.
+        let mut raw = Vec::new();
+        for i in 0..300u64 {
+            let mut p = payload(0, 174, 70, 0, 0);
+            p[16] = 254;
+            p[22] = 0;
+            raw.push(RawFrame::new(i * 200, &p));
+        }
+        let mut rec = record(raw, 60);
+        rec.program_id = 254;
+        assert!(capture_to_routine(&rec).steps.is_empty());
     }
 
     #[test]

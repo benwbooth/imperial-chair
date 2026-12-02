@@ -28,6 +28,8 @@ pub fn blank_step(n: u32) -> RoutineStep {
         upper_range: None,
         lower_range: None,
         recline: None,
+        lower_speed: None,
+        upper_off: false,
     }
 }
 
