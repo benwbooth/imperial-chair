@@ -126,12 +126,25 @@ def wait_off(wait_s=300):
 
 
 def load_frames(path):
-    """[(t_ms, 128 bytes)] of a saved recording; [] if it cannot be read."""
+    """[(t_ms, 128 bytes)] of a saved recording; [] if it cannot be read.
+
+    After the server has reconnected to the chair within one process, it receives every
+    notification twice (seen 2026-12-01: identical frames 0-1 ms apart from the reconnect
+    on). The chair answers one poll with one frame and polls are 150 ms apart, so an
+    identical frame within 30 ms is such a copy and is dropped here."""
     try:
         c = json.load(open(path))
     except Exception:  # noqa: BLE001
         return []
-    return [(t, bytes.fromhex(h)) for t, h in c.get("raw_frames") or [] if len(h) == 256]
+    out = []
+    for t, h in c.get("raw_frames") or []:
+        if len(h) != 256:
+            continue
+        d = bytes.fromhex(h)
+        if out and t - out[-1][0] < 30 and d == out[-1][1]:
+            continue
+        out.append((t, d))
+    return out
 
 
 def measure(frames, program_id):
