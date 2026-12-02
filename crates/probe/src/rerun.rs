@@ -398,24 +398,31 @@ pub fn run(c: &mut impl Chair, plan: &Plan, epoch_s: &dyn Fn() -> u64) -> Vec<(u
         for pid in queue {
             c.log(&format!("== {} (program {pid}){}", auto_program_name(pid), if round == 2 { " again" } else { "" }));
             let since_s = epoch_s();
-            let step = run_on_chair(c, pid, plan.minutes).and_then(|trouble| {
-                let out = check_recording(&plan.captures, &plan.keep, pid, since_s, plan.minutes, trouble.as_deref());
-                c.log(&format!("   {}: {}", if out.ok { "ok" } else { "NOT GOOD" }, out.note));
-                c.log(&format!("   resting {REST_BETWEEN_S:.0} s"));
-                c.sleep(REST_BETWEEN_S).map(|_| out)
-            });
-            match step {
-                Ok(out) => {
-                    if !out.ok && round == 1 {
-                        again.push(pid);
-                    }
-                    results.retain(|(p, _)| *p != pid);
-                    results.push((pid, out));
-                }
+            let trouble = match run_on_chair(c, pid, plan.minutes) {
+                Ok(trouble) => trouble,
                 Err(stop) => {
+                    // What was recorded up to here stays on the server, unjudged.
+                    let why = match &stop {
+                        Stop::Abort { why, .. } => why.clone(),
+                        Stop::Outside => "stopped from outside".into(),
+                    };
+                    results.retain(|(p, _)| *p != pid);
+                    results.push((pid, Outcome { ok: false, note: format!("stopped: {why}") }));
                     stopped = Some(stop);
                     break 'rounds;
                 }
+            };
+            let out = check_recording(&plan.captures, &plan.keep, pid, since_s, plan.minutes, trouble.as_deref());
+            c.log(&format!("   {}: {}", if out.ok { "ok" } else { "NOT GOOD" }, out.note));
+            if !out.ok && round == 1 {
+                again.push(pid);
+            }
+            results.retain(|(p, _)| *p != pid);
+            results.push((pid, out));
+            c.log(&format!("   resting {REST_BETWEEN_S:.0} s"));
+            if let Err(stop) = c.sleep(REST_BETWEEN_S) {
+                stopped = Some(stop);
+                break 'rounds;
             }
         }
     }
@@ -780,7 +787,10 @@ mod tests {
             self.t
         }
         fn sleep(&mut self, secs: f64) -> Res<()> {
-            if self.outside_at.is_some_and(|at| self.t >= at) {
+            // A stop from outside cuts the sleep it falls into short.
+            if let Some(at) = self.outside_at.filter(|at| self.t + secs >= *at) {
+                self.t = self.t.max(at);
+                self.epoch.set(1_800_000_000 + self.t as u64);
                 return Err(Stop::Outside);
             }
             self.t += secs;
@@ -907,7 +917,8 @@ mod tests {
         let (mut c, plan, epoch) = rig(&[3, 4], "outside");
         c.outside_at = Some(400.0); // in the middle of program 3
         let summary = run(&mut c, &plan, &|| epoch.get());
-        assert!(summary.iter().all(|(_, out)| !out.ok));
+        assert_eq!(summary[0].1, Outcome { ok: false, note: "stopped: stopped from outside".into() });
+        assert_eq!(summary[1].1, Outcome { ok: false, note: "not run".into() });
         assert!(c.sent.last().unwrap().ends_with(r#"{"type":"power","on":false}"#), "{:#?}", c.sent);
         assert!(!c.recording && c.read_only && c.on_at.is_none());
         assert!(c.logs.iter().any(|l| l == "STOPPED from outside"), "{:#?}", c.logs);
@@ -917,10 +928,23 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_during_the_rest_keeps_the_result_of_the_program_just_recorded() {
+        let (mut c, plan, epoch) = rig(&[3, 4], "rest");
+        // Program 3 is over after about 730 s; the 90 s rest follows.
+        c.outside_at = Some(780.0);
+        let summary = run(&mut c, &plan, &|| epoch.get());
+        assert!(summary[0].1.ok, "{:#?}\n{:#?}", summary, c.logs);
+        assert_eq!(summary[1].1.note, "not run");
+        assert!(!c.recording && c.read_only && c.on_at.is_none());
+        std::fs::remove_dir_all(plan.keep.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn a_pinch_stops_the_run_and_the_chair_is_sent_nothing_more() {
         let (mut c, plan, epoch) = rig(&[3, 4], "pinch");
         c.pinch_at = Some(400.0);
         let summary = run(&mut c, &plan, &|| epoch.get());
+        assert_eq!(summary[0].1.note, "stopped: a pinch sensor triggered");
         assert!(summary.iter().all(|(_, out)| !out.ok));
         assert_eq!(sent_count(&c, r#"{"type":"power","on":false}"#), 0);
         assert!(c.on_at.is_some(), "the chair was left as it was");
