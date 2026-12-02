@@ -31,7 +31,8 @@ Two recordings, both with nobody in the chair, and in neither do the mechs work:
 
 So the "8 minutes" in the batch recorder was its own cut-off, not something the chair
 reported, and the routine made from the Nov 28 recording holds only the recline. Whether
-Demo does more with someone seated is not known. `rerun_builtins.py` leaves it out.
+Demo does more with someone seated is not known. `imperial-probe rerun` (the unattended
+full-rate recording of the built-ins, `crates/probe`) leaves it out.
 
 A chair that is on with a program selected is therefore not proof that the program runs:
 check that the timer counts down and that byte 26 bits 0–2 read 7.

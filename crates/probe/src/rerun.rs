@@ -758,6 +758,18 @@ mod tests {
         read_only: bool,
         /// Programs that never start a scan and sit idle (what Demo does).
         idle_programs: Vec<u8>,
+        /// Programs that do that the first time they are started only.
+        idle_once: Vec<u8>,
+        idle_now: bool,
+        /// Where the "server" saves a recording when one is stopped, and the wall clock
+        /// its file names carry (shared with the run under test).
+        captures: Option<PathBuf>,
+        epoch: std::rc::Rc<std::cell::Cell<u64>>,
+        rec_started: u64,
+        rec_program: u8,
+        /// From this time on every sleep is cut short by a stop from outside.
+        outside_at: Option<f64>,
+        pinch_at: Option<f64>,
         sent: Vec<String>,
         logs: Vec<String>,
     }
@@ -775,6 +787,14 @@ mod tests {
                 recording: false,
                 read_only: true,
                 idle_programs: vec![],
+                idle_once: vec![],
+                idle_now: false,
+                captures: None,
+                epoch: Default::default(),
+                rec_started: 0,
+                rec_program: 0,
+                outside_at: None,
+                pinch_at: None,
                 sent: vec![],
                 logs: vec![],
             }
@@ -782,33 +802,30 @@ mod tests {
         fn program_end(&self) -> Option<f64> {
             self.skipped_at.map(|s| s + self.timer_min as f64 * 60.0)
         }
-    }
-
-    impl Chair for Reactive {
-        fn view(&mut self) -> Res<View> {
+        fn state(&self) -> View {
             let mut v = View { connected: true, rx_frames: 100, recording: self.recording, adjust_countdown: 10, ..View::default() };
             if let Some(off) = self.off_at {
                 if self.t - off < 25.0 {
                     v.powered_on = true;
                     v.running_state = 1;
                 }
-                return Ok(v);
+                return v;
             }
-            let Some(on) = self.on_at else { return Ok(v) };
+            let Some(on) = self.on_at else { return v };
             v.powered_on = true;
             v.running_state = 2;
             v.remain_s = (120.0 - (self.t - on)).max(0.0) as u16;
             if self.program == 0 {
-                return Ok(v);
+                return v;
             }
             v.running_state = 3;
             v.program = self.program;
             v.remain_s = self.timer_min as u16 * 60;
             let in_program = self.t - self.program_at;
             v.elapsed_s = in_program as u16;
-            if self.idle_programs.contains(&self.program) {
+            if self.idle_now {
                 v.elapsed_s %= 60;
-                return Ok(v);
+                return v;
             }
             match self.skipped_at {
                 None if in_program < 105.0 => v.scanning = 1,
@@ -821,13 +838,45 @@ mod tests {
                     v.remain_s = (self.timer_min as f64 * 60.0 - (self.t - s)).max(0.0) as u16;
                 }
             }
+            v
+        }
+        /// What the server would have saved: a frame every 180 ms for as long as the
+        /// program really ran while the recording was on.
+        fn save_recording(&self) {
+            let Some(dir) = &self.captures else { return };
+            let hex = |d: &[u8]| d.iter().map(|b| format!("{b:02x}")).collect::<String>();
+            let ran_ms = match (self.skipped_at, self.idle_now) {
+                (Some(s), false) => ((self.t.min(s + self.timer_min as f64 * 60.0) - s) * 1000.0) as u64,
+                _ => 0,
+            };
+            let raw: Vec<serde_json::Value> =
+                (0..ran_ms / 180).map(|i| serde_json::json!([i * 180, hex(&frame(self.rec_program, 70 + (i / 20 % 150) as u8, (i / 30 % 100) as u8))])).collect();
+            std::fs::create_dir_all(dir).unwrap();
+            let name = format!("auto-{}-{}.json", self.rec_program, self.rec_started);
+            std::fs::write(dir.join(name), serde_json::json!({ "raw_frames": raw }).to_string()).unwrap();
+        }
+    }
+
+    impl Chair for Reactive {
+        fn view(&mut self) -> Res<View> {
+            let mut v = self.state();
+            v.pinch = self.pinch_at.is_some_and(|at| self.t >= at);
             Ok(v)
         }
         fn act(&mut self, action: ClientAction) -> Res<()> {
             match &action {
                 ClientAction::SetReadOnly { read_only } => self.read_only = *read_only,
-                ClientAction::StartPassiveCapture => self.recording = true,
-                ClientAction::StopCapture => self.recording = false,
+                ClientAction::StartPassiveCapture => {
+                    self.recording = true;
+                    self.rec_started = self.epoch.get();
+                    self.rec_program = 0;
+                }
+                ClientAction::StopCapture => {
+                    if self.recording && self.rec_program != 0 {
+                        self.save_recording();
+                    }
+                    self.recording = false;
+                }
                 ClientAction::SendCommand { command } => {
                     assert!(!self.read_only, "command sent while the app was read-only: {command:?}");
                     self.sent.push(format!("{:.0} {}", self.t, serde_json::to_string(command).unwrap()));
@@ -846,10 +895,13 @@ mod tests {
                         ChairCommand::AutoProgram { program_id } => {
                             self.program = *program_id;
                             self.program_at = self.t;
+                            self.rec_program = *program_id;
+                            let once = self.idle_once.iter().position(|p| p == program_id).map(|i| self.idle_once.remove(i));
+                            self.idle_now = once.is_some() || self.idle_programs.contains(program_id);
                         }
                         ChairCommand::SessionTimer { minutes } => self.timer_min = *minutes,
                         ChairCommand::SkipShoulderAdjust => {
-                            let prompt_up = self.program != 0 && !self.idle_programs.contains(&self.program) && self.t - self.program_at >= 105.0;
+                            let prompt_up = self.program != 0 && !self.idle_now && self.t - self.program_at >= 105.0;
                             if prompt_up && self.skipped_at.is_none() {
                                 self.skipped_at = Some(self.t);
                             }
@@ -865,7 +917,11 @@ mod tests {
             self.t
         }
         fn sleep(&mut self, secs: f64) -> Res<()> {
+            if self.outside_at.is_some_and(|at| self.t >= at) {
+                return Err(Stop::Outside);
+            }
             self.t += secs;
+            self.epoch.set(1_800_000_000 + self.t as u64);
             // The chair ends the program itself when the timer runs out.
             if let (Some(end), Some(_)) = (self.program_end(), self.on_at) {
                 if self.t >= end {
@@ -923,6 +979,93 @@ mod tests {
         assert!(c.sent.is_empty());
         tidy_up(&mut c, true);
         assert!(c.sent.is_empty());
+    }
+
+    // ---- the whole run ----
+
+    /// A simulated chair that saves recordings, the plan for `programs` on a 10 minute
+    /// timer, and the wall clock they share.
+    fn rig(programs: &[u8], tag: &str) -> (Reactive, Plan, std::rc::Rc<std::cell::Cell<u64>>) {
+        let dir = std::env::temp_dir().join(format!("imperial-probe-run-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut c = Reactive::new();
+        c.captures = Some(dir.join("captures"));
+        let epoch = c.epoch.clone();
+        epoch.set(1_800_000_000);
+        let plan = Plan { programs: programs.to_vec(), minutes: 10, captures: dir.join("captures"), keep: dir.join("keep") };
+        (c, plan, epoch)
+    }
+
+    fn sent_count(c: &Reactive, what: &str) -> usize {
+        c.sent.iter().filter(|s| s.ends_with(what)).count()
+    }
+
+    #[test]
+    fn the_whole_run_records_each_program_and_rests_between() {
+        let (mut c, plan, epoch) = rig(&[3, 4], "all");
+        let summary = run(&mut c, &plan, &|| epoch.get());
+        assert_eq!(summary.len(), 2);
+        assert!(summary.iter().all(|(_, out)| out.ok), "{:#?}\n{:#?}", summary, c.logs);
+        assert_eq!(summary.iter().map(|(p, _)| *p).collect::<Vec<_>>(), vec![3, 4]);
+        // Each started once, from a cold start, and the chair ended both itself.
+        assert_eq!(sent_count(&c, r#"{"type":"power","on":true}"#), 2);
+        assert_eq!(sent_count(&c, r#"{"type":"power","on":false}"#), 0);
+        assert!(!c.recording && c.read_only && c.on_at.is_none());
+        assert_eq!(std::fs::read_dir(&plan.keep).unwrap().count(), 2);
+        // Two programs of about 12 minutes each plus 90 s of rest after each.
+        assert!((1600.0..1750.0).contains(&c.t), "{}", c.t);
+        std::fs::remove_dir_all(plan.keep.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_program_that_fails_is_repeated_once_at_the_end() {
+        // Program 3 sits idle the first time only: it is done again after program 4.
+        let (mut c, plan, epoch) = rig(&[3, 4], "again");
+        c.idle_once = vec![3];
+        let summary = run(&mut c, &plan, &|| epoch.get());
+        assert!(summary.iter().all(|(_, out)| out.ok), "{:#?}\n{:#?}", summary, c.logs);
+        let starts: Vec<&String> = c.logs.iter().filter(|l| l.starts_with("== ")).collect();
+        assert_eq!(starts, ["== Neck & Shoulder (program 3)", "== Extension (program 4)", "== Neck & Shoulder (program 3) again"]);
+        assert!(c.logs.iter().any(|l| l.contains("NOT GOOD") && l.contains("the program never got past the body scan")), "{:#?}", c.logs);
+        std::fs::remove_dir_all(plan.keep.parent().unwrap()).unwrap();
+
+        // A program that fails every time is tried twice, not for ever.
+        let (mut c, plan, epoch) = rig(&[3], "twice");
+        c.idle_programs = vec![3];
+        let summary = run(&mut c, &plan, &|| epoch.get());
+        assert!(!summary[0].1.ok);
+        assert_eq!(sent_count(&c, r#"{"type":"auto_program","program_id":3}"#), 2);
+        assert!(!c.recording && c.read_only && c.on_at.is_none());
+        std::fs::remove_dir_all(plan.keep.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_stop_from_outside_switches_the_chair_off() {
+        let (mut c, plan, epoch) = rig(&[3, 4], "outside");
+        c.outside_at = Some(400.0); // in the middle of program 3
+        let summary = run(&mut c, &plan, &|| epoch.get());
+        assert!(summary.iter().all(|(_, out)| !out.ok));
+        assert!(c.sent.last().unwrap().ends_with(r#"{"type":"power","on":false}"#), "{:#?}", c.sent);
+        assert!(!c.recording && c.read_only && c.on_at.is_none());
+        assert!(c.logs.iter().any(|l| l == "STOPPED from outside"), "{:#?}", c.logs);
+        // Program 4 was never started.
+        assert_eq!(sent_count(&c, r#"{"type":"power","on":true}"#), 1);
+        std::fs::remove_dir_all(plan.keep.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_pinch_stops_the_run_and_the_chair_is_sent_nothing_more() {
+        let (mut c, plan, epoch) = rig(&[3, 4], "pinch");
+        c.pinch_at = Some(400.0);
+        let summary = run(&mut c, &plan, &|| epoch.get());
+        assert!(summary.iter().all(|(_, out)| !out.ok));
+        assert_eq!(sent_count(&c, r#"{"type":"power","on":false}"#), 0);
+        assert!(c.on_at.is_some(), "the chair was left as it was");
+        // The server side is still tidied: recording stopped, app read-only again.
+        assert!(!c.recording && c.read_only);
+        assert!(c.logs.iter().any(|l| l == "STOPPED: a pinch sensor triggered (sending the chair nothing more)"), "{:#?}", c.logs);
+        assert_eq!(sent_count(&c, r#"{"type":"power","on":true}"#), 1);
+        std::fs::remove_dir_all(plan.keep.parent().unwrap()).unwrap();
     }
 
     // ---- recordings ----
