@@ -1,0 +1,40 @@
+# benOS tile manifest (flake.nix equivalent)
+def build {out src} -> None
+  import os
+  from pathlib import Path
+  import shutil
+  os.chdir $src
+  $env.CARGO_TARGET_DIR = /build/target
+  \cargo build --release -p imperial-server
+  out_bin = $out / bin
+  out_bin.mkdir parents=True exist_ok=True
+  rel = Path /build/target/release
+  for p in (rel.iterdir)
+    if (p.is_file) and not (p.is_symlink) and (((p.stat).st_mode & 0o111) != 0) and not ($p.suffix in [".so" ".a" ".rlib" ".d" ".rmeta"])
+      dst = $out_bin / $p.name
+      _ = shutil.copy2 $p $dst
+      dst.chmod 0o755
+
+def tile {pkgs} =
+  name = imperial-chair
+  description = "Imperial Chair server and web UI"
+  kind = rust
+  network = True
+  inputs = [$pkgs.seed_toolchain $pkgs.seed_utils $pkgs.pkgconf $pkgs.rust $pkgs.ca_certificates $pkgs.dbus]
+  inherit build
+
+_cfg =
+  Cmd = ["/bin/imperial-server"]
+  Env = [
+    "IMPERIAL_BIND=0.0.0.0"
+    "IMPERIAL_PORT=8792"
+    "IMPERIAL_DATA_DIR=/data"
+    "IMPERIAL_READ_ONLY=true"
+    "DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/dbus/system_bus_socket"
+    "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt"
+    "TZDIR=/usr/share/zoneinfo"
+  ]
+
+images =
+  docker = buildLayeredImage name="imperial" tag="latest" contents=["imperial-chair" "ca-certificates" "tzdata"] extra_dirs=["data"] config=$_cfg
+  stream = streamLayeredImage name="local/imperial" tag="latest" contents=["imperial-chair" "ca-certificates" "tzdata"] extra_dirs=["data"] config=$_cfg
