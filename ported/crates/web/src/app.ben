@@ -1,0 +1,173 @@
+## Auto-ported from app.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import rs_shims as ui
+from rs_shims import IntoView, AppSnapshot, AppSnapshot_default, Routine, signal, RwSignal_new, Effect_new, Arc_new, Arc_clone, on_cleanup, Callback_new, Request_get, Request_post, TimeoutFuture_new, serde_json_to_string, web_sys_window, json_macro
+
+enum BleConnectionState
+  Disconnected
+  Scanning
+  Connecting
+  Connected
+  Demo
+
+enum ClientAction
+  SendCommand { command: i64 }
+
+enum ChairCommand
+  Power { on: bool }
+
+# use crate::views::{auto::AutoView,device::DeviceView,home::HomeView,manual::ManualView,routines::RoutinesView,}
+# use futures::StreamExt
+# use gloo_net::http::Request
+# use gloo_net::websocket::{futures::WebSocket,Message}
+# use gloo_timers::future::TimeoutFuture
+# use imperial_protocol::{AppSnapshot,BleConnectionState,ChairCommand,ClientAction,Routine}
+# use leptos::ev::SubmitEvent
+# use leptos::prelude::*
+# use serde::Deserialize
+# use std::sync::{atomic::{AtomicBool,Ordering},Arc,}
+# use wasm_bindgen_futures::spawn_local
+# rs:app.rs:19
+enum Tab
+  Home
+  Auto
+  Manual
+  Routines
+  Device
+
+# rs:app.rs:28
+enum AuthState
+  Checking
+  Unauthenticated
+  Authenticated { auth_enabled: bool, username: Option[String] }
+
+# rs:app.rs:38
+struct AuthMeResponse
+  auth_enabled: bool
+  authenticated: bool
+  username: Option[String]
+
+def AuthMeResponse_default -> AuthMeResponse
+  AuthMeResponse
+    auth_enabled: false
+    authenticated: false
+    username: None
+
+# rs:app.rs:45
+struct LoginResponse
+  ok: bool
+  username: Option[String]
+  error: Option[String]
+
+def LoginResponse_default -> LoginResponse
+  LoginResponse
+    ok: false
+    username: None
+    error: None
+
+# rs:app.rs:51
+def send_action action:ClientAction -> i64
+  0
+
+# rs:app.rs:68
+def send_cmd command:ChairCommand -> i64
+  send_action (ClientAction.SendCommand { command: command })
+
+# rs:app.rs:72
+def format_mmss secs:i64 -> String
+  "${secs / 60}:${secs % 60}"
+
+# rs:app.rs:76
+def ws_url -> String
+  mut win = web_sys_window.expect "window"
+  mut loc = win.location
+  mut proto = loc.protocol.unwrap_or_else (fn (_) = "http:")
+  mut host = loc.host.unwrap_or_else (fn (_) = "127.0.0.1:3030")
+  mut ws_proto = rs_compat.if_else (proto == "https:") "wss:" "ws:"
+  "$ws_proto//$host/ws"
+
+# @attr [component ]
+# rs:app.rs:86
+def App -> IntoView
+  _tup0 = signal AuthState.Checking
+  mut auth_state = _tup0[0]
+  mut set_auth_state = _tup0[1]
+  Effect_new (fn (_) = 0)
+  ui.leptos_view "{{ move || match auth_state .get () { AuthState ::Checking => view ! { < div class = \"auth-shell\" > < div class = \"auth-card\" > < div class = \"auth-header\" > < img src = \"/imperial.svg\" alt = \"Ultra Imperial\" class = \"auth-logo\" / > < h1 class = \"auth-title\" > \"Ultra Imperial\" < / h1 > < p class = \"card-sub\" > \"Checking session...\" < / p > < / div > < / div > < / div > } .into_any () , AuthState ::Unauthenticated => view ! { < LoginView set_auth_state = set_auth_state / > } .into_any () , AuthState ::Authenticated { auth_enabled , username , } => view ! { < AuthenticatedApp auth_enabled = auth_enabled username = username set_auth_state = set_auth_state / > } .into_any () , } } }"
+
+# @attr [component ]
+# rs:app.rs:144
+def LoginView set_auth_state:AuthState -> IntoView
+  mut username = RwSignal_new ""
+  mut password = RwSignal_new ""
+  mut error = RwSignal_new Option.None
+  mut busy = RwSignal_new false
+  mut on_submit = fn (ev)
+    ev.prevent_default
+    if busy.get_untracked
+      return 0
+    mut u = username.get_untracked
+    mut p = password.get_untracked
+    if u.trim.is_empty or p.is_empty
+      error.set (Some "Enter both username and password.")
+      return 0
+    busy.set true
+    error.set None
+    0
+  ui.leptos_view "{< div class = \"auth-shell\" > < form class = \"auth-card\" on : submit = on_submit > < div class = \"auth-header\" > < img src = \"/imperial.svg\" alt = \"Ultra Imperial\" class = \"auth-logo\" / > < h1 class = \"auth-title\" > \"Ultra Imperial\" < / h1 > < p class = \"card-sub\" > \"Sign in to control your massage chair\" < / p > < / div > { move || { error .get () .map (| msg | { view ! { < div class = \"banner danger\" > < span > { msg } < / span > < / div > } } ) } } < div class = \"field\" > < label for = \"login-username\" > \"Username\" < / label > < input id = \"login-username\" name = \"username\" class = \"input\" type = \"text\" autocomplete = \"username\" autocapitalize = \"none\" placeholder = \"admin\" prop : value = move || username .get () on : input = move | ev | username .set (event_target_value (& ev ) ) / > < / div > < div class = \"field\" > < label for = \"login-password\" > \"Password\" < / label > < input id = \"login-password\" name = \"password\" class = \"input\" type = \"password\" autocomplete = \"current-password\" placeholder = \"••••••••\" prop : value = move || password .get () on : input = move | ev | password .set (event_target_value (& ev ) ) / > < / div > < button class = \"btn primary\" type = \"submit\" disabled = move || busy .get () > { move || if busy .get () { \"Signing in...\" } else { \"Sign In\" } } < / button > < / form > < / div > }"
+
+# @attr [component ]
+# rs:app.rs:264
+def AuthenticatedApp auth_enabled:bool username:Option[String] set_auth_state:AuthState -> IntoView
+  _tup1 = signal AppSnapshot_default
+  mut snapshot = _tup1[0]
+  mut set_snapshot = _tup1[1]
+  _tup2 = signal Tab.Home
+  mut tab = _tup2[0]
+  mut set_tab = _tup2[1]
+  _tup3 = signal false
+  mut ws_connected = _tup3[0]
+  mut set_ws_connected = _tup3[1]
+  mut pending_draft = RwSignal_new Option.None
+  mut alive = Arc_new (rs_compat.atomic_new true)
+  if true
+    mut alive = Arc_clone alive
+    on_cleanup (fn () = alive.store false 0)
+  Effect_new (fn (_) = 0)
+  mut current_username = RwSignal_new (username.unwrap_or_else (fn () = "admin"))
+  mut alive = Arc_clone alive
+  mut do_logout = Callback_new (fn (_) = set_auth_state.set AuthState.Unauthenticated)
+  mut conn_class = fn () = match_expr snapshot.get.connection
+  mut conn_label = fn ()
+    mut s = snapshot.get
+    if not ws_connected.get
+      return "Reconnecting to server..."
+    _m4 = s.connection
+    match _m4
+      BleConnectionState.Connected ->
+        mut base = (s.hardware_info.as_ref |> map (fn (h) = "${h.model} · ${h.region}")).unwrap_or_else (fn () = "BLE Connected")
+        mut lq = s.link_quality
+        _m5 = [lq.rssi_dbm, lq.rtt_ms]
+        if (_m5[0].is_some) and (_m5[1].is_some)
+          "$base · ${lq.rssi_dbm.unwrap} dBm · ${lq.rtt_ms.unwrap}ms"
+        elif _m5[0].is_some
+          "$base · ${lq.rssi_dbm.unwrap} dBm"
+        elif _m5[1].is_some
+          "$base · ${lq.label} (${lq.rtt_ms.unwrap}ms)"
+        else
+          base
+      BleConnectionState.Demo -> "Demo Simulator · -58 dBm"
+      BleConnectionState.Scanning -> "Scanning BLE..."
+      BleConnectionState.Connecting -> "Connecting BLE..."
+      BleConnectionState.Disconnected -> "Chair Disconnected"
+      _ -> "Chair Disconnected"
+  mut sig_bars_class = fn ()
+    mut b = snapshot.get.link_quality.bars
+    "sig-bars q$b"
+  mut nav_items = [[Tab.Home, "🏠", "Home"], [Tab.Auto, "✨", "Auto"], [Tab.Manual, "🎛️", "Manual"], [Tab.Routines, "⏱️", "Routines"], [Tab.Device, "📡", "Chair"]]
+  ui.leptos_view "{< div class = \"app-shell\" > < header class = \"topbar\" > < div class = \"brand\" on : click = move | _ | set_tab .set (Tab ::Device ) style = \"cursor:pointer\" > < span class = conn_class > < / span > < div style = \"min-width:0\" > < div style = \"display:flex;align-items:center;gap:8px\" > < div class = \"brand-title\" > \"Ultra Imperial\" < / div > < span class = sig_bars_class title = move || { let lq = snapshot .get () .link_quality ; format ! (\"BT Signal: {} ({} · {}% link)\" , lq .label , lq .rssi_dbm .map (| r | format ! (\"{r} dBm\" ) ) .unwrap_or_else (|| \"RSSI n/a\" .into () ) , lq .packet_success_pct ) } > < span class = { move || if snapshot .get () .link_quality .bars >= 1 { \"sig-bar b1 on\" } else { \"sig-bar b1\" } } > < / span > < span class = { move || if snapshot .get () .link_quality .bars >= 2 { \"sig-bar b2 on\" } else { \"sig-bar b2\" } } > < / span > < span class = { move || if snapshot .get () .link_quality .bars >= 3 { \"sig-bar b3 on\" } else { \"sig-bar b3\" } } > < / span > < span class = { move || if snapshot .get () .link_quality .bars >= 4 { \"sig-bar b4 on\" } else { \"sig-bar b4\" } } > < / span > < / span > < / div > < div class = \"brand-sub\" > { conn_label } < / div > < / div > < / div > < div class = \"topbar-actions\" > < button class = move || if snapshot .get () .read_only { \"pill-btn safe-locked\" } else { \"pill-btn safe-unlocked\" } on : click = move | _ | { let next = ! snapshot .get_untracked () .read_only ; send_action (ClientAction ::SetReadOnly { read_only : next } ) ; } > { move || if snapshot .get () .read_only { \"🔒 Read-Only\" } else { \"🔓 Control\" } } < / button > < button class = \"pill-btn estop\" on : click = move | _ | send_action (ClientAction ::EmergencyStop ) > \"STOP\" < / button > { if auth_enabled { view ! { < button class = \"pill-btn\" title = move || format ! (\"Sign out ({})\" , current_username .get () ) on : click = move | _ | do_logout .run (() ) > \"Sign Out\" < / button > } .into_any () } else { view ! { < span > < / span > } .into_any () } } < / div > < / header > < div class = \"layout-body\" > < aside class = \"sidebar-nav\" > { nav_items .into_iter () .map (| (t , icon , label ) | { view ! { < button class = move || if tab .get () == t { \"nav-item active\" } else { \"nav-item\" } on : click = move | _ | set_tab .set (t ) > < span class = \"nav-icon\" > { icon } < / span > < span > { label } < / span > < / button > } } ) .collect_view () } < / aside > < main class = \"content\" > < Show when = move || snapshot .get () .status .pinch .any_triggered () > < div class = \"banner danger\" > < strong > \"Pinch safety sensor triggered! Clear the area around the backrest and legrest.\" < / strong > < / div > < / Show > < Show when = move || snapshot .get () .read_only > < div class = \"banner warn\" > < span > \"Read-Only Safety Mode active — live telemetry is streaming, writes are locked.\" < / span > < button class = \"btn sm\" on : click = move | _ | send_action (ClientAction ::SetReadOnly { read_only : false } ) > \"Unlock\" < / button > < / div > < / Show > < Show when = move || snapshot .get () .last_error .is_some () > < div class = \"banner danger\" > < span > { move || snapshot .get () .last_error .unwrap_or_default () } < / span > < / div > < / Show > { move || match tab .get () { Tab ::Home => view ! { < HomeView snapshot = snapshot / > } .into_any () , Tab ::Auto => view ! { < AutoView snapshot = snapshot set_tab = set_tab pending_draft = pending_draft / > } .into_any () , Tab ::Manual => view ! { < ManualView snapshot = snapshot / > } .into_any () , Tab ::Routines => view ! { < RoutinesView snapshot = snapshot pending_draft = pending_draft / > } .into_any () , Tab ::Device => view ! { < DeviceView snapshot = snapshot auth_enabled = auth_enabled current_username = current_username on_logout = do_logout / > } .into_any () , } } < / main > < / div > < Show when = move || snapshot .get () .capture_run .active > < div class = \"capture-bar\" > < div class = \"row-between\" style = \"gap:10px\" > < div style = \"display:flex;align-items:center;gap:8px;min-width:0\" > { move || { let c = snapshot .get () .capture_run ; if c .cooling_down { view ! { < span > \"❄️\" < / span > } .into_any () } else if c .adjusting { view ! { < span > \"⚙️\" < / span > } .into_any () } else { view ! { < span class = \"rec-dot\" > < / span > } .into_any () } } } < div style = \"min-width:0\" > < div style = \"font-weight:700;font-size:0.86rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis\" > { move || { let c = snapshot .get () .capture_run ; if c .cooling_down { format ! (\"Paused Cool-Down ({}/{}) · Next: {}\" , c .queue_index + 1 , c .queue_total .max (1 ) , c .current_program_name .unwrap_or_default () ) } else if c .adjusting { format ! (\"Auto-Adjust / Skip Scan ({}/{}): {}\" , c .queue_index + 1 , c .queue_total .max (1 ) , c .current_program_name .unwrap_or_default () ) } else if c .mode == \"batch\" || c .mode == \"probe\" { format ! (\"Batch Capture {}/{}: {}\" , c .queue_index + 1 , c .queue_total .max (1 ) , c .current_program_name .unwrap_or_default () ) } else { format ! (\"Recording: {}\" , c .current_program_name .unwrap_or_else (|| \"Active Session\" .into () ) ) } } } < / div > < div style = \"font-size:0.75rem;color:var(--accent)\" > { move || { let c = snapshot .get () .capture_run ; if c .cooling_down { format ! (\"{} remaining · motors & heaters paused reclined\" , format_mmss (c .cooldown_remaining_secs ) ) } else if c .adjusting { format ! (\"Waiting for massage start ({}s) · 30m timer paused · {} frames\" , c .elapsed_secs , c .frames_recorded ) } else if (c .mode == \"batch\" || c .mode == \"probe\" ) && c .target_secs > 0 { let pct = ((c .elapsed_secs as f64 / c .target_secs as f64 ) * 100.0 ) .clamp (0.0 , 100.0 ) ; format ! (\"{} / {} ({:.0}%) · {} frames · {} phases\" , format_mmss (c .elapsed_secs ) , format_mmss (c .target_secs ) , pct , c .frames_recorded , c .phases_detected ) } else { format ! (\"{} elapsed · {} frames · {} phases\" , format_mmss (c .elapsed_secs ) , c .frames_recorded , c .phases_detected ) } } } < / div > < / div > < / div > < div style = \"display:flex;gap:6px;flex-shrink:0\" > < Show when = move || tab .get () != Tab ::Auto > < button class = \"btn sm\" on : click = move | _ | set_tab .set (Tab ::Auto ) > \"Details\" < / button > < / Show > < button class = \"btn sm danger\" on : click = move | _ | send_action (ClientAction ::StopCapture ) > \"Stop & Save\" < / button > < / div > < / div > < div class = \"progress-track sm\" > { move || { let c = snapshot .get () .capture_run ; if c .cooling_down { let total = c .cooldown_total_secs .max (1 ) ; let done = total .saturating_sub (c .cooldown_remaining_secs ) ; let pct = ((done as f64 / total as f64 ) * 100.0 ) .clamp (0.0 , 100.0 ) ; view ! { < div class = \"progress-fill cool\" style = format ! (\"width:{pct:.1}%\" ) > < / div > } .into_any () } else if c .adjusting { view ! { < div class = \"progress-fill adjust\" > < / div > } .into_any () } else if (c .mode == \"batch\" || c .mode == \"probe\" ) && c .target_secs > 0 { let pct = ((c .elapsed_secs as f64 / c .target_secs as f64 ) * 100.0 ) .clamp (0.0 , 100.0 ) ; view ! { < div class = \"progress-fill\" style = format ! (\"width:{pct:.1}%\" ) > < / div > } .into_any () } else { view ! { < div class = \"progress-fill indeterminate\" > < / div > } .into_any () } } } < / div > < / div > < / Show > < Show when = move || snapshot .get () .routine_run .active > < div class = \"routine-bar\" > < div style = \"min-width:0\" > < div style = \"font-weight:700;font-size:0.86rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis\" > { move || { let r = snapshot .get () .routine_run ; format ! (\"{} · Step {}/{}\" , r .routine_name .unwrap_or_default () , r .step_index + 1 , r .total_steps ) } } < / div > < div style = \"font-size:0.75rem;color:var(--teal)\" > { move || { let r = snapshot .get () .routine_run ; format ! (\"{} ({} left)\" , r .step_title , format_mmss (r .step_remaining_secs ) ) } } < / div > < / div > < div style = \"display:flex;gap:6px;flex-shrink:0\" > < button class = \"btn sm\" on : click = move | _ | { if snapshot .get_untracked () .routine_run .paused { send_action (ClientAction ::ResumeRoutine ) ; } else { send_action (ClientAction ::PauseRoutine ) ; } } > { move || if snapshot .get () .routine_run .paused { \"Resume\" } else { \"Pause\" } } < / button > < button class = \"btn sm\" on : click = move | _ | send_action (ClientAction ::NextRoutineStep ) > \"Skip\" < / button > < button class = \"btn sm danger\" on : click = move | _ | send_action (ClientAction ::StopRoutine ) > \"Stop\" < / button > < / div > < / div > < / Show > < nav class = \"bottom-nav\" > { nav_items .into_iter () .map (| (t , icon , label ) | { view ! { < button class = move || if tab .get () == t { \"nav-item active\" } else { \"nav-item\" } on : click = move | _ | set_tab .set (t ) > < span class = \"nav-icon\" > { icon } < / span > < span > { label } < / span > < / button > } } ) .collect_view () } < / nav > < / div > }"
+

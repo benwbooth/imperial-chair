@@ -1,0 +1,165 @@
+## Auto-ported from mod.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## The measurements made on the chair, one module each. Every one starts from a chair that
+## is off and EMPTY, records every frame, and marks its steps (see [`crate::session`]).
+## What each found is written up in docs/status-frame.md.
+# mod calibration
+# mod checks
+# mod handoff
+# mod position
+# mod recline
+# mod track
+# --- mod tests (rs:mod.rs:13) ---
+## Each probe run start to finish on the simulated chair. What the probes send, key
+## for key, was also compared with the Python scripts they were ported from, both
+## driving the server's demo mode (2026-12-01); these keep the shape from drifting.
+# use super::*
+# use crate::chair::Chair
+# use crate::session::sim::SimChair
+# use crate::session::{run_probe,Ending,Start}
+# use imperial_protocol::ActuatorAxis
+# rs:mod.rs:24
+def POWER_OFF -> String
+  "{\"type\":\"power\",\"on\":false}"
+# rs:mod.rs:26
+def finished_tidily c:SimChair -> i64
+  assert_eq_macro (c.keys.last |> map String_as_str) (Some POWER_OFF)
+  assert_macro (((c.snap.read_only and not c.snap.capture_run.active) and not c.snap.status.powered_on) and not c.snap.routine_run.active)
+  assert_macro c.saved_routines.is_empty
+  assert_eq_macro c.marks.last (Some "end")
+
+# rs:mod.rs:34
+def the_track_probe_walks_through_its_steps_after_a_real_length_scan -> i64
+  mut c = SimChair_new
+  c.scan_s = 110.0
+  (run_probe c "track-probe" None Start.Fresh Ending_default (fn (s) = track_run s track_Options_default)).unwrap
+  finished_tidily c
+  mut marks = c.marks
+  for label in ["idle baseline", "A backrest up_or_extend start", "A mech_position key 21F1 (up the back) stopped", "B scan finished=True", "B1 upper-only knead, whole track", "B3 lower-only knead, whole track", "B4 lower-only knead, point", "B5 lower-only tap, whole track", "B5 lower-only knock, whole track", "B5 lower-only sync, whole track", "B6 both knead, whole track"]
+    assert_macro (marks.contains label) "missing {label:?} in {marks:#?}"
+  mut lower = c.keys |> filter (fn (k) = k.contains "lower_technique")
+  assert_eq_macro lower.length 5 "{lower:#?}"
+  assert_macro ((480.0..560.0).contains c.t) "{}" c.t
+
+# rs:mod.rs:64
+def the_settings_variant_steps_the_settings_instead -> i64
+  mut c = SimChair_new
+  mut opt = track.Options { skip_actuators: true, settings: true, attach: false }
+  (run_probe c "settings-probe" None Start.Fresh Ending_default (fn (s) = track_run s opt)).unwrap
+  finished_tidily c
+  mut marks = c.marks
+  assert_macro (not (marks.any (fn (m) = m.starts_with "A " or m.starts_with "B2"))) "{marks:#?}"
+  assert_eq_macro (marks |> filter (fn (m) = m.starts_with "S strength4d ")).count 7
+  assert_eq_macro (marks |> filter (fn (m) = m.starts_with "S upper tap width ")).count 4
+  assert_macro (marks.contains "S lower tap point (baseline)")
+
+# rs:mod.rs:77
+def the_calibration_runs_each_speed_and_technique_and_ends_with_the_leg_keys -> i64
+  mut c = SimChair_new
+  mut ending = Ending { stop_axes: [ActuatorAxis.LegExtension], routine_id: None }
+  (run_probe c "calibration-probe" None Start.Fresh ending calibration_run).unwrap
+  finished_tidily c
+  mut marks = c.marks
+  mut wanted = ["K manual session", "L lower knead speed 1", "L lower knead speed 5", "L upper knead speed 4", "T upper knead (reference)", "T upper knead_reverse", "T upper sync", "T upper knead_rub", "T upper knead again", "T lower sync", "X leg extension up_or_extend", "X after extend", "X leg extension down_or_retract", "X after retract"]
+  mut found = 0
+  str > =
+  marks |> filter (fn (m) = wanted.contains m)
+  assert_eq_macro found.length wanted.length "{marks:#?}"
+  mut n = c.keys.length
+  assert_eq_macro c.keys[n - 2] "{\"type\":\"actuator\",\"axis\":\"leg_extension\",\"direction\":\"stop\"}"
+
+# rs:mod.rs:106
+def the_handoff_probe_falls_back_to_the_technique_key_when_the_zone_keys_change_nothing -> i64
+  mut c = SimChair_new
+  (run_probe c "handoff-probe" None Start.Fresh Ending_default (fn (s) = handoff_run s 10)).unwrap
+  finished_tidily c
+  mut marks = c.marks
+  assert_macro (marks.contains "H start auto program 10 (scan)")
+  assert_macro (marks.contains "H lower kneading=False")
+  assert_macro (marks.contains "H key: upper technique knead (program was on code 1)") "{marks:#?}"
+  assert_macro (marks.contains "H flipped to manual=True")
+
+# rs:mod.rs:119
+def the_position_probe_gets_through_every_step -> i64
+  mut c = SimChair_new
+  (run_probe c "position-probe" None Start.Fresh Ending_default position_run).unwrap
+  finished_tidily c
+  mut marks = c.marks
+  assert_eq_macro (marks |> filter (fn (m) = m.starts_with "P catch lower at " and m.ends_with ": travelling")).count 3
+  assert_macro (marks.contains "P12 upper back to whole (lower was point)")
+  mut mech = c.keys |> filter (fn (k) = k.contains "mech_position")
+  assert_eq_macro mech.length 13 "{mech:#?}"
+  assert_eq_macro (mech |> filter (fn (k) = k.contains "\"stop\"")).count 6
+
+# rs:mod.rs:134
+def the_recline_keys_are_held_to_the_limit_and_the_chair_is_left_upright -> i64
+  mut c = SimChair_new
+  mut ending = Ending { stop_axes: [ActuatorAxis.Backrest, ActuatorAxis.Footrest], routine_id: None }
+  (run_probe c "recline-probe" None Start.Fresh ending (fn (s) = recline_keys s false)).unwrap
+  finished_tidily c
+  mut said = fn (needle) = c.logs.any (fn (l) = l.contains needle)
+  assert_macro (said "P1 recline key from upright, held to the limit: 0/0 -> 199/0 in 19.8 s (target reached)") "{:#?}" c.logs
+  assert_macro (said "P2 upright key, held to the limit: 199/0 -> 2/0") "{:#?}" c.logs
+  assert_macro (said "P3 legrest raise with no stop sent: 2/0 -> 2/200 in 24.3 s (nothing changed for 4 s)") "{:#?}" c.logs
+  assert_macro (said "P3: direction flag after it came to rest: 0 ")
+  assert_macro (said "P4 both: backrest recline + legrest lower 6 s: 61/200 -> 124/137") "{:#?}" c.logs
+  assert_macro (said "P7 legrest down: 2/200 -> 2/0")
+  assert_macro (c.marks.contains "S6 both: backrest upright + legrest raise 5 s end (time limit)") "{:#?}" c.marks
+
+# rs:mod.rs:153
+def the_coupling_probe_runs_its_three_cases -> i64
+  mut c = SimChair_new
+  mut ending = Ending { stop_axes: [ActuatorAxis.Backrest, ActuatorAxis.Footrest], routine_id: None }
+  (run_probe c "recline-probe2" None Start.Fresh ending recline_coupling).unwrap
+  finished_tidily c
+  assert_macro (c.logs.any (fn (l) = l.contains "F0a recline to 60 (through the lead-in): 0/0 -> 5")) "{:#?}" c.logs
+  for case in ["F1", "F2", "F3"]
+    assert_macro (c.logs.any (fn (l) = l.contains "   $case end: (")) "{case}"
+
+# rs:mod.rs:165
+def the_steering_check_marks_each_stage_of_its_routine_and_deletes_it -> i64
+  mut c = SimChair_new
+  mut ending = Ending { stop_axes: [], routine_id: (Some checks.STEERING_ROUTINE) }
+  (run_probe c "steering-check" None Start.Fresh ending checks_steering).unwrap
+  finished_tidily c
+  mut stages = c.marks |> filter (fn (m) = m.starts_with "S stage ")
+  assert_eq_macro stages ["S stage 1: upper point 150, lower point 40", "S stage 2: upper sweep 110-150, lower whole", "S stage 3: upper partial 180, lower point 20", "S stage 4: upper whole, lower off"]
+  assert_macro (c.logs.any (fn (l) = l.starts_with "targets: [[\"upper point 150, lower point 40\",{\"max\":152,\"min\":148},{\"max\":50,\"min\":30}]")) "{:#?}" c.logs
+  assert_macro ((215.0..260.0).contains c.t) "{}" c.t
+
+# rs:mod.rs:181
+def the_recline_check_reports_how_long_each_pose_took -> i64
+  mut c = SimChair_new
+  mut ending = Ending { stop_axes: [ActuatorAxis.Backrest, ActuatorAxis.Footrest], routine_id: (Some checks.RECLINE_ROUTINE) }
+  mut reached = []
+  (run_probe c "recline-check" None Start.Fresh ending fn (s)
+    reached = checks_recline s?
+    Ok ).unwrap
+  finished_tidily c
+  assert_eq_macro (reached |> map (fn (r) = r.want)) [[70, 200], [200, 5], [130, 97], [70, 200]]
+  assert_eq_macro reached[0].start [0, 0]
+  for r in reached
+    mut took = r.arrived_s.unwrap_or_else (fn () = panic_macro "never arrived: {r:?}")
+    assert_macro ((5.0..=21.0).contains took) "{r:?}"
+    assert_macro ((r.r_end[0].abs_diff r.want[0] <= 1) and (r.r_end[1].abs_diff r.want[1] <= 1)) "{r:?}"
+  assert_macro (c.logs.any (fn (l) = l.starts_with "{\"arrived_s\":")) "{:#?}" c.logs
+
+# rs:mod.rs:203
+def a_check_stopped_from_outside_still_stops_and_deletes_its_routine -> i64
+  mut c = SimChair_new
+  c.outside_at = Some 60.0
+  mut ending = Ending { stop_axes: [ActuatorAxis.Backrest, ActuatorAxis.Footrest], routine_id: (Some checks.RECLINE_ROUTINE) }
+  mut r = run_probe c "recline-check" None Start.Fresh ending (fn (s) = (checks_recline s) |> map (fn (_) = ))
+  assert_eq_macro r (Err crate_chair_Stop_Outside)
+  assert_eq_macro (c.keys.last |> map String_as_str) (Some POWER_OFF)
+  assert_macro ((c.saved_routines.is_empty and not c.snap.routine_run.active) and c.snap.read_only)
+  mut at = c.snapshot.unwrap.status.mechs.backrest
+  c.outside_at = None
+  (c.sleep 10.0).unwrap
+  assert_eq_macro c.snapshot.unwrap.status.mechs.backrest at
+

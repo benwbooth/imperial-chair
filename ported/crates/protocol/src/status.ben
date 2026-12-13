@@ -1,0 +1,858 @@
+## Auto-ported from status.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Decoders for the 128-byte `0x2001` status frame, `0x2003` board versions, and `0x5106` base info.
+## Byte offsets verified directly against `StandardBleOrderConsumer.java` and live `RT8801A` captures.
+# use serde::{Deserialize,Serialize}
+# rs:status.rs:8
+struct PinchSensors
+  back: bool
+  cabinet: bool
+  left_hand: bool
+  right_hand: bool
+  left_leg_angle: bool
+  right_leg_angle: bool
+  leg_side: bool
+  crotch: bool
+  leg_summary: bool
+  foot_bottom: bool
+  leg_back: bool
+  leg_left_down: bool
+  leg_left_up: bool
+  leg_right_down: bool
+  leg_right_up: bool
+  leg_mid: bool
+
+def PinchSensors_default -> PinchSensors
+  PinchSensors
+    back: false
+    cabinet: false
+    left_hand: false
+    right_hand: false
+    left_leg_angle: false
+    right_leg_angle: false
+    leg_side: false
+    crotch: false
+    leg_summary: false
+    foot_bottom: false
+    leg_back: false
+    leg_left_down: false
+    leg_left_up: false
+    leg_right_down: false
+    leg_right_up: false
+    leg_mid: false
+
+# --- impl PinchSensors (rs:status.rs:27) ---
+# rs:status.rs:28
+def PinchSensors_any_triggered self:PinchSensors -> bool
+  ((((((((((((((self.back or self.cabinet) or self.left_hand) or self.right_hand) or self.left_leg_angle) or self.right_leg_angle) or self.leg_side) or self.crotch) or self.leg_summary) or self.foot_bottom) or self.leg_back) or self.leg_left_down) or self.leg_left_up) or self.leg_right_down) or self.leg_right_up) or self.leg_mid
+
+## Which airbag zones are inflating right now (valve flags in status bytes 68–71).
+## Mapped with the telemetry-map probe on an RT8801A: each zone fired alone set only its pair.
+## Shoulder includes the arm bags (the chair drives them as one zone).
+# rs:status.rs:53
+struct LiveAirbags
+  shoulder: bool
+  back: bool
+  hips: bool
+  calf_leg: bool
+  foot: bool
+
+def LiveAirbags_default -> LiveAirbags
+  LiveAirbags
+    shoulder: false
+    back: false
+    hips: false
+    calf_leg: false
+    foot: false
+
+# --- impl LiveAirbags (rs:status.rs:61) ---
+# rs:status.rs:62
+def LiveAirbags_decode data:Array[i64] -> LiveAirbags
+  if data.length < 72
+    return LiveAirbags_default
+  LiveAirbags
+    shoulder: (((data[71] & 0x03) != 0) or ((data[70] & 0x09) != 0))
+    back: ((data[70] & 0xF0) != 0)
+    hips: ((data[69] & 0x05) != 0)
+    calf_leg: ((data[68] & 0x30) != 0)
+    foot: ((data[68] & 0x03) != 0)
+
+# rs:status.rs:76
+def LiveAirbags_as_array self:LiveAirbags -> Array[bool]
+  [self.shoulder, self.back, self.hips, self.calf_leg, self.foot]
+
+# rs:status.rs:80
+def LiveAirbags_any self:LiveAirbags -> bool
+  self.as_array.any (fn (b) = b)
+
+## Live state of the two back mechanisms and the recline, from status bytes 8–11 and 28–29.
+## 
+## Mapped 2026-11-30 from clean sessions recorded *after* the body scan (status byte 27 & 7
+## == 0): upper-only kneading moves byte 8 and turns byte 28 while 9 and 29 hold still, and
+## lower-only does the reverse. The vendor phone app only reads byte 8 ("walk percent").
+## Earlier probes missed this because a technique selected right after power-on leaves an
+## empty chair in the scan state, where both mechs run the same scan choreography.
+# rs:status.rs:94
+struct LiveMechs
+  upper_track: i64
+  lower_track: i64
+  upper_knead_angle: i64
+  lower_knead_angle: i64
+  backrest: i64
+  legrest: i64
+  upper_kneading: bool
+  lower_kneading: bool
+  upper_travelling: bool
+  lower_travelling: bool
+  mech_busy: i64
+  lower_percussing: bool
+  backrest_dir: i64
+  legrest_dir: i64
+  recline_lead_in: bool
+  backrest_rest: i64
+  legrest_rest: i64
+  upper_knead_dir: i64
+  lower_knead_dir: i64
+
+def LiveMechs_default -> LiveMechs
+  LiveMechs
+    upper_track: 0
+    lower_track: 0
+    upper_knead_angle: 0
+    lower_knead_angle: 0
+    backrest: 0
+    legrest: 0
+    upper_kneading: false
+    lower_kneading: false
+    upper_travelling: false
+    lower_travelling: false
+    mech_busy: 0
+    lower_percussing: false
+    backrest_dir: 0
+    legrest_dir: 0
+    recline_lead_in: false
+    backrest_rest: 0
+    legrest_rest: 0
+    upper_knead_dir: 0
+    lower_knead_dir: 0
+
+# --- impl LiveMechs (rs:status.rs:155) ---
+# rs:status.rs:157
+def LOWER_FLAGS -> i64
+  0xE0
+# rs:status.rs:159
+def LOWER_TRAVEL_FLAG -> i64
+  0x20
+# rs:status.rs:161
+def LOWER_KNEAD_FLAG -> i64
+  0x40
+# rs:status.rs:163
+def PERCUSSION_MIN_MS -> i64
+  500
+# rs:status.rs:165
+def KNEAD_TURN -> i64
+  81
+# rs:status.rs:169
+def KNEAD_DIR_MAX_GAP_MS -> i64
+  900
+# rs:status.rs:170
+def KNEAD_DIR_MAX_STEP -> i64
+  30
+# rs:status.rs:173
+def LiveMechs_knead_step r_from:i64 to:i64 -> i64
+  mut d = (to - r_from).rem_euclid LiveMechs.KNEAD_TURN
+  if d > (LiveMechs.KNEAD_TURN / 2)
+    d - LiveMechs.KNEAD_TURN
+  else
+    d
+
+# rs:status.rs:178
+def LiveMechs_lower_flags_all_active self:LiveMechs -> bool
+  (self.mech_busy & LiveMechs.LOWER_FLAGS) == LiveMechs.LOWER_FLAGS
+
+# rs:status.rs:182
+def UPPER_TRACK_TOP -> i64
+  65
+# rs:status.rs:183
+def UPPER_TRACK_BOTTOM -> i64
+  250
+# rs:status.rs:184
+def LOWER_TRACK_BOTTOM -> i64
+  119
+# rs:status.rs:186
+def LiveMechs_decode data:Array[i64] -> LiveMechs
+  if data.length < 30
+    return LiveMechs_default
+  LiveMechs
+    upper_track: data[8]
+    lower_track: data[9]
+    upper_knead_angle: data[28]
+    lower_knead_angle: data[29]
+    backrest: data[10]
+    legrest: data[11]
+    mech_busy: (((data.get 72) |> map (fn (b) = not b)) ?? 0)
+    backrest_dir: (((data.get 48) |> map (fn (b) = (b >> 2) & 3)) ?? 0)
+    legrest_dir: (((data.get 48) |> map (fn (b) = (b >> 4) & 3)) ?? 0)
+    recline_lead_in: ((data.get 48).is_some_and (fn (b) = (b & 3) != 0))
+    backrest_rest: data[10]
+    legrest_rest: data[11]
+
+# rs:status.rs:208
+def LiveMechs_upper_track_pct self:LiveMechs -> i64
+  LiveMechs_upper_pct self.upper_track
+
+# rs:status.rs:213
+def LiveMechs_lower_track_pct self:LiveMechs -> i64
+  LiveMechs_lower_pct self.lower_track
+
+# rs:status.rs:217
+def LiveMechs_upper_pct raw:i64 -> i64
+  mut span = LiveMechs.UPPER_TRACK_BOTTOM - LiveMechs.UPPER_TRACK_TOP
+  (((raw.rs_compat.clamp_i64 LiveMechs.UPPER_TRACK_TOP LiveMechs.UPPER_TRACK_BOTTOM - LiveMechs.UPPER_TRACK_TOP) * 100) + (span / 2)) / span
+
+# rs:status.rs:222
+def LiveMechs_lower_pct raw:i64 -> i64
+  mut span = LiveMechs.LOWER_TRACK_BOTTOM
+  ((raw.rs_compat.min_i64 LiveMechs.LOWER_TRACK_BOTTOM * 100) + (span / 2)) / span
+
+## Turns successive statuses into "is it moving right now" flags: a kneading motor counts as
+## turning, and a mech as travelling, while its value changed within `hold_ms`.
+# rs:status.rs:231
+struct MechMotionTracker
+  hold_ms: i64
+  prev: Option[LiveMechs]
+  last_change: Array[Option[i64]]
+  lower_flags_since: Option[i64]
+  prev_lower: Array[bool]
+  rest: Option[Array[i64]]
+  prev_t_ms: Option[i64]
+
+def MechMotionTracker_default -> MechMotionTracker
+  MechMotionTracker
+    hold_ms: 0
+    prev: None
+    last_change: []
+    lower_flags_since: None
+    prev_lower: []
+    rest: None
+    prev_t_ms: None
+
+# --- impl MechMotionTracker (rs:status.rs:243) ---
+# rs:status.rs:246
+def MechMotionTracker_new hold_ms:i64 -> MechMotionTracker
+  MechMotionTracker
+    hold_ms: hold_ms
+    prev: None
+    last_change: (array_repeat None 4)
+    lower_flags_since: None
+    prev_lower: [false, false]
+    rest: None
+    prev_t_ms: None
+
+# rs:status.rs:258
+def MechMotionTracker_update inout self:MechMotionTracker t_ms:i64 inout status:ChairStatus -> i64
+  mut cur = status.mechs
+  _if0 = self.prev
+  if _if0.is_some
+    mut prev = _if0.unwrap
+    mut changed = [cur.upper_knead_angle != prev.upper_knead_angle, cur.lower_knead_angle != prev.lower_knead_angle, cur.upper_track != prev.upper_track, cur.lower_track != prev.lower_track]
+    for _for1 in self.last_change.iter_mut.zip changed
+      mut slot = _for1[0]
+      mut changed = _for1[1]
+      if changed
+        slot = Some t_ms
+  mut dir = fn (r_from, to) = match_expr (LiveMechs_knead_step r_from to)
+  mut close = self.prev_t_ms.is_some_and (fn (p) = t_ms.rs_compat.saturating_sub p <= LiveMechs.KNEAD_DIR_MAX_GAP_MS)
+  _tup2 = match_expr self.prev
+  mut upper_dir = _tup2[0]
+  mut lower_dir = _tup2[1]
+  status.mechs.upper_knead_dir = upper_dir
+  status.mechs.lower_knead_dir = lower_dir
+  self.prev_t_ms = Some t_ms
+  mut rest = self.rest ?? [cur.backrest, cur.legrest]
+  if cur.backrest_dir == 0
+    rest[0] = cur.backrest
+  if cur.legrest_dir == 0
+    rest[1] = cur.legrest
+  self.rest = Some rest
+  status.mechs.backrest_rest = rest[0]
+  status.mechs.legrest_rest = rest[1]
+  mut lower_moved = (self.prev |> map (fn (p) = [cur.lower_knead_angle != p.lower_knead_angle, cur.lower_track != p.lower_track])) ?? [false, false]
+  self.prev = Some cur
+  mut recent = fn (slot) = (slot |> map (fn (t) = t_ms.rs_compat.saturating_sub t <= self.hold_ms)) ?? false
+  status.mechs.upper_kneading = recent self.last_change[0]
+  status.mechs.lower_kneading = recent self.last_change[1]
+  status.mechs.upper_travelling = recent self.last_change[2]
+  status.mechs.lower_travelling = recent self.last_change[3]
+  mut in_builtin = ((((status.running_state == 3) and not status.paused) and (1..=199).contains status.auto_program_id) and (status.shoulder_scanning == 0)) and (status.shoulder_adjust_countdown == 0)
+  if in_builtin and cur.lower_flags_all_active
+    mut since = self.lower_flags_since.get_or_insert t_ms
+    status.mechs.lower_percussing = t_ms.rs_compat.saturating_sub since >= LiveMechs.PERCUSSION_MIN_MS
+  else
+    self.lower_flags_since = None
+    status.mechs.lower_percussing = false
+  if in_builtin
+    mut lower = rs_compat.if_else status.mechs.lower_percussing [false, false] (rs_compat.if_else cur.lower_flags_all_active self.prev_lower [((cur.mech_busy & LiveMechs.LOWER_KNEAD_FLAG) != 0) or lower_moved[0], ((cur.mech_busy & LiveMechs.LOWER_TRAVEL_FLAG) != 0) or lower_moved[1]])
+    status.mechs.lower_kneading = lower[0]
+    status.mechs.lower_travelling = lower[1]
+    self.prev_lower = lower
+  else
+    self.prev_lower = [false, false]
+
+# rs:status.rs:349
+struct ChairStatus
+  running_state: i64
+  powered_on: bool
+  paused: bool
+  remain_seconds: i64
+  elapsed_seconds: i64
+  shoulder_adjust_countdown: i64
+  walk_percent: i64
+  auto_program_id: i64
+  upper_manual_mode: i64
+  lower_manual_mode: i64
+  upper_focus_zone: i64
+  lower_focus_zone: i64
+  width_level: i64
+  upper_speed: i64
+  upper_perc_speed: i64
+  lower_speed: i64
+  strength_4d: i64
+  strength_3d: i64
+  zero_gravity: i64
+  rocking_chair: bool
+  foot_roller_on: bool
+  foot_roller_speed: i64
+  calf_roller_speed: i64
+  heat_all: i64
+  heat_back: i64
+  heat_calf: i64
+  heat_foot: i64
+  heat_core: i64
+  air_all_level: i64
+  air_shoulder_level: i64
+  air_arm_level: i64
+  air_back_level: i64
+  air_hip_level: i64
+  air_leg_level: i64
+  air_foot_level: i64
+  air_mode_bits: i64
+  led_on: bool
+  sleep_mode: bool
+  child_lock: bool
+  voice_control: bool
+  voice_speech: bool
+  music_ble_on: bool
+  volume: i64
+  timer_setting_code: i64
+  shoulder_scanning: i64
+  pinch: PinchSensors
+  air_live: LiveAirbags
+  mechs: LiveMechs
+
+def ChairStatus_default -> ChairStatus
+  ChairStatus
+    running_state: 0
+    powered_on: false
+    paused: false
+    remain_seconds: 0
+    elapsed_seconds: 0
+    shoulder_adjust_countdown: 0
+    walk_percent: 0
+    auto_program_id: 0
+    upper_manual_mode: 0
+    lower_manual_mode: 0
+    upper_focus_zone: 0
+    lower_focus_zone: 0
+    width_level: 0
+    upper_speed: 0
+    upper_perc_speed: 0
+    lower_speed: 0
+    strength_4d: 0
+    strength_3d: 0
+    zero_gravity: 0
+    rocking_chair: false
+    foot_roller_on: false
+    foot_roller_speed: 0
+    calf_roller_speed: 0
+    heat_all: 0
+    heat_back: 0
+    heat_calf: 0
+    heat_foot: 0
+    heat_core: 0
+    air_all_level: 0
+    air_shoulder_level: 0
+    air_arm_level: 0
+    air_back_level: 0
+    air_hip_level: 0
+    air_leg_level: 0
+    air_foot_level: 0
+    air_mode_bits: 0
+    led_on: false
+    sleep_mode: false
+    child_lock: false
+    voice_control: false
+    voice_speech: false
+    music_ble_on: false
+    volume: 0
+    timer_setting_code: 0
+    shoulder_scanning: 0
+
+# --- impl ChairStatus (rs:status.rs:411) ---
+# rs:status.rs:413
+def ChairStatus_decode_standard_payload data:Array[i64] -> Option[ChairStatus]
+  if data.length < 122
+    return None
+  mut remain_seconds = u16_from_le_bytes [data[2], data[3]]
+  mut elapsed_seconds = u16_from_le_bytes [data[4], data[5]]
+  mut shoulder_adjust_countdown = data[6]
+  mut walk_percent = data[8]
+  mut p14 = data[14]
+  mut p15 = data[15]
+  mut pinch = PinchSensors
+    back: ((p14 & 1) != 0)
+    cabinet: (((p14 >> 1) & 1) != 0)
+    left_hand: (((p14 >> 2) & 1) != 0)
+    right_hand: (((p14 >> 3) & 1) != 0)
+    left_leg_angle: (((p14 >> 4) & 1) != 0)
+    right_leg_angle: (((p14 >> 5) & 1) != 0)
+    leg_side: (((p14 >> 6) & 1) != 0)
+    crotch: (((p14 >> 7) & 1) != 0)
+    leg_summary: ((p15 & 1) != 0)
+    foot_bottom: (((p15 >> 1) & 1) != 0)
+    leg_back: (((p15 >> 2) & 1) != 0)
+    leg_left_down: (((p15 >> 3) & 1) != 0)
+    leg_left_up: (((p15 >> 4) & 1) != 0)
+    leg_right_down: (((p15 >> 5) & 1) != 0)
+    leg_right_up: (((p15 >> 6) & 1) != 0)
+    leg_mid: (((p15 >> 7) & 1) != 0)
+  mut auto_program_id = data[16]
+  mut air_mode_bits = data[17]
+  mut upper_manual_mode = data[18]
+  mut lower_manual_mode = data[19]
+  mut upper_focus_zone = data[20] & 0x0F
+  mut lower_focus_zone = (data[20] >> 4) & 0x0F
+  mut width_level = ((((data[22]) << 8) | (data[21])) >> 6) & 0x07
+  mut upper_speed = (data[22] >> 1) & 0x07
+  mut upper_perc_speed = (data[23] >> 2) & 0x07
+  mut lower_speed = (((data[22] >> 7) & 1) + ((data[23] & 1) * 2)) + (((data[23] >> 1) & 1) * 4)
+  mut running_state = data[24] & 0x0F
+  mut powered_on = running_state != 0
+  mut paused = ((data[24] >> 5) & 1) != 0
+  mut child_lock_a = ((data[25] >> 3) & 1) != 0
+  mut shoulder_scanning = data[27] & 0x07
+  mut strength_4d = (data[44] >> 3) & 0x07
+  mut zero_gravity = data[32] & 0x03
+  mut rocking_chair = ((data[33] >> 6) & 1) != 0
+  mut leg_knd_sta = ((data[34] >> 4) & 1) != 0
+  mut leg_knd_raw = (data[34] >> 5) & 0x07
+  mut foot_roller_on = (data[35] & 1) != 0
+  mut foot_roller_speed = (data[35] >> 1) & 0x07
+  mut wheel_mode = ((data[37] >> 1) & 1) != 0
+  mut heat_all = data[40] & 0x07
+  mut heat_back = (data[40] >> 3) & 0x07
+  mut heat_calf = (data[41] >> 1) & 0x07
+  mut heat_foot = (data[41] >> 4) & 0x07
+  mut heat_core = (((data[42] << 1) & 0x07) | ((data[41] >> 7) & 1)) & 0x07
+  mut air_all_level = data[44] & 0x07
+  mut strength_3d = (data[44] >> 3) & 0x07
+  mut music_ble_on = ((data[100] >> 1) & 1) != 0
+  mut voice_control = ((data[100] >> 3) & 1) != 0
+  mut voice_speech = ((data[100] >> 6) & 1) != 0
+  mut sleep_mode = ((data[101] >> 4) & 1) != 0
+  mut child_lock_b = ((data[101] >> 6) & 1) != 0
+  mut volume = data[108] & 0x0F
+  mut timer_setting_code = data[109] & 0x0F
+  mut foot_rl_level = (data[114] >> 5) & 0x07
+  mut ste_leg_knd_level = (data[115] >> 3) & 0x07
+  mut calf_roller_speed = rs_compat.if_else (not wheel_mode) leg_knd_raw (rs_compat.if_else leg_knd_sta ste_leg_knd_level 0)
+  mut air_shoulder_level = (data[116] >> 3) & 0x07
+  mut air_arm_level = ((((data[117]) << 8) | (data[116])) >> 6) & 0x07
+  mut air_back_level = (data[117] >> 1) & 0x07
+  mut air_hip_level = (data[117] >> 4) & 0x07
+  mut air_leg_level = ((((data[118]) << 8) | (data[117])) >> 7) & 0x07
+  mut air_foot_level = (data[118] >> 2) & 0x07
+  mut led_on = ((data[119] >> 3) & 1) != 0
+  Some (ChairStatus
+    running_state: running_state
+    powered_on: powered_on
+    paused: paused
+    remain_seconds: remain_seconds
+    elapsed_seconds: elapsed_seconds
+    shoulder_adjust_countdown: shoulder_adjust_countdown
+    walk_percent: walk_percent
+    auto_program_id: auto_program_id
+    upper_manual_mode: upper_manual_mode
+    lower_manual_mode: lower_manual_mode
+    upper_focus_zone: upper_focus_zone
+    lower_focus_zone: lower_focus_zone
+    width_level: width_level
+    upper_speed: upper_speed
+    upper_perc_speed: upper_perc_speed
+    lower_speed: lower_speed
+    strength_4d: strength_4d
+    strength_3d: strength_3d
+    zero_gravity: zero_gravity
+    rocking_chair: rocking_chair
+    foot_roller_on: (foot_roller_on or (foot_roller_speed > 0))
+    foot_roller_speed: (rs_compat.if_else (foot_roller_speed > 0) foot_roller_speed (rs_compat.if_else foot_roller_on foot_rl_level 0))
+    calf_roller_speed: calf_roller_speed
+    heat_all: heat_all
+    heat_back: heat_back
+    heat_calf: heat_calf
+    heat_foot: heat_foot
+    heat_core: heat_core
+    air_all_level: air_all_level
+    air_shoulder_level: air_shoulder_level
+    air_arm_level: air_arm_level
+    air_back_level: air_back_level
+    air_hip_level: air_hip_level
+    air_leg_level: air_leg_level
+    air_foot_level: air_foot_level
+    air_mode_bits: air_mode_bits
+    led_on: led_on
+    sleep_mode: sleep_mode
+    child_lock: (child_lock_a or child_lock_b)
+    voice_control: voice_control
+    voice_speech: voice_speech
+    music_ble_on: music_ble_on
+    volume: volume
+    timer_setting_code: timer_setting_code
+    shoulder_scanning: shoulder_scanning
+    pinch: pinch
+    air_live: (LiveAirbags_decode data)
+    mechs: (LiveMechs_decode data))
+
+# rs:status.rs:572
+def ChairStatus_timer_minutes self:ChairStatus -> i64
+  _m3 = self.timer_setting_code
+  match _m3
+    1 -> 10
+    2 -> 20
+    3 -> 30
+    5 -> 60
+    9 -> 15
+    10 -> 25
+    _ -> 20
+
+# rs:status.rs:587
+struct BoardVersion
+  addr: i64
+  name: String
+  version: String
+
+def BoardVersion_default -> BoardVersion
+  BoardVersion
+    addr: 0
+    name: ""
+    version: ""
+
+# rs:status.rs:593
+def board_name_by_addr addr:i64 -> String
+  _m4 = addr
+  match _m4
+    0x01 -> "Mainboard (RT_Main)"
+    0x09 -> "Audio / Bluetooth Bridge"
+    0x0F -> "Tablet UI (RT_UserInterface)"
+    0x13 -> "Lower Driver (RT_DownDriver)"
+    0x40 -> "Controller (CTRL)"
+    0xA0 -> "Lower Leg Unit (RT_Leg)"
+    0xA2 -> "Upper Leg Unit"
+    0xA4 -> "Upper Syner-D Mech (RT_UpCore)"
+    0xA6 -> "Lower Syner-D Mech (RT_DownCore)"
+    0xA8 -> "Left Armrest (HRAIL_L)"
+    0xA9 -> "Right Armrest (HRAIL_R)"
+    0xAF -> "Quick Access Panel (RT_ArmKey)"
+    0xC0 -> "Heat Controller"
+    0xC2 -> "Blood Oxygen Sensor (SpO2)"
+    0xC4 -> "Health / ECG Sensor (RT_ECG)"
+    _ -> "Subsystem Board"
+
+## Decode `0x2003` (`0xA003`) subsystem board versions payload.
+## Format: 1 header byte (`0x3e`) followed by 4-byte `[addr, major, minor, patch]` tuples.
+# rs:status.rs:616
+def decode_board_versions payload:Array[i64] -> Array[BoardVersion]
+  if payload.length < 5
+    return []
+  mut out = []
+  for chunk in payload[rs_compat.range_from 1].chunks_exact 4
+    mut addr = chunk[0]
+    if addr == 0
+      continue
+    out.push (BoardVersion { addr: addr, name: (board_name_by_addr addr), version: "v${chunk[1]}.${chunk[2]}.${chunk[3]}" })
+  out
+
+# rs:status.rs:637
+struct ChairHardwareInfo
+  model: String
+  sub_model: String
+  region: String
+
+def ChairHardwareInfo_default -> ChairHardwareInfo
+  ChairHardwareInfo
+    model: ""
+    sub_model: ""
+    region: ""
+
+## What one board says about its own firmware in its `0x5106` reply: version, board type
+## and the flash layout. This is everything the chair will say about its firmware; the update
+## protocol has no command that reads firmware contents back.
+# rs:status.rs:648
+struct BoardFirmwareInfo
+  addr: i64
+  name: String
+  model: String
+  sub_model: String
+  region: String
+  version: String
+  device_id: i64
+  boot_start: i64
+  boot_end: i64
+  app_start: i64
+  app_end: i64
+  raw_hex: String
+
+def BoardFirmwareInfo_default -> BoardFirmwareInfo
+  BoardFirmwareInfo
+    addr: 0
+    name: ""
+    model: ""
+    sub_model: ""
+    region: ""
+    version: ""
+    device_id: 0
+    boot_start: 0
+    boot_end: 0
+    app_start: 0
+    app_end: 0
+    raw_hex: ""
+
+# --- impl BoardFirmwareInfo (rs:status.rs:665) ---
+# rs:status.rs:667
+def BoardFirmwareInfo_check_code self:BoardFirmwareInfo -> String
+  self.app_end.to_le_bytes |> map (fn (b) = "$b")
+
+# rs:status.rs:671
+def BoardFirmwareInfo_app_size_kb self:BoardFirmwareInfo -> i64
+  (self.app_end.rs_compat.saturating_sub self.app_start + 1) / 1024
+
+## Decode the full `0x5106` reply (see `StandardBleUpgrade.receive0x5106` in the vendor app).
+# rs:status.rs:677
+def decode_board_firmware_info payload:Array[i64] -> Option[BoardFirmwareInfo]
+  if payload.length < 56
+    return None
+  mut base = decode_base_info payload?
+  mut u32_at = fn (i) = u32_from_le_bytes [payload[i], payload[i + 1], payload[i + 2], payload[i + 3]]
+  mut addr = payload[35]
+  Some (BoardFirmwareInfo
+    addr: addr
+    name: (board_name_by_addr addr)
+    model: base.model
+    sub_model: base.sub_model
+    region: base.region
+    version: "${payload[32]}.${payload[33]}"
+    device_id: (u16_from_le_bytes [payload[36], payload[37]])
+    boot_start: (u32_at 40)
+    boot_end: (u32_at 44)
+    app_start: (u32_at 48)
+    app_end: (u32_at 52)
+    raw_hex: (payload |> map (fn (b) = "$b")))
+
+## Decode `0x5106` (`0xD106`) base hardware info payload.
+# rs:status.rs:701
+def decode_base_info payload:Array[i64] -> Option[ChairHardwareInfo]
+  if payload.length < 32
+    return None
+  mut read_str = fn (slice)
+    mut r_end = (slice.position (fn (b) = b == 0)) ?? slice.length
+    (String_from_utf8_lossy slice[0:r_end]).trim
+  Some (ChairHardwareInfo { model: (read_str payload[0:16]), sub_model: (read_str payload[16:24]), region: (read_str payload[24:32]) })
+
+# --- mod tests (rs:status.rs:717) ---
+# use super::*
+# rs:status.rs:721
+def decodes_live_rt8801a_packets -> i64
+  mut status_hex = "55aa03010101a080000000000000000a00ae460000000000000000000000000000001000000000700000000000000000000000000000000000000000000000000000020000010000000000000000000000000000000000000000000000000000000000000000000000d53d0000731d641c00712521445312121b00601a000000c095a4420300000000816f"
+  mut bytes = ((0..status_hex.length).step_by 2) |> map (fn (i) = (u8_from_str_radix status_hex[i:i + 2] 16).unwrap)
+  mut st = (ChairStatus_decode_standard_payload bytes[9:bytes.length - 2]).unwrap
+  assert_macro (not st.powered_on)
+  assert_macro st.sleep_mode
+  assert_eq_macro st.volume 4
+  assert_eq_macro st.timer_minutes 30
+  assert_macro (not st.pinch.any_triggered)
+  mut base_hex = "55aa03010406d13c00525438383031410000000000000000004e4f4e45000000005553303437000000010100013e01000100000008ff7f000800800008ffff030803000000722a"
+  mut base_bytes = ((0..base_hex.length).step_by 2) |> map (fn (i) = (u8_from_str_radix base_hex[i:i + 2] 16).unwrap)
+  mut info = (decode_base_info base_bytes[9:base_bytes.length - 2]).unwrap
+  assert_eq_macro info.model "RT8801A"
+  assert_eq_macro info.region "US047"
+  mut ver_hex = "55aa03010203a040003e0101010e0f011e08a4020b00a6020b01c4010200af01000009010000a8010100a901010440010101a00108000000000000000000000000000000000000000000e137"
+  mut ver_bytes = ((0..ver_hex.length).step_by 2) |> map (fn (i) = (u8_from_str_radix ver_hex[i:i + 2] 16).unwrap)
+  mut versions = decode_board_versions ver_bytes[9:ver_bytes.length - 2]
+  assert_macro (versions.any (fn (v) = (v.addr == 0x01) and (v.version == "v1.1.14")))
+  assert_macro (versions.any (fn (v) = (v.addr == 0xA4) and (v.version == "v2.11.0")))
+  assert_macro (versions.any (fn (v) = (v.addr == 0xA6) and (v.version == "v2.11.1")))
+
+# --- mod live_airbag_tests (rs:status.rs:756) ---
+# use super::*
+# rs:status.rs:760
+def decodes_probe_mapped_valve_bits -> i64
+  mut d = array_repeat 0 128
+  assert_macro (not (LiveAirbags_decode d).any)
+  d[71] = 0x03
+  d[69] = 0x05
+  d[68] = 0x01
+  mut a = LiveAirbags_decode d
+  assert_eq_macro a.as_array [true, false, true, false, true]
+  d[70] = 0x10
+  d[68] = 0x20
+  assert_macro ((LiveAirbags_decode d).back and (LiveAirbags_decode d).calf_leg)
+
+# --- mod live_mech_tests (rs:status.rs:775) ---
+# use super::*
+# rs:status.rs:778
+def status upper_track:i64 lower_track:i64 upper_angle:i64 lower_angle:i64 -> ChairStatus
+  mut d = array_repeat 0 128
+  d[8] = upper_track
+  d[9] = lower_track
+  d[28] = upper_angle
+  d[29] = lower_angle
+  d[10] = 69
+  d[11] = 200
+  (ChairStatus_decode_standard_payload d).unwrap
+
+# rs:status.rs:790
+def decodes_positions_and_tracks_which_mech_is_kneading -> i64
+  mut st = status 169 40 26 38
+  assert_eq_macro [st.mechs.upper_track, st.mechs.lower_track] [169, 40]
+  assert_eq_macro [st.mechs.backrest, st.mechs.legrest] [69, 200]
+  assert_eq_macro (LiveMechs_upper_pct 65) 0
+  assert_eq_macro (LiveMechs_upper_pct 250) 100
+  assert_eq_macro (LiveMechs_lower_pct 119) 100
+  mut tracker = MechMotionTracker_new 1500
+  mut flags = []
+  for _for5 in [26, 30, 34, 38, 42].enumerate
+    mut i = _for5[0]
+    mut angle = _for5[1]
+    mut st = status (169 - i) 40 angle 38
+    tracker.update (i * 180) st
+    flags.push st.mechs
+  assert_macro (not flags[0].upper_kneading) "first sample has nothing to compare with"
+  mut last = flags[4]
+  assert_macro (last.upper_kneading and last.upper_travelling)
+  assert_macro (not last.lower_kneading and not last.lower_travelling)
+  mut st = status 165 40 42 38
+  tracker.update ((4 * 180) + 2000) st
+  assert_macro (not st.mechs.upper_kneading)
+
+# rs:status.rs:818
+def reads_the_two_upper_speed_fields_and_the_kneading_direction -> i64
+  mut d = array_repeat 0 128
+  d[22] = 4 << 1
+  d[23] = 2 << 2
+  mut st = (ChairStatus_decode_standard_payload d).unwrap
+  assert_eq_macro [st.upper_speed, st.upper_perc_speed] [4, 2]
+  assert_eq_macro (LiveMechs_knead_step 78 2) 5 "forward across the wrap"
+  assert_eq_macro (LiveMechs_knead_step 2 78) -5 "reverse across the wrap"
+  mut tracker = MechMotionTracker_new 1500
+  mut dirs = []
+  for _for6 in [[70, 10], [74, 6], [78, 2], [1, 79], [5, 75]].enumerate
+    mut i = _for6[0]
+    mut upper = _for6[1][0]
+    mut lower = _for6[1][1]
+    mut st = status 120 40 upper lower
+    tracker.update (i * 165) st
+    dirs.push [st.mechs.upper_knead_dir, st.mechs.lower_knead_dir]
+  assert_eq_macro dirs [[0, 0], [1, -1], [1, -1], [1, -1], [1, -1]]
+  mut st = status 120 40 9 71
+  tracker.update ((4 * 165) + 3000) st
+  assert_eq_macro [st.mechs.upper_knead_dir, st.mechs.lower_knead_dir] [0, 0]
+  mut st = status 120 40 45 71
+  tracker.update ((4 * 165) + 3165) st
+  assert_eq_macro [st.mechs.upper_knead_dir, st.mechs.lower_knead_dir] [0, 0]
+
+## A built-in frame (program 3, running, past the scan) with the given byte 72.
+# rs:status.rs:849
+def builtin flags:i64 program:i64 -> ChairStatus
+  mut d = array_repeat 0 128
+  d[16] = program
+  d[24] = 0x13
+  d[27] = 0x08
+  d[9] = 2
+  d[29] = 38
+  d[72] = flags
+  (ChairStatus_decode_standard_payload d).unwrap
+
+# rs:status.rs:861
+def lower_percussion_needs_all_three_flags_held_in_a_builtin -> i64
+  mut tracker = MechMotionTracker_new 1500
+  mut seen = []
+  for i in 0..6
+    mut st = builtin 0x1F 3
+    tracker.update (i * 160) st
+    seen.push st.mechs.lower_percussing
+  assert_eq_macro seen [false, false, false, false, true, true] "counts once it has lasted 500 ms"
+  mut tracker = MechMotionTracker_new 1500
+  for _for7 in [0xFF, 0x1F, 0xFF, 0xFF, 0x1F, 0xFF].enumerate
+    mut i = _for7[0]
+    mut flags = _for7[1]
+    mut st = builtin flags 3
+    tracker.update (i * 160) st
+    assert_macro (not st.mechs.lower_percussing) "frame {i}"
+  mut tracker = MechMotionTracker_new 1500
+  for _for8 in [0xBF, 0xBF, 0xBF, 0xBF, 0xDF, 0xDF, 0xDF, 0xDF].enumerate
+    mut i = _for8[0]
+    mut flags = _for8[1]
+    mut st = builtin flags 3
+    tracker.update (i * 600) st
+    assert_macro (not st.mechs.lower_percussing) "frame {i}"
+  mut tracker = MechMotionTracker_new 1500
+  for i in 0..6
+    mut manual = builtin 0x00 254
+    tracker.update (i * 600) manual
+    assert_macro (not manual.mechs.lower_percussing)
+  mut tracker = MechMotionTracker_new 6500
+  mut seen = []
+  for _for9 in [0xBF, 0xBF, 0x1F, 0xBF, 0xDF, 0xDF, 0xFF, 0xFF].enumerate
+    mut i = _for9[0]
+    mut flags = _for9[1]
+    mut st = builtin flags 3
+    tracker.update (i * 600) st
+    seen.push [st.mechs.lower_kneading, st.mechs.lower_travelling]
+  assert_eq_macro seen [[true, false], [true, false], [true, false], [true, false], [false, true], [false, true], [false, false], [false, false]]
+  mut tracker = MechMotionTracker_new 6500
+  mut a = builtin 0x1F 1
+  tracker.update 0 a
+  mut b = builtin 0x1F 1
+  tracker.update 600 b
+  assert_macro (not a.mechs.lower_percussing and b.mechs.lower_percussing)
+
+# --- mod board_firmware_tests (rs:status.rs:929) ---
+# use super::*
+# rs:status.rs:933
+def decodes_the_main_boards_own_reply -> i64
+  mut p = array_repeat 0 60
+  p[0:7].copy_from_slice "RT8801A"
+  p[16:20].copy_from_slice "NONE"
+  p[24:29].copy_from_slice "US047"
+  p[32] = 1
+  p[33] = 1
+  p[35] = 0x01
+  p[36:38].copy_from_slice 318.to_le_bytes
+  p[40:44].copy_from_slice 0x08000000.to_le_bytes
+  p[44:48].copy_from_slice 0x08007fff.to_le_bytes
+  p[48:52].copy_from_slice 0x08008000.to_le_bytes
+  p[52:56].copy_from_slice 0x0803ffff.to_le_bytes
+  mut info = (decode_board_firmware_info p).unwrap
+  assert_eq_macro [info.addr, info.model, info.region] [1, "RT8801A", "US047"]
+  assert_eq_macro info.version "1.01"
+  assert_eq_macro info.device_id 318
+  assert_eq_macro [info.app_start, info.app_end] [0x08008000, 0x0803ffff]
+  assert_eq_macro info.check_code "ffff0308"
+  assert_eq_macro info.app_size_kb 224
+  assert_macro (decode_board_firmware_info p[0:40]).is_none
+

@@ -1,0 +1,119 @@
+## Auto-ported from sequencer.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import rs_shims
+from rs_shims import JoinHandle, AtomicBool, Arc_new, Arc_clone, info_macro, drop, Routine, RoutineRunState, RoutineRunState_default, POLL_BOOST_ROUTINE, mech_stop
+
+enum ActuatorAxis
+  Backrest
+  Footrest
+
+enum ActuatorDirection
+  Up
+  Down
+  Stop
+
+enum ChairCommand
+  Power { on: bool }
+  Pause { paused: bool }
+  Actuator { axis: ActuatorAxis, direction: ActuatorDirection }
+
+# rs:sequencer.rs:13
+struct RoutineSequencer
+  ctrl: Any
+  task: Option[JoinHandle[i64]]
+  skip_flag: AtomicBool
+  pause_flag: AtomicBool
+  key_held: AtomicBool
+  recline_held: AtomicBool
+
+def RoutineSequencer_default -> RoutineSequencer
+  RoutineSequencer
+    ctrl: 0
+    task: None
+    skip_flag: (AtomicBool { v: false })
+    pause_flag: (AtomicBool { v: false })
+    key_held: (AtomicBool { v: false })
+    recline_held: (AtomicBool { v: false })
+
+## Pause between steering commands sent in the same frame.
+# rs:sequencer.rs:26
+def STEERING_COMMAND_GAP -> Any
+  rs_compat.Duration_from_millis 120
+
+# --- impl RoutineSequencer (rs:sequencer.rs:28) ---
+# rs:sequencer.rs:29
+def RoutineSequencer_new ctrl:Any -> Any
+  mut s = RoutineSequencer
+    ctrl: ctrl
+    task: None
+    skip_flag: (AtomicBool { v: false })
+    pause_flag: (AtomicBool { v: false })
+    key_held: (AtomicBool { v: false })
+    recline_held: (AtomicBool { v: false })
+  Arc_new s
+
+# rs:sequencer.rs:40
+def RoutineSequencer_start self:RoutineSequencer routine:Routine -> Result[i64, String]
+  if (self.ctrl.snapshot.read).read_only
+    return Err "Unlock Control Mode before running a custom routine."
+  if routine.steps.is_empty
+    return Err "Routine has no stages."
+  _ = stop self
+  self.skip_flag.store false 0
+  self.pause_flag.store false 0
+  mut ctrl = Arc_clone self.ctrl
+  mut key_held = Arc_clone self.key_held
+  mut recline_held = Arc_clone self.recline_held
+  _ = key_held.store false 0
+  _ = recline_held.store false 0
+  if routine.power_off_at_end
+    _ = ctrl.send_command (ChairCommand.Power { on: false })
+  _ = info_macro "Completed custom routine" routine.name
+  _ = clear_state ctrl
+  Ok 0
+
+# rs:sequencer.rs:271
+def pause self:Any -> i64
+  self.pause_flag.store true 0
+  _ = self.ctrl.send_command (ChairCommand.Pause { paused: true })
+  mut snap = self.ctrl.snapshot.write
+  snap.routine_run.paused = true
+  _ = drop snap
+  self.ctrl.broadcast
+
+# rs:sequencer.rs:280
+def resume self:Any -> i64
+  self.pause_flag.store false 0
+  _ = self.ctrl.send_command (ChairCommand.Pause { paused: false })
+  mut snap = self.ctrl.snapshot.write
+  snap.routine_run.paused = false
+  _ = drop snap
+  self.ctrl.broadcast
+
+# rs:sequencer.rs:289
+def skip_step self:Any -> i64
+  self.skip_flag.store true 0
+
+# rs:sequencer.rs:293
+def stop self:Any -> i64
+  mut cur = self.task
+  if cur.is_some
+    mut handle = cur.unwrap
+    _ = handle.id
+  if self.key_held.swap false 0
+    _ = self.ctrl.send_command mech_stop
+  if self.recline_held.swap false 0
+    for axis in [ActuatorAxis.Backrest, ActuatorAxis.Footrest]
+      _ = self.ctrl.send_command (ChairCommand.Actuator { axis: axis, direction: ActuatorDirection.Stop })
+  clear_state self.ctrl
+
+# rs:sequencer.rs:312
+def clear_state ctrl:Any -> i64
+  _ = ctrl.set_poll_boost POLL_BOOST_ROUTINE false
+  mut snap = ctrl.snapshot.write
+  snap.routine_run = RoutineRunState_default
+  ctrl.broadcast

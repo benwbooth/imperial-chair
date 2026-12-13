@@ -1,0 +1,132 @@
+## Pure-BenLang protocol & async runtime type shims for ported/crates/client.
+import rs_compat
+
+struct BleLinkQuality
+  rssi_dbm: Option[i64]
+  rtt_ms: Option[i64]
+  packet_success_pct: i64
+  bars: i64
+  label: String
+  rx_frames: i64
+
+struct ChairStatus
+  powered_on: bool
+
+struct AppSnapshot
+  connection: String
+  link_quality: BleLinkQuality
+  status: ChairStatus
+  routines: Array[String]
+  captures: Array[String]
+
+enum ChairCommand
+  Power { on: bool }
+
+enum ClientAction
+  SendCommand { command: ChairCommand }
+
+struct Runtime
+  name: String
+
+struct Client
+  name: String
+
+struct RequestBuilder
+  url: String
+
+struct Response
+  status: i64
+
+struct UnboundedSender[T]
+  val: Option[T]
+
+struct Sender[T]
+  val: Option[T]
+
+struct Receiver[T]
+  val: Option[T]
+
+struct ImperialListener
+  name: String
+
+enum Message
+  Text { text: String }
+  Pong { data: String }
+
+struct Output
+  val: i64
+
+struct Error
+  msg: String
+
+def OnceLock_new -> Option[Runtime]
+  None
+
+def Arc_new v:Any -> Any
+  v
+
+def rustls_crypto_ring_default_provider -> Any
+  0
+
+def tokio_runtime_Builder_new_multi_thread -> Any
+  0
+
+def reqwest_Client_builder -> Client
+  Client { name: "http" }
+
+def reqwest_header_SET_COOKIE -> String
+  "Set-Cookie"
+
+def reqwest_header_COOKIE -> String
+  "Cookie"
+
+def tokio_tungstenite_connect_async req:Any -> Result[Array[Any], String]
+  Err "offline"
+
+def mpsc_unbounded_channel -> Array[Any]
+  [0, 0]
+
+def watch_channel v:Any -> Array[Any]
+  [0, 0]
+
+def serde_json_to_value v:Any -> Result[Any, String]
+  Ok v
+
+def serde_json_to_string v:Any -> Option[String]
+  Some ""
+
+def serde_json_from_str s:String -> Option[AppSnapshot]
+  None
+
+def json_macro v:Any -> Any
+  v
+
+def read_to_string p:Any -> Result[String, String]
+  Err "not found"
+
+def create_dir_all p:Any -> i64
+  0
+
+def write p:Any s:String -> i64
+  0
+
+def remove_file p:Any -> i64
+  0
+
+def tokio_time_sleep d:Any -> i64
+  0
+
+def sleep d:Any -> i64
+  0
+
+def from_secs s:i64 -> i64
+  s
+
+def select_macro a:Any -> i64
+  0
+
+def make_send_cmd c:ChairCommand -> ClientAction
+  ClientAction.SendCommand { command: c }
+
+def make_msg_text t:String -> Message
+  Message.Text { text: t }

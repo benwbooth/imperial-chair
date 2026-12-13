@@ -1,0 +1,699 @@
+## Pure-BenLang Rongtai RT8801A / Ultra Imperial BLE Protocol, Framing, Status & Routine Model.
+import json
+import string
+
+## GATT UUIDs & Warranty-Safety Guardrails
+def proto_service_uuid -> String
+  "0000fff0-0000-1000-8000-00805f9b34fb"
+
+def proto_write_char_uuid -> String
+  "0000fff1-0000-1000-8000-00805f9b34fb"
+
+def proto_notify_char_uuid -> String
+  "0734594a-a8e7-4b1a-a6b1-cd5243059a57"
+
+def proto_forbidden_ota_uuid -> String
+  "0000ae00-0000-1000-8000-00805f9b34fb"
+
+def crc16_ccitt_false bytes:Array[i64] -> i64
+  mut crc: i64 = 0xFFFF
+  for b in bytes
+    mut i: i64 = 0
+    while i < 8
+      bit = ((b >> (7 - i)) & 1) == 1
+      c15 = ((crc >> 15) & 1) == 1
+      crc = (crc << 1) & 0xFFFF
+      if (bit and (not c15)) or ((not bit) and c15)
+        crc = (crc ^ 0x1021) & 0xFFFF
+      i += 1
+  crc
+
+def is_warranty_safe_cmd cmd_hi:i64 cmd_lo:i64 -> bool
+  if cmd_hi == 0x20 and cmd_lo == 0x01
+    return true
+  if cmd_hi == 0x20 and cmd_lo == 0x03
+    return true
+  if cmd_hi == 0x51 and cmd_lo == 0x06
+    return true
+  false
+
+def build_frame target:i64 seq_in:i64 cmd_hi:i64 cmd_lo:i64 payload:Array[i64] -> Array[i64]
+  if not (is_warranty_safe_cmd cmd_hi cmd_lo)
+    return []
+  mut seq = seq_in
+  if seq <= 0
+    seq = 1
+  plen = payload.length
+  mut buf: Array[i64] = [0x55, 0xAA, target & 0xFF, 0x03, seq & 0xFF, cmd_lo & 0xFF, cmd_hi & 0xFF, plen & 0xFF, (plen >> 8) & 0xFF]
+  for b in payload
+    buf.push (b & 0xFF)
+  crc = crc16_ccitt_false buf
+  buf.push (crc & 0xFF)
+  buf.push ((crc >> 8) & 0xFF)
+  buf
+
+def build_status_poll seq:i64 -> Array[i64]
+  build_frame 0x01 seq 0x20 0x01 []
+
+def build_version_query seq:i64 -> Array[i64]
+  build_frame 0x01 seq 0x20 0x03 []
+
+def build_base_info_query seq:i64 -> Array[i64]
+  build_frame 0x01 seq 0x51 0x06 []
+
+def build_key_command seq:i64 key_code:i64 -> Array[i64]
+  build_frame 0x01 seq 0x20 0x01 [key_code & 0xFF, (key_code >> 8) & 0xFF]
+
+def hex_byte b:i64 -> String
+  digits = "0123456789ABCDEF"
+  hi = (b >> 4) & 15
+  lo = b & 15
+  "${digits[hi:hi + 1]}${digits[lo:lo + 1]}"
+
+def bytes_to_hex bytes:Array[i64] -> String
+  mut parts: Array[String] = []
+  for b in bytes
+    parts.push (hex_byte b)
+  string.join parts " "
+
+def bytes_to_hex_compact bytes:Array[i64] -> String
+  mut out = ""
+  for b in bytes
+    out += hex_byte b
+  out
+
+def format_mmss secs:i64 -> String
+  mut s = secs
+  if s < 0
+    s = 0
+  m = s / 60
+  rem = s % 60
+  mut ms = "$m"
+  if m < 10
+    ms = "0$m"
+  mut rs = "$rem"
+  if rem < 10
+    rs = "0$rem"
+  "$ms:$rs"
+
+struct AutoProgramMeta
+  id: i64
+  name: String
+  subtitle: String
+  category: String
+  target_zones: String
+  techniques: String
+  intensity: String
+  default_mins: i64
+  ble_code: i64
+
+def all_auto_programs -> Array[AutoProgramMeta]
+  [
+    AutoProgramMeta { id: 1, name: "Morning", subtitle: "Thai-inspired grab, hold & stretch to energize stiff muscles", category: "Energize", target_zones: "Full Body · Spine, Shoulders & Hips", techniques: "Thai Stretch, Kneading & Airbag Hold", intensity: "Moderate-Firm", default_mins: 30, ble_code: 0x2010 },
+    AutoProgramMeta { id: 2, name: "Breathe", subtitle: "Rhythmic relaxation to clear the mind and improve circulation", category: "Relax", target_zones: "Upper Back, Chest & Full Body", techniques: "Rhythmic Kneading, Gentle Airbags & Decompression", intensity: "Gentle-Moderate", default_mins: 30, ble_code: 0x2011 },
+    AutoProgramMeta { id: 3, name: "Neck & Shoulder", subtitle: "Targeted kneading & pressing for upper back and neck tension", category: "Targeted", target_zones: "Cervical Neck, Upper Traps & Shoulder Blades", techniques: "Deep Kneading, Shiatsu Pressing & Shoulder Airbags", intensity: "Firm-Deep", default_mins: 30, ble_code: 0x2012 },
+    AutoProgramMeta { id: 4, name: "Extension", subtitle: "Full-body airbag compression stretch with dual-mech activation", category: "Stretch", target_zones: "Full Spine, Shoulders, Hips & Legs", techniques: "Anchored Airbag Traction, Recline Stretch & Dual-Mech Push", intensity: "Firm", default_mins: 30, ble_code: 0x2013 },
+    AutoProgramMeta { id: 5, name: "Mid-day", subtitle: "Revitalizing full-body kneading for a midday reset", category: "Energize", target_zones: "Full Back, Shoulders & Legs", techniques: "Brisk Kneading, Tapping & Circulation Airbags", intensity: "Moderate", default_mins: 30, ble_code: 0x2014 },
+    AutoProgramMeta { id: 6, name: "Vigor", subtitle: "Deep, penetrating intensity for post-activity recovery", category: "Deep", target_zones: "Full Spine, Upper Back, Lumbar & Glutes", techniques: "Deep 4D Shiatsu, Heavy Knead+Tap & Strong Airbags", intensity: "Intense / Deep Tissue", default_mins: 30, ble_code: 0x2015 },
+    AutoProgramMeta { id: 7, name: "Back & Spine", subtitle: "Lumbar & spinal focus to loosen rigid back muscles", category: "Targeted", target_zones: "Thoracic Spine, Lower Back & Lumbar", techniques: "Paraspinal Shiatsu, Deep Kneading & Spinal Decompression", intensity: "Firm-Deep", default_mins: 30, ble_code: 0x2016 },
+    AutoProgramMeta { id: 8, name: "Post Workout", subtitle: "Varying intensities to boost circulation and reduce recovery time", category: "Deep", target_zones: "Full Body · Back, Glutes, Calves & Feet", techniques: "Alternating Deep Knead, Percussion & Calf/Foot Reflexology", intensity: "Firm-Intense", default_mins: 30, ble_code: 0x2017 },
+    AutoProgramMeta { id: 9, name: "Night", subtitle: "Mild progression of movements to prepare for restful sleep", category: "Relax", target_zones: "Full Back, Shoulders & Calves", techniques: "Slow Gentle Kneading, Swaying & Soft Compression", intensity: "Gentle", default_mins: 30, ble_code: 0x2018 },
+    AutoProgramMeta { id: 10, name: "Rest & Restore", subtitle: "Lowest-intensity gentle kneading on back, waist, and hips", category: "Relax", target_zones: "Back, Waist & Hips", techniques: "Light Continuous Kneading & Soft Airbags", intensity: "Very Gentle", default_mins: 30, ble_code: 0x2019 },
+    AutoProgramMeta { id: 11, name: "Waist & Glutes", subtitle: "Hip mobility & lower-back relief via targeted airbag & roller work", category: "Targeted", target_zones: "Lower Back, Waist, Hips & Glutes", techniques: "Lower-Mech Glute Knead/Sync & Hip Airbag Compression", intensity: "Firm-Deep", default_mins: 30, ble_code: 0x201A },
+    AutoProgramMeta { id: 199, name: "Demo", subtitle: "8-minute quick tour of techniques and chair movements", category: "Demo", target_zones: "Full Body Tour", techniques: "Mixed Techniques, Airbags & Zero-G Recline", intensity: "Moderate", default_mins: 8, ble_code: 0x201B }
+  ]
+
+def auto_program_by_id pid:i64 -> AutoProgramMeta
+  for p in all_auto_programs
+    if p.id == pid
+      return p
+  AutoProgramMeta { id: pid, name: "Auto #$pid", subtitle: "Built-in firmware preset", category: "Auto", target_zones: "Full Body", techniques: "Adaptive", intensity: "Moderate", default_mins: 30, ble_code: 0x2010 }
+
+def auto_program_display_name pid:i64 -> String
+  if pid <= 0
+    return "None"
+  p = auto_program_by_id pid
+  p.name
+
+struct TechMeta
+  code: i64
+  key: String
+  label: String
+  ble_code: i64
+
+def all_upper_techniques -> Array[TechMeta]
+  [
+    TechMeta { code: 1, key: "knead", label: "Knead", ble_code: 0x2041 },
+    TechMeta { code: 3, key: "tap", label: "Tap", ble_code: 0x2043 },
+    TechMeta { code: 4, key: "knock", label: "Knock", ble_code: 0x2044 },
+    TechMeta { code: 10, key: "shiatsu", label: "Shiatsu", ble_code: 0x204A },
+    TechMeta { code: 5, key: "sync", label: "Sync", ble_code: 0x2045 },
+    TechMeta { code: 26, key: "shiatsu_4d", label: "4D Shiatsu", ble_code: 0x205A },
+    TechMeta { code: 2, key: "knead_reverse", label: "Rev. Knead", ble_code: 0x2042 },
+    TechMeta { code: 7, key: "knead_rub", label: "Rub Knead", ble_code: 0x2047 },
+    TechMeta { code: 13, key: "tapping_rhythm", label: "Rhythm Tap", ble_code: 0x204D },
+    TechMeta { code: 25, key: "tapping_variable", label: "Var. Tap", ble_code: 0x2059 },
+    TechMeta { code: 14, key: "tuina", label: "Tuina", ble_code: 0x204E },
+    TechMeta { code: 11, key: "bone_relax", label: "Decompress", ble_code: 0x204B }
+  ]
+
+def all_lower_techniques -> Array[TechMeta]
+  [
+    TechMeta { code: 1, key: "knead", label: "Lower Knead", ble_code: 0x2081 },
+    TechMeta { code: 3, key: "tap", label: "Lower Tap", ble_code: 0x2083 },
+    TechMeta { code: 4, key: "knock", label: "Lower Knock", ble_code: 0x2084 },
+    TechMeta { code: 5, key: "sync", label: "Lower Sync", ble_code: 0x2085 }
+  ]
+
+def upper_technique_label code:i64 -> String
+  for t in all_upper_techniques
+    if t.code == code
+      return t.label
+  "Off"
+
+def lower_technique_label code:i64 -> String
+  for t in all_lower_techniques
+    if t.code == code
+      return t.label
+  "Off"
+
+struct PinchSensors
+  back: bool
+  cabinet: bool
+  left_hand: bool
+  right_hand: bool
+  left_leg_angle: bool
+  right_leg_angle: bool
+  leg_side: bool
+  crotch: bool
+  leg_summary: bool
+  foot_bottom: bool
+  leg_back: bool
+  leg_left_down: bool
+  leg_left_up: bool
+  leg_right_down: bool
+  leg_right_up: bool
+  leg_mid: bool
+
+def pinch_default -> PinchSensors
+  PinchSensors {
+    back: false, cabinet: false, left_hand: false, right_hand: false,
+    left_leg_angle: false, right_leg_angle: false, leg_side: false, crotch: false,
+    leg_summary: false, foot_bottom: false, leg_back: false, leg_left_down: false,
+    leg_left_up: false, leg_right_down: false, leg_right_up: false, leg_mid: false
+  }
+
+def pinch_any_triggered p:PinchSensors -> bool
+  p.back or p.cabinet or p.left_hand or p.right_hand or p.left_leg_angle or p.right_leg_angle or p.leg_side or p.crotch or p.leg_summary or p.foot_bottom or p.leg_back or p.leg_left_down or p.leg_left_up or p.leg_right_down or p.leg_right_up or p.leg_mid
+
+def pinch_sensor_names -> Array[String]
+  ["Back", "Cabinet", "Left Arm", "Right Arm", "L Leg Angle", "R Leg Angle", "Leg Side", "Seat/Crotch", "Leg Total", "Foot Bottom", "Leg Rear", "Leg L-Down", "Leg L-Up", "Leg R-Down", "Leg R-Up", "Leg Mid"]
+
+def pinch_sensor_flags p:PinchSensors -> Array[bool]
+  [p.back, p.cabinet, p.left_hand, p.right_hand, p.left_leg_angle, p.right_leg_angle, p.leg_side, p.crotch, p.leg_summary, p.foot_bottom, p.leg_back, p.leg_left_down, p.leg_left_up, p.leg_right_down, p.leg_right_up, p.leg_mid]
+
+struct LiveAirbags
+  shoulder: bool
+  back: bool
+  hips: bool
+  calf_leg: bool
+  foot: bool
+
+def live_airbags_default -> LiveAirbags
+  LiveAirbags { shoulder: false, back: false, hips: false, calf_leg: false, foot: false }
+
+def live_airbags_any a:LiveAirbags -> bool
+  a.shoulder or a.back or a.hips or a.calf_leg or a.foot
+
+struct LiveMechs
+  upper_track: i64
+  lower_track: i64
+  upper_knead_angle: i64
+  lower_knead_angle: i64
+  backrest: i64
+  legrest: i64
+  upper_kneading: bool
+  lower_kneading: bool
+  upper_travelling: bool
+  lower_travelling: bool
+  lower_percussing: bool
+
+def live_mechs_default -> LiveMechs
+  LiveMechs {
+    upper_track: 110, lower_track: 45,
+    upper_knead_angle: 12, lower_knead_angle: 28,
+    backrest: 70, legrest: 180,
+    upper_kneading: false, lower_kneading: false,
+    upper_travelling: false, lower_travelling: false,
+    lower_percussing: false
+  }
+
+def upper_track_pct raw:i64 -> i64
+  mut v = raw
+  if v < 65
+    v = 65
+  if v > 250
+    v = 250
+  span = 250 - 65
+  ((v - 65) * 100 + span / 2) / span
+
+def lower_track_pct raw:i64 -> i64
+  mut v = raw
+  if v < 0
+    v = 0
+  if v > 119
+    v = 119
+  ((v * 100) + 59) / 119
+
+struct ChairStatus
+  running_state: i64
+  powered_on: bool
+  paused: bool
+  remain_seconds: i64
+  elapsed_seconds: i64
+  shoulder_adjust_countdown: i64
+  walk_percent: i64
+  auto_program_id: i64
+  upper_manual_mode: i64
+  lower_manual_mode: i64
+  upper_focus_zone: i64
+  lower_focus_zone: i64
+  width_level: i64
+  upper_speed: i64
+  lower_speed: i64
+  strength_4d: i64
+  zero_gravity: i64
+  rocking_chair: bool
+  foot_roller_on: bool
+  foot_roller_speed: i64
+  calf_roller_speed: i64
+  heat_all: i64
+  heat_back: i64
+  heat_calf: i64
+  heat_foot: i64
+  air_all_level: i64
+  air_shoulder_level: i64
+  air_arm_level: i64
+  air_back_level: i64
+  air_hip_level: i64
+  air_leg_level: i64
+  air_foot_level: i64
+  led_on: bool
+  sleep_mode: bool
+  child_lock: bool
+  voice_control: bool
+  voice_speech: bool
+  volume: i64
+  timer_setting_code: i64
+  shoulder_scanning: i64
+  pinch: PinchSensors
+  air_live: LiveAirbags
+  mechs: LiveMechs
+
+def chair_status_default -> ChairStatus
+  ChairStatus {
+    running_state: 2, powered_on: true, paused: false,
+    remain_seconds: 1580, elapsed_seconds: 220,
+    shoulder_adjust_countdown: 0, walk_percent: 38,
+    auto_program_id: 3, upper_manual_mode: 0, lower_manual_mode: 0,
+    upper_focus_zone: 1, lower_focus_zone: 1, width_level: 2,
+    upper_speed: 3, lower_speed: 3, strength_4d: 3,
+    zero_gravity: 1, rocking_chair: false,
+    foot_roller_on: true, foot_roller_speed: 2, calf_roller_speed: 2,
+    heat_all: 0, heat_back: 2, heat_calf: 0, heat_foot: 1,
+    air_all_level: 3, air_shoulder_level: 3, air_arm_level: 3,
+    air_back_level: 2, air_hip_level: 3, air_leg_level: 3, air_foot_level: 2,
+    led_on: true, sleep_mode: false, child_lock: false,
+    voice_control: true, voice_speech: true, volume: 4,
+    timer_setting_code: 3, shoulder_scanning: 0,
+    pinch: pinch_default,
+    air_live: LiveAirbags { shoulder: true, back: false, hips: true, calf_leg: false, foot: false },
+    mechs: live_mechs_default
+  }
+
+def status_timer_minutes st:ChairStatus -> i64
+  if st.timer_setting_code == 1
+    return 10
+  if st.timer_setting_code == 2
+    return 20
+  if st.timer_setting_code == 3
+    return 30
+  if st.timer_setting_code == 5
+    return 60
+  if st.timer_setting_code == 9
+    return 15
+  if st.timer_setting_code == 10
+    return 25
+  20
+
+def timer_code_from_minutes mins:i64 -> i64
+  if mins <= 10
+    return 1
+  if mins <= 15
+    return 9
+  if mins <= 20
+    return 2
+  if mins <= 25
+    return 10
+  if mins <= 30
+    return 3
+  5
+
+def encode_status_payload st:ChairStatus -> Array[i64]
+  mut d: Array[i64] = []
+  mut i: i64 = 0
+  while i < 128
+    d.push 0
+    i += 1
+  d.set 0 0x3E
+  d.set 2 (st.remain_seconds & 0xFF)
+  d.set 3 ((st.remain_seconds >> 8) & 0xFF)
+  d.set 4 (st.elapsed_seconds & 0xFF)
+  d.set 5 ((st.elapsed_seconds >> 8) & 0xFF)
+  d.set 6 (st.shoulder_adjust_countdown & 0xFF)
+  d.set 8 (st.mechs.upper_track & 0xFF)
+  d.set 9 (st.mechs.lower_track & 0xFF)
+  d.set 10 (st.mechs.backrest & 0xFF)
+  d.set 11 (st.mechs.legrest & 0xFF)
+  d.set 16 (st.auto_program_id & 0xFF)
+  d.set 18 (st.upper_manual_mode & 0xFF)
+  d.set 19 (st.lower_manual_mode & 0xFF)
+  d.set 20 ((st.upper_focus_zone & 0x0F) | ((st.lower_focus_zone & 0x0F) << 4))
+  d.set 21 ((st.width_level & 0x03) << 6)
+  d.set 22 (((st.width_level >> 2) & 0x01) | ((st.upper_speed & 0x07) << 1) | ((st.lower_speed & 0x01) << 7))
+  d.set 23 (((st.lower_speed >> 1) & 0x03))
+  mut b24 = st.running_state & 0x0F
+  if st.paused
+    b24 = b24 | 0x20
+  d.set 24 b24
+  d.set 27 (st.shoulder_scanning & 0x07)
+  d.set 28 (st.mechs.upper_knead_angle & 0xFF)
+  d.set 29 (st.mechs.lower_knead_angle & 0xFF)
+  d.set 32 (st.zero_gravity & 0x03)
+  if st.rocking_chair
+    d.set 33 0x40
+  d.set 34 ((st.calf_roller_speed & 0x07) << 5)
+  mut b35 = (st.foot_roller_speed & 0x07) << 1
+  if st.foot_roller_on
+    b35 = b35 | 1
+  d.set 35 b35
+  d.set 40 ((st.heat_all & 0x07) | ((st.heat_back & 0x07) << 3))
+  d.set 41 (((st.heat_calf & 0x07) << 1) | ((st.heat_foot & 0x07) << 4))
+  d.set 44 ((st.air_all_level & 0x07) | ((st.strength_4d & 0x07) << 3))
+  if st.air_live.calf_leg
+    d.set 68 ((d[68]) | 0x30)
+  if st.air_live.foot
+    d.set 68 ((d[68]) | 0x03)
+  if st.air_live.hips
+    d.set 69 ((d[69]) | 0x05)
+  if st.air_live.back
+    d.set 70 ((d[70]) | 0xF0)
+  if st.air_live.shoulder
+    d.set 71 ((d[71]) | 0x03)
+  mut b100: i64 = 0x02
+  if st.voice_control
+    b100 = b100 | 0x08
+  if st.voice_speech
+    b100 = b100 | 0x40
+  d.set 100 b100
+  mut b101: i64 = 0
+  if st.sleep_mode
+    b101 = b101 | 0x10
+  if st.child_lock
+    b101 = b101 | 0x40
+  d.set 101 b101
+  d.set 108 (st.volume & 0x0F)
+  d.set 109 (st.timer_setting_code & 0x0F)
+  d.set 116 (((st.air_shoulder_level & 0x07) << 3) | ((st.air_arm_level & 0x03) << 6))
+  d.set 117 (((st.air_arm_level >> 2) & 0x01) | ((st.air_back_level & 0x07) << 1) | ((st.air_hip_level & 0x07) << 4) | ((st.air_leg_level & 0x01) << 7))
+  d.set 118 (((st.air_leg_level >> 1) & 0x03) | ((st.air_foot_level & 0x07) << 2))
+  if st.led_on
+    d.set 119 0x08
+  d
+
+def decode_standard_payload data:Array[i64] -> ChairStatus
+  if data.length < 122
+    return chair_status_default
+  remain_seconds = data[2] | (data[3] << 8)
+  elapsed_seconds = data[4] | (data[5] << 8)
+  p14 = data[14]
+  p15 = data[15]
+  pinch = PinchSensors {
+    back: (p14 & 1) != 0, cabinet: ((p14 >> 1) & 1) != 0,
+    left_hand: ((p14 >> 2) & 1) != 0, right_hand: ((p14 >> 3) & 1) != 0,
+    left_leg_angle: ((p14 >> 4) & 1) != 0, right_leg_angle: ((p14 >> 5) & 1) != 0,
+    leg_side: ((p14 >> 6) & 1) != 0, crotch: ((p14 >> 7) & 1) != 0,
+    leg_summary: (p15 & 1) != 0, foot_bottom: ((p15 >> 1) & 1) != 0,
+    leg_back: ((p15 >> 2) & 1) != 0, leg_left_down: ((p15 >> 3) & 1) != 0,
+    leg_left_up: ((p15 >> 4) & 1) != 0, leg_right_down: ((p15 >> 5) & 1) != 0,
+    leg_right_up: ((p15 >> 6) & 1) != 0, leg_mid: ((p15 >> 7) & 1) != 0
+  }
+  air_live = LiveAirbags {
+    shoulder: ((data[71] & 0x03) != 0) or ((data[70] & 0x09) != 0),
+    back: (data[70] & 0xF0) != 0,
+    hips: (data[69] & 0x05) != 0,
+    calf_leg: (data[68] & 0x30) != 0,
+    foot: (data[68] & 0x03) != 0
+  }
+  mechs = LiveMechs {
+    upper_track: data[8], lower_track: data[9],
+    upper_knead_angle: data[28], lower_knead_angle: data[29],
+    backrest: data[10], legrest: data[11],
+    upper_kneading: false, lower_kneading: false,
+    upper_travelling: false, lower_travelling: false,
+    lower_percussing: false
+  }
+  running_state = data[24] & 0x0F
+  ChairStatus {
+    running_state: running_state,
+    powered_on: running_state != 0,
+    paused: ((data[24] >> 5) & 1) != 0,
+    remain_seconds: remain_seconds,
+    elapsed_seconds: elapsed_seconds,
+    shoulder_adjust_countdown: data[6],
+    walk_percent: data[8],
+    auto_program_id: data[16],
+    upper_manual_mode: data[18],
+    lower_manual_mode: data[19],
+    upper_focus_zone: data[20] & 0x0F,
+    lower_focus_zone: (data[20] >> 4) & 0x0F,
+    width_level: (((data[22] << 8) | data[21]) >> 6) & 0x07,
+    upper_speed: (data[22] >> 1) & 0x07,
+    lower_speed: ((data[22] >> 7) & 1) + ((data[23] & 1) * 2) + (((data[23] >> 1) & 1) * 4),
+    strength_4d: (data[44] >> 3) & 0x07,
+    zero_gravity: data[32] & 0x03,
+    rocking_chair: ((data[33] >> 6) & 1) != 0,
+    foot_roller_on: (data[35] & 1) != 0,
+    foot_roller_speed: (data[35] >> 1) & 0x07,
+    calf_roller_speed: (data[34] >> 5) & 0x07,
+    heat_all: data[40] & 0x07,
+    heat_back: (data[40] >> 3) & 0x07,
+    heat_calf: (data[41] >> 1) & 0x07,
+    heat_foot: (data[41] >> 4) & 0x07,
+    air_all_level: data[44] & 0x07,
+    air_shoulder_level: (data[116] >> 3) & 0x07,
+    air_arm_level: (((data[117] << 8) | data[116]) >> 6) & 0x07,
+    air_back_level: (data[117] >> 1) & 0x07,
+    air_hip_level: (data[117] >> 4) & 0x07,
+    air_leg_level: (((data[118] << 8) | data[117]) >> 7) & 0x07,
+    air_foot_level: (data[118] >> 2) & 0x07,
+    led_on: ((data[119] >> 3) & 1) != 0,
+    sleep_mode: ((data[101] >> 4) & 1) != 0,
+    child_lock: ((data[25] >> 3) & 1) != 0 or ((data[101] >> 6) & 1) != 0,
+    voice_control: ((data[100] >> 3) & 1) != 0,
+    voice_speech: ((data[100] >> 6) & 1) != 0,
+    volume: data[108] & 0x0F,
+    timer_setting_code: data[109] & 0x0F,
+    shoulder_scanning: data[27] & 0x07,
+    pinch: pinch,
+    air_live: air_live,
+    mechs: mechs
+  }
+
+struct BoardVersion
+  addr: i64
+  name: String
+  version: String
+
+struct BoardFirmwareInfo
+  addr: i64
+  name: String
+  version: String
+  device_id: i64
+  app_size_kb: i64
+
+struct ChairHardwareInfo
+  model: String
+  sub_model: String
+  region: String
+
+struct BleDeviceInfo
+  name: String
+  address: String
+  rssi: i64
+  is_rtmsg: bool
+
+struct BleLinkQuality
+  rssi_dbm: i64
+  rtt_ms: i64
+  packet_success_pct: i64
+  bars: i64
+  label: String
+  rx_frames: i64
+
+struct RawPacketEntry
+  timestamp_ms: i64
+  direction: String
+  summary: String
+  hex: String
+
+struct RoutineStep
+  title: String
+  duration_secs: i64
+  is_auto: bool
+  program_id: i64
+  upper_technique: i64
+  lower_technique: i64
+  focus_zone: i64
+  width: i64
+  speed: i64
+  strength_4d: i64
+  zero_gravity: i64
+  heat_back: i64
+  heat_foot: i64
+  air_all: i64
+  foot_rollers: i64
+  calf_rollers: i64
+
+struct Routine
+  id: String
+  name: String
+  description: String
+  power_off_at_end: bool
+  steps: Array[RoutineStep]
+
+struct RoutineRunState
+  active: bool
+  paused: bool
+  routine_id: String
+  routine_name: String
+  step_index: i64
+  total_steps: i64
+  step_title: String
+  step_remaining_secs: i64
+  total_remaining_secs: i64
+
+struct CaptureSummary
+  id: String
+  program_id: i64
+  program_name: String
+  duration_secs: i64
+  sample_count: i64
+  stage_count: i64
+  min_walk_pct: i64
+  max_walk_pct: i64
+  unmapped_bytes_changed: i64
+  exposed_manual_telemetry: bool
+
+struct CaptureRunState
+  active: bool
+  mode: String
+  auto_passive: bool
+  cooling_down: bool
+  adjusting: bool
+  current_program_name: String
+  elapsed_secs: i64
+  target_secs: i64
+  cooldown_remaining_secs: i64
+  cooldown_total_secs: i64
+  queue_index: i64
+  queue_total: i64
+  frames_recorded: i64
+  phases_detected: i64
+
+def routine_total_secs r:Routine -> i64
+  mut total: i64 = 0
+  for s in r.steps
+    total += s.duration_secs
+  total
+
+def is_builtin_routine_id id:String -> bool
+  id.starts_with "builtin-"
+
+def default_starter_routines -> Array[Routine]
+  [
+    Routine {
+      id: "builtin-neck-back-recovery",
+      name: "Neck & Back Recovery",
+      description: "Focused cervical kneading, spinal shiatsu decompression, and warm lumbar recovery.",
+      power_off_at_end: true,
+      steps: [
+        RoutineStep { title: "Zero-G Warmup & Shoulder Release", duration_secs: 300, is_auto: false, program_id: 0, upper_technique: 1, lower_technique: 1, focus_zone: 2, width: 2, speed: 3, strength_4d: 3, zero_gravity: 1, heat_back: 2, heat_foot: 1, air_all: 2, foot_rollers: 1, calf_rollers: 1 },
+        RoutineStep { title: "Deep Paraspinal 4D Shiatsu", duration_secs: 600, is_auto: false, program_id: 0, upper_technique: 26, lower_technique: 5, focus_zone: 1, width: 1, speed: 4, strength_4d: 4, zero_gravity: 2, heat_back: 3, heat_foot: 1, air_all: 3, foot_rollers: 2, calf_rollers: 2 },
+        RoutineStep { title: "Spinal Decompress & Cooldown", duration_secs: 300, is_auto: false, program_id: 0, upper_technique: 11, lower_technique: 1, focus_zone: 1, width: 3, speed: 2, strength_4d: 2, zero_gravity: 1, heat_back: 2, heat_foot: 2, air_all: 1, foot_rollers: 1, calf_rollers: 1 }
+      ]
+    },
+    Routine {
+      id: "builtin-lower-body-glutes",
+      name: "Deep Lower-Body & Glutes",
+      description: "Dual-mech Sync tapping with hip/calf airbag compression and foot reflexology.",
+      power_off_at_end: true,
+      steps: [
+        RoutineStep { title: "Lumbar & Hip Wakeup", duration_secs: 360, is_auto: false, program_id: 0, upper_technique: 5, lower_technique: 5, focus_zone: 2, width: 2, speed: 3, strength_4d: 3, zero_gravity: 1, heat_back: 2, heat_foot: 2, air_all: 4, foot_rollers: 2, calf_rollers: 2 },
+        RoutineStep { title: "Glute & Calf Deep Compression", duration_secs: 540, is_auto: false, program_id: 0, upper_technique: 14, lower_technique: 4, focus_zone: 1, width: 2, speed: 4, strength_4d: 5, zero_gravity: 2, heat_back: 3, heat_foot: 3, air_all: 5, foot_rollers: 3, calf_rollers: 3 }
+      ]
+    },
+    Routine {
+      id: "builtin-evening-unwind",
+      name: "Evening Unwind & Stretch",
+      description: "Gentle rhythmic kneading with Zero-G 2 recline and soothing heat before sleep.",
+      power_off_at_end: false,
+      steps: [
+        RoutineStep { title: "Breathe & Sway", duration_secs: 600, is_auto: true, program_id: 2, upper_technique: 1, lower_technique: 1, focus_zone: 1, width: 3, speed: 2, strength_4d: 2, zero_gravity: 2, heat_back: 2, heat_foot: 2, air_all: 2, foot_rollers: 1, calf_rollers: 1 },
+        RoutineStep { title: "Night Rest Progression", duration_secs: 600, is_auto: true, program_id: 9, upper_technique: 1, lower_technique: 1, focus_zone: 1, width: 3, speed: 1, strength_4d: 1, zero_gravity: 2, heat_back: 1, heat_foot: 2, air_all: 1, foot_rollers: 0, calf_rollers: 1 }
+      ]
+    }
+  ]
+
+def routine_from_auto_program pid:i64 -> Routine
+  p = auto_program_by_id pid
+  mins = p.default_mins
+  half = (mins * 60) / 2
+  Routine {
+    id: "custom-from-$pid",
+    name: "${p.name} (Custom)",
+    description: p.subtitle,
+    power_off_at_end: true,
+    steps: [
+      RoutineStep { title: "${p.name} Entry", duration_secs: half, is_auto: true, program_id: pid, upper_technique: 1, lower_technique: 1, focus_zone: 1, width: 2, speed: 3, strength_4d: 3, zero_gravity: 1, heat_back: 2, heat_foot: 1, air_all: 3, foot_rollers: 2, calf_rollers: 1 },
+      RoutineStep { title: "${p.name} Deep Finish", duration_secs: half, is_auto: false, program_id: 0, upper_technique: 26, lower_technique: 5, focus_zone: 1, width: 2, speed: 3, strength_4d: 4, zero_gravity: 2, heat_back: 2, heat_foot: 2, air_all: 3, foot_rollers: 2, calf_rollers: 2 }
+    ]
+  }
+
+def scale_routine_minutes r:Routine target_mins:i64 -> Routine
+  mut mins = target_mins
+  if mins < 1
+    mins = 1
+  if mins > 180
+    mins = 180
+  target_secs = mins * 60
+  cur_secs = routine_total_secs r
+  if cur_secs <= 0 or r.steps.is_empty
+    return r
+  mut out_steps: Array[RoutineStep] = []
+  mut i: i64 = 0
+  mut used: i64 = 0
+  while i < r.steps.length
+    mut s = r.steps[i]
+    mut ns = (s.duration_secs * target_secs) / cur_secs
+    if ns < 60
+      ns = 60
+    if i == r.steps.length - 1 and target_secs > used
+      ns = target_secs - used
+      if ns < 60
+        ns = 60
+    used += ns
+    s.duration_secs = ns
+    out_steps.push s
+    i += 1
+  Routine { id: r.id, name: r.name, description: r.description, power_off_at_end: r.power_off_at_end, steps: out_steps }

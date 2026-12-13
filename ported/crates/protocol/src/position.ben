@@ -1,0 +1,728 @@
+## Auto-ported from position.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import commands
+import status
+import recline
+import track_range
+import routine
+
+## Position targets for routine stages and the logic that steers each back mech to them.
+## 
+## What the chair allows (position probe, 2026-11-30, see `docs/status-frame.md`):
+## - Upper mech on Point or Partial: the position keys move it (byte 8) at 2–8 units/s. They
+## latch until the stop key and reverse on command. Partial then travels about ±7–10 units
+## around wherever the mech was.
+## - Lower mech: no key moves it on its own, but switching it Whole → Point as it passes a
+## target stops it within 1–2 units. Its Partial zone covers most of its track.
+## - The position keys also drag a lower mech that is pinned on Point, so the upper mech has
+## to be placed before the lower one is pinned, and the two cannot be steered separately
+## afterwards.
+## 
+## Everything here is pure: drivers take positions and return commands, so they can be tested
+## without a chair.
+# use crate::commands::{ActuatorAxis,ActuatorDirection,ChairCommand,FocusZone,MechSelector}
+# use crate::routine::{RoutineStep,StepMode}
+# use crate::status::{ChairStatus,LiveMechs}
+# use serde::{Deserialize,Serialize}
+## Where a mech should work during a stage, in raw track units: status byte 8 for the upper
+## mech (~65 at the neck end .. 250), byte 9 for the lower (0 at the top .. ~119).
+# rs:position.rs:25
+# --- impl TrackRange (rs:position.rs:30) ---
+
+# rs:position.rs:44
+def TrackRange_upper_from_pct min_pct:i64 max_pct:i64 -> TrackRange
+  mut raw = fn (p)
+    mut span = UPPER_TRACK_BOTTOM - UPPER_TRACK_TOP
+    UPPER_TRACK_TOP + (((p.rs_compat.min_i64 100 * span) + 50) / 100)
+  TrackRange_new (raw min_pct) (raw max_pct)
+
+# rs:position.rs:53
+def TrackRange_lower_from_pct min_pct:i64 max_pct:i64 -> TrackRange
+  mut raw = fn (p) = ((p.rs_compat.min_i64 100 * LOWER_TRACK_BOTTOM) + 50) / 100
+  TrackRange_new (raw min_pct) (raw max_pct)
+
+# rs:position.rs:58
+def TrackRange_upper_pct self:TrackRange -> Array[i64]
+  [LiveMechs_upper_pct self.min, LiveMechs_upper_pct self.max]
+
+# rs:position.rs:62
+def TrackRange_lower_pct self:TrackRange -> Array[i64]
+  [LiveMechs_lower_pct self.min, LiveMechs_lower_pct self.max]
+
+## How the upper mech covers its range.
+# rs:position.rs:69
+enum UpperPlan
+  Whole
+  Point(i64)
+  Partial(i64)
+  Sweep { min: i64, max: i64 }
+
+## How the lower mech covers its range.
+# rs:position.rs:82
+enum LowerPlan
+  Whole
+  Point(i64)
+
+## A range at least this wide is the chair's own Whole travel.
+# rs:position.rs:89
+def UPPER_WHOLE_SPAN -> i64
+  110
+## A range this narrow is a held Point.
+# rs:position.rs:91
+def UPPER_POINT_SPAN -> i64
+  6
+# rs:position.rs:92
+def LOWER_WHOLE_SPAN -> i64
+  50
+# rs:position.rs:94
+def lower_plan range:TrackRange -> LowerPlan
+  if range.span >= LOWER_WHOLE_SPAN
+    LowerPlan.Whole
+  else
+    LowerPlan.Point range.center
+
+## `lower_pinned`: the lower mech will be held on Point during this stage. A software sweep
+## would drag it along with every key press, so the upper mech falls back to the chair's own
+## Partial at the centre of its range. Partial travels the body section the mech is in (seen
+## spanning 14 to 50 units), so the coverage is approximate, but the lower mech stays put.
+# rs:position.rs:106
+def upper_plan range:TrackRange lower_pinned:bool -> UpperPlan
+  mut span = range.span
+  if span >= UPPER_WHOLE_SPAN
+    UpperPlan.Whole
+  elif span <= UPPER_POINT_SPAN
+    UpperPlan.Point range.center
+  elif lower_pinned
+    UpperPlan.Partial range.center
+  else
+    UpperPlan.Sweep { min: range.min, max: range.max }
+
+## Move the upper mech toward the low back (byte 8 rising).
+# rs:position.rs:120
+def mech_down -> ChairCommand
+  ChairCommand.Actuator { axis: ActuatorAxis.MechPosition, direction: ActuatorDirection.DownOrRetract }
+
+## Move the upper mech toward the neck (byte 8 falling).
+# rs:position.rs:125
+def mech_up -> ChairCommand
+  ChairCommand.Actuator { axis: ActuatorAxis.MechPosition, direction: ActuatorDirection.UpOrExtend }
+
+# rs:position.rs:129
+def mech_stop -> ChairCommand
+  ChairCommand.Actuator { axis: ActuatorAxis.MechPosition, direction: ActuatorDirection.Stop }
+
+# rs:position.rs:133
+def upper_zone zone:FocusZone -> ChairCommand
+  ChairCommand.FocusZone { mech: MechSelector.Upper, zone: zone }
+
+# rs:position.rs:137
+def lower_zone zone:FocusZone -> ChairCommand
+  ChairCommand.FocusZone { mech: MechSelector.Lower, zone: zone }
+
+## Travel speed of a paced sweep, in track units per second. The chair's own Whole travel
+## measures 1.1–1.7; the position keys alone run 2–8.
+# rs:position.rs:143
+def SWEEP_UNITS_PER_SEC -> f64
+  1.4
+## A paced sweep starts a key burst once the mech is this far behind where it should be.
+# rs:position.rs:145
+def SWEEP_START_GAP -> f64
+  2.5
+## A key held this long without the position changing has hit a limit.
+# rs:position.rs:147
+def STALL_MS -> i64
+  3000
+# rs:position.rs:150
+enum UpperPhase
+  Seeking
+  Sweeping
+  Done
+
+## Steers the upper mech according to an [`UpperPlan`]. Feed it every status frame.
+# rs:position.rs:158
+struct UpperDriver
+  plan: UpperPlan
+  phase: UpperPhase
+  moving: i64
+  dir: i64
+  anchor_t: i64
+  anchor_pos: f64
+  last_pos: Option[i64]
+  last_change_t: i64
+  handed_over: bool
+
+def UpperDriver_default -> UpperDriver
+  UpperDriver
+    moving: 0
+    dir: 0
+    anchor_t: 0
+    anchor_pos: 0.0
+    last_pos: None
+    last_change_t: 0
+    handed_over: false
+
+# --- impl UpperDriver (rs:position.rs:172) ---
+# rs:position.rs:173
+def UpperDriver_new plan:UpperPlan -> UpperDriver
+  UpperDriver
+    plan: plan
+    phase: (rs_compat.if_else (plan == UpperPlan.Whole) UpperPhase.Done UpperPhase.Seeking)
+    moving: 0
+    dir: 1
+    anchor_t: 0
+    anchor_pos: 0.0
+    last_pos: None
+    last_change_t: 0
+    handed_over: false
+
+# rs:position.rs:190
+def UpperDriver_handover inout self:UpperDriver -> Option[ChairCommand]
+  if (rs_compat.matches_pat self.plan and (self.phase == UpperPhase.Done)) and not self.handed_over
+    self.handed_over = true
+    Some (upper_zone FocusZone.Partial)
+  else
+    None
+
+# rs:position.rs:200
+def UpperDriver_start_commands self:UpperDriver -> Array[ChairCommand]
+  _m0 = self.plan
+  match _m0
+    UpperPlan.Whole -> [upper_zone FocusZone.Whole]
+    _ -> [upper_zone FocusZone.Point]
+
+# rs:position.rs:210
+def UpperDriver_settled self:UpperDriver -> bool
+  self.phase != UpperPhase.Seeking
+
+# rs:position.rs:214
+def UpperDriver_is_moving self:UpperDriver -> bool
+  self.moving != 0
+
+# rs:position.rs:219
+def UpperDriver_halt inout self:UpperDriver -> Option[ChairCommand]
+  if self.moving != 0
+    self.moving = 0
+    Some mech_stop
+  else
+    None
+
+# rs:position.rs:228
+def UpperDriver_drive inout self:UpperDriver t_ms:i64 want:i64 inout out:Array[ChairCommand] -> i64
+  if want == self.moving
+    return 0
+  self.moving = want
+  self.last_change_t = t_ms
+  out.push (match_expr want)
+
+# rs:position.rs:242
+def UpperDriver_update inout self:UpperDriver t_ms:i64 pos:i64 -> Array[ChairCommand]
+  mut out = []
+  if self.last_pos != Some pos
+    self.last_pos = Some pos
+    self.last_change_t = t_ms
+  mut stalled = (self.moving != 0) and (t_ms.rs_compat.saturating_sub self.last_change_t >= STALL_MS)
+  _m1 = [self.plan, self.phase]
+  match _m1
+    _ ->
+      0
+    _ -> self.phase = UpperPhase.Done
+    _ ->
+      mut c = _m1[0]
+      mut want = rs_compat.if_else stalled 0 (rs_compat.if_else ((pos + 1) < c) 1 (rs_compat.if_else (pos > (c + 1)) -1 0))
+      self.drive t_ms want out
+      if want == 0
+        self.phase = UpperPhase.Done
+    _ ->
+      if stalled or ((pos >= min) and (pos <= max))
+        self.phase = UpperPhase.Sweeping
+        self.dir = rs_compat.if_else ((max - pos.rs_compat.min_i64 max) >= (pos.rs_compat.max_i64 min - min)) 1 -1
+        self.anchor_t = t_ms
+        self.anchor_pos = pos as f64
+        self.drive t_ms 0 out
+      else
+        self.drive t_ms (rs_compat.if_else (pos < min) 1 -1) out
+    _ ->
+      mut at_bound = rs_compat.if_else (self.dir > 0) (pos >= max) (pos <= min)
+      if at_bound or stalled
+        self.dir = -self.dir
+        self.anchor_t = t_ms
+        self.anchor_pos = pos as f64
+        self.drive t_ms 0 out
+      else
+        mut elapsed = (t_ms.rs_compat.saturating_sub self.anchor_t as f64) / 1000.0
+        mut ideal = (self.anchor_pos + (((self.dir as f64) * SWEEP_UNITS_PER_SEC) * elapsed)).rs_compat.clamp_i64 (min as f64) (max as f64)
+        mut behind = (ideal - (pos as f64)) * (self.dir as f64)
+        if behind >= SWEEP_START_GAP
+          self.drive t_ms self.dir out
+        elif behind <= 0.0
+          self.drive t_ms 0 out
+  out
+
+## Stops the lower mech at a target by switching Whole → Point as it passes.
+## 
+## Point only holds if the mech has been travelling on Whole for a moment: sent 0.2 s after
+## Whole, the chair accepted it but the mech ran on to the top of its track.
+# rs:position.rs:309
+struct LowerCatcher
+  target: i64
+  prev: Option[i64]
+  armed_at_ms: i64
+  done: bool
+
+def LowerCatcher_default -> LowerCatcher
+  LowerCatcher
+    target: 0
+    prev: None
+    armed_at_ms: 0
+    done: false
+
+## How long the lower mech must have been on Whole before it can be caught.
+# rs:position.rs:317
+def LOWER_CATCH_DWELL_MS -> i64
+  2000
+# --- impl LowerCatcher (rs:position.rs:319) ---
+# rs:position.rs:321
+def LowerCatcher_new target:i64 whole_sent_ms:i64 -> LowerCatcher
+  LowerCatcher
+    target: target
+    prev: None
+    armed_at_ms: (whole_sent_ms + LOWER_CATCH_DWELL_MS)
+    done: false
+
+# rs:position.rs:326
+def LowerCatcher_start_commands self:LowerCatcher -> Array[ChairCommand]
+  [lower_zone FocusZone.Whole]
+
+# rs:position.rs:330
+def LowerCatcher_done self:LowerCatcher -> bool
+  self.done
+
+# rs:position.rs:334
+def LowerCatcher_update inout self:LowerCatcher t_ms:i64 pos:i64 -> Array[ChairCommand]
+  if self.done
+    return []
+  mut prev = self.prev.replace pos
+  if t_ms < self.armed_at_ms
+    return []
+  _opt2 = prev
+  if _opt2.is_none
+    return []
+  mut prev = _opt2.unwrap
+  if prev == pos
+    return []
+  mut crossed = (prev.rs_compat.min_i64 pos <= self.target) and (self.target <= prev.rs_compat.max_i64 pos)
+  if crossed or (pos.abs_diff self.target <= 1)
+    self.done = true
+    return [lower_zone FocusZone.Point]
+  []
+
+## Steers both mechs to a stage's position targets. Feed it every status frame and send the
+## commands it returns.
+## 
+## Order matters because the position keys drag a pinned lower mech: the lower mech is put on
+## Whole first, the upper mech is placed, and only then is the lower mech caught at its target.
+# rs:position.rs:361
+struct StageSteering
+  upper: Option[UpperDriver]
+  lower: Option[LowerPlan]
+  catcher: Option[LowerCatcher]
+  started: bool
+  lower_done: bool
+  last_lower_whole_ms: i64
+
+def StageSteering_default -> StageSteering
+  StageSteering
+    upper: None
+    lower: None
+    catcher: None
+    started: false
+    lower_done: false
+    last_lower_whole_ms: 0
+
+## A stopped lower mech this close to its target is left where it is.
+# rs:position.rs:371
+def LOWER_KEEP_TOLERANCE -> i64
+  3
+## How often a lower mech that should be travelling, but is not, gets Whole re-sent.
+# rs:position.rs:373
+def LOWER_REASSERT_MS -> i64
+  6000
+# --- impl StageSteering (rs:position.rs:375) ---
+# rs:position.rs:377
+def StageSteering_for_step step:RoutineStep -> Option[StageSteering]
+  mut lower_active = step.mode == StepMode.Manual
+  if not lower_active
+    return None
+  mut lower = (step.lower_range |> filter (fn (_) = lower_active)) |> map lower_plan
+  mut pinned = rs_compat.matches_pat lower
+  mut upper = (step.upper_range |> filter (fn (_) = not step.upper_off)) |> map (fn (r) = UpperDriver_new (upper_plan r pinned))
+  if upper.is_none and lower.is_none
+    return None
+  Some (StageSteering
+    upper: upper
+    lower: lower
+    catcher: None
+    started: false
+    lower_done: false
+    last_lower_whole_ms: 0)
+
+# rs:position.rs:392
+def StageSteering_upper_plan self:StageSteering -> Option[UpperPlan]
+  self.upper.as_ref |> map (fn (d) = d.plan)
+
+# rs:position.rs:396
+def StageSteering_lower_plan self:StageSteering -> Option[LowerPlan]
+  self.lower
+
+# rs:position.rs:401
+def StageSteering_is_moving self:StageSteering -> bool
+  (self.upper.as_ref |> map (fn (d) = d.is_moving)) ?? false
+
+# rs:position.rs:406
+def StageSteering_halt inout self:StageSteering -> Array[ChairCommand]
+  self.upper.as_mut.and_then (fn (d) = d.halt)
+
+# rs:position.rs:410
+def StageSteering_on_status inout self:StageSteering t_ms:i64 status:ChairStatus paused:bool -> Array[ChairCommand]
+  mut massaging = (((status.powered_on and (status.running_state >= 2)) and not status.paused) and (status.shoulder_scanning == 0)) and (status.shoulder_adjust_countdown == 0)
+  if not massaging or paused
+    return self.halt
+  mut out = []
+  mut upper_pos = status.mechs.upper_track
+  mut lower_pos = status.mechs.lower_track
+  if not self.started
+    self.started = true
+    mut upper_uses_keys = (self.upper.as_ref |> map (fn (d) = not d.settled)) ?? false
+    _m3 = self.lower
+    match _m3
+      Some ->
+        mut target = _m3.unwrap
+        if ((not upper_uses_keys and (status.lower_focus_zone == 3)) and not status.mechs.lower_travelling) and (lower_pos.abs_diff target <= LOWER_KEEP_TOLERANCE)
+          self.lower_done = true
+      Some ->
+        out.push (lower_zone FocusZone.Whole)
+        self.last_lower_whole_ms = t_ms
+      None ->
+        0
+    _if4 = self.upper
+    if _if4.is_some
+      mut driver = _if4.unwrap
+      out.extend driver.start_commands
+    return out
+  _if5 = self.upper.as_mut
+  if _if5.is_some
+    mut driver = _if5.unwrap
+    out.extend (driver.update t_ms upper_pos)
+  mut upper_settled = (self.upper.as_ref |> map (fn (d) = d.settled)) ?? true
+  mut lower_needs_catch = rs_compat.matches_pat self.lower and not self.lower_done
+  if upper_settled and not lower_needs_catch
+    _if6 = self.upper.as_mut
+    if _if6.is_some
+      mut driver = _if6.unwrap
+      out.extend driver.handover
+  _m7 = self.lower
+  match _m7
+    Some ->
+      mut target = _m7.unwrap
+      if upper_settled and not self.lower_done
+        _m8 = self.catcher.as_mut
+        match _m8
+          None ->
+            mut catcher = LowerCatcher_new target t_ms
+            out.extend catcher.start_commands
+            self.last_lower_whole_ms = t_ms
+            self.catcher = Some catcher
+          Some ->
+            mut catcher = _m8.unwrap
+            out.extend (catcher.update t_ms lower_pos)
+            if catcher.done
+              self.lower_done = true
+            elif not status.mechs.lower_travelling and (t_ms.rs_compat.saturating_sub self.last_lower_whole_ms >= LOWER_REASSERT_MS)
+              out.push (lower_zone FocusZone.Whole)
+              self.last_lower_whole_ms = t_ms
+    Some ->
+      if (not status.mechs.lower_travelling and (status.lower_focus_zone != 1)) and (t_ms.rs_compat.saturating_sub self.last_lower_whole_ms >= LOWER_REASSERT_MS)
+        out.push (lower_zone FocusZone.Whole)
+        self.last_lower_whole_ms = t_ms
+    _ ->
+      0
+  out
+
+# --- mod steering_tests (rs:position.rs:500) ---
+# use super::*
+# use crate::commands::{LowerMechTechnique,MassageTechnique,MassageWidth}
+# rs:position.rs:504
+def step upper:Option[TrackRange] lower:Option[TrackRange] lower_on:bool -> RoutineStep
+  RoutineStep
+    title: "t"
+    duration_secs: 60
+    mode: (StepMode.Manual
+    upper_technique: MassageTechnique.Knead
+    lower_technique: (lower_on.then_some LowerMechTechnique.Knead)
+    focus_zone: FocusZone.Whole
+    width: MassageWidth.Medium
+    speed: 2
+    strength_4d: 2)
+    zero_gravity: 0
+    heat_back: 0
+    heat_foot: 0
+    air_all: 0
+    foot_rollers: 0
+    calf_rollers: 0
+    airbags: None
+    upper_range: upper
+    lower_range: lower
+    recline: None
+    lower_speed: None
+    upper_off: false
+
+# rs:position.rs:531
+def status upper:i64 lower:i64 lower_travelling:bool -> ChairStatus
+  mut st = ChairStatus { powered_on: true, running_state: 3 }
+  st.mechs.upper_track = upper
+  st.mechs.lower_track = lower
+  st.mechs.lower_travelling = lower_travelling
+  st
+
+# rs:position.rs:540
+def stages_without_targets_or_in_auto_mode_are_not_steered -> i64
+  assert_macro (StageSteering_for_step (step None None true)).is_none
+  assert_macro (StageSteering_for_step (step None (Some (TrackRange_new 10 20)) false)).is_none
+  mut auto = step (Some (TrackRange_new 100 104)) None false
+  auto.mode = StepMode.Auto { program_id: 3 }
+  assert_macro (StageSteering_for_step auto).is_none
+
+# rs:position.rs:550
+def upper_is_placed_before_the_lower_is_pinned -> i64
+  mut s = (StageSteering_for_step (step (Some (TrackRange_new 148 152)) (Some (TrackRange_new 30 50)) true)).unwrap
+  assert_eq_macro s.upper_plan (Some (UpperPlan.Point 150))
+  assert_eq_macro s.lower_plan (Some (LowerPlan.Point 40))
+  mut first = s.on_status 0 (status 120 70 false) false
+  assert_eq_macro first [lower_zone FocusZone.Whole, upper_zone FocusZone.Point]
+  mut log = []
+  _tup9 = [120.0, 70.0, -1.0, 0]
+  mut up = _tup9[0]
+  mut lo = _tup9[1]
+  mut lo_dir = _tup9[2]
+  mut moving = _tup9[3]
+  mut lower_pinned_at = None
+  mut upper_arrived_ms = None
+  for i in 1..400
+    mut t = i * 150
+    mut cmds = s.on_status t (status up.round lo.round lower_pinned_at.is_none) false
+    for c in cmds
+      if c == mech_down
+        moving = 1
+      elif c == mech_up
+        moving = -1
+      elif c == mech_stop
+        moving = 0
+        upper_arrived_ms.get_or_insert t
+      elif c == lower_zone FocusZone.Point
+        lower_pinned_at = Some [t, lo.round]
+    log.extend cmds
+    up += ((moving as f64) * 5.0) * 0.15
+    if lower_pinned_at.is_none
+      lo += (lo_dir * 7.0) * 0.15
+      if (lo <= 0.0) or (lo >= 80.0)
+        lo_dir = -lo_dir
+  assert_macro ((up.round - 150).abs <= 2) "upper ended at {up}"
+  _tup10 = lower_pinned_at.expect "lower was pinned"
+  mut pinned_ms = _tup10[0]
+  mut pinned_pos = _tup10[1]
+  assert_macro (pinned_pos.abs_diff 40 <= 2) "lower pinned at {pinned_pos}"
+  assert_macro (pinned_ms > upper_arrived_ms.unwrap) "lower pinned only after the upper stopped"
+  assert_macro (not s.is_moving)
+  assert_macro (s.on_status (400 * 150) (status 150 pinned_pos false) false).is_empty
+
+# rs:position.rs:598
+def a_pinned_lower_mech_already_in_place_is_left_alone -> i64
+  mut s = (StageSteering_for_step (step None (Some (TrackRange_new 36 44)) true)).unwrap
+  mut st = status 127 41 false
+  st.lower_focus_zone = 3
+  assert_macro (s.on_status 0 st false).is_empty
+  assert_macro (s.on_status 150 st false).is_empty
+
+# rs:position.rs:607
+def keys_are_released_on_pause_and_during_the_body_scan -> i64
+  mut s = (StageSteering_for_step (step (Some (TrackRange_new 198 202)) None false)).unwrap
+  s.on_status 0 (status 120 0 false) false
+  assert_eq_macro (s.on_status 150 (status 120 0 false) false) [mech_down]
+  assert_macro s.is_moving
+  assert_eq_macro (s.on_status 300 (status 125 0 false) true) [mech_stop]
+  assert_macro (not s.is_moving)
+  assert_eq_macro (s.on_status 450 (status 125 0 false) false) [mech_down]
+  mut scanning = status 130 0 false
+  scanning.shoulder_scanning = 1
+  assert_eq_macro (s.on_status 600 scanning false) [mech_stop]
+
+# --- mod tests (rs:position.rs:623) ---
+# use super::*
+## A mech that moves at `speed` units/s while a key is latched, like the real one.
+# rs:position.rs:627
+struct FakeUpper
+  pos: f64
+  moving: i64
+  speed: f64
+  keys: i64
+
+def FakeUpper_default -> FakeUpper
+  FakeUpper
+    pos: 0.0
+    moving: 0
+    speed: 0.0
+    keys: 0
+
+# --- impl FakeUpper (rs:position.rs:634) ---
+# rs:position.rs:635
+def FakeUpper_apply inout self:FakeUpper cmds:Array[ChairCommand] -> i64
+  for c in cmds
+    if c == mech_down
+      self.moving = 1
+      self.keys += 1
+    elif c == mech_up
+      self.moving = -1
+      self.keys += 1
+    elif c == mech_stop
+      self.moving = 0
+      self.keys += 1
+
+# rs:position.rs:650
+def FakeUpper_step inout self:FakeUpper dt_ms:i64 -> i64
+  self.pos = (self.pos + ((((self.moving as f64) * self.speed) * (dt_ms as f64)) / 1000.0)).rs_compat.clamp_i64 65.0 250.0
+
+# rs:position.rs:655
+def run plan:UpperPlan start:f64 secs:i64 -> Tuple[FakeUpper, UpperDriver, Array[i64], Array[ChairCommand]]
+  mut mech = FakeUpper
+    pos: start
+    moving: 0
+    speed: 5.0
+    keys: 0
+  mut driver = UpperDriver_new plan
+  mut trace = []
+  mut zones = driver.start_commands
+  mut t = 0
+  while t < (secs * 1000)
+    mut cmds = driver.update t mech.pos.round
+    mech.apply cmds
+    zones.extend (cmds |> filter (fn (c) = c == ChairCommand.FocusZone))
+    mech.step 150
+    trace.push mech.pos.round
+    t += 150
+  [mech, driver, trace, zones]
+
+# rs:position.rs:673
+def plans_follow_the_range_width -> i64
+  assert_eq_macro (upper_plan (TrackRange_new 70 240) false) UpperPlan.Whole
+  assert_eq_macro (upper_plan (TrackRange_new 148 152) false) (UpperPlan.Point 150)
+  assert_eq_macro (upper_plan (TrackRange_new 140 160) false) (UpperPlan.Sweep { min: 140, max: 160 })
+  assert_eq_macro (upper_plan (TrackRange_new 65 98) false) (UpperPlan.Sweep { min: 65, max: 98 })
+  assert_eq_macro (upper_plan (TrackRange_new 65 98) true) (UpperPlan.Partial 81)
+  assert_eq_macro (lower_plan (TrackRange_new 0 80)) LowerPlan.Whole
+  assert_eq_macro (lower_plan (TrackRange_new 0 28)) (LowerPlan.Point 14)
+  assert_eq_macro (TrackRange_upper_from_pct 0 100) (TrackRange_new 65 250)
+  assert_eq_macro (TrackRange_lower_from_pct 0 100) (TrackRange_new 0 119)
+
+# rs:position.rs:687
+def point_seeks_then_holds_without_more_keys -> i64
+  _tup11 = run (UpperPlan.Point 150) 200.0 30
+  mut mech = _tup11[0]
+  mut driver = _tup11[1]
+  mut trace = _tup11[2]
+  mut zones = _tup11[3]
+  assert_macro driver.settled
+  assert_macro ((trace.last.unwrap - 150).abs <= 2) "{:?}" trace.last
+  assert_eq_macro mech.moving 0
+  assert_eq_macro mech.keys 2 "one key to move, one to stop"
+  assert_eq_macro zones [upper_zone FocusZone.Point]
+  assert_eq_macro driver.halt None
+
+# rs:position.rs:698
+def partial_seeks_then_hands_over_only_when_asked -> i64
+  _tup12 = run (UpperPlan.Partial 120) 90.0 30
+  mut mech = _tup12[0]
+  mut driver = _tup12[1]
+  mut trace = _tup12[2]
+  mut zones = _tup12[3]
+  assert_macro driver.settled
+  assert_macro ((trace.last.unwrap - 120).abs <= 2)
+  assert_eq_macro mech.moving 0
+  assert_eq_macro zones [upper_zone FocusZone.Point] "no Partial until the caller says so"
+  assert_eq_macro driver.handover (Some (upper_zone FocusZone.Partial))
+  assert_eq_macro driver.handover None
+  assert_eq_macro (UpperDriver_new (UpperPlan.Point 120)).handover None
+
+# rs:position.rs:711
+def idle_time_before_a_key_press_is_not_a_stall -> i64
+  mut d = UpperDriver_new (UpperPlan.Sweep { min: 110, max: 150 })
+  mut cmds = []
+  for t in (0..=4500).step_by 150
+    cmds.extend ((d.update t 120) |> map (fn (c) = [t, c]))
+  assert_eq_macro cmds.length 1 "{cmds:?}"
+  _tup13 = cmds[0]
+  mut pressed_at = _tup13[0]
+  mut key = _tup13[1]
+  assert_eq_macro key mech_down
+  assert_macro ((1500..=2100).contains pressed_at) "{pressed_at}"
+  mut later = ((4650..=5400).step_by 150).flat_map (fn (t) = (d.update t 120) |> map (fn (c) = [t, c]))
+  assert_eq_macro later.length 1 "{later:?}"
+  assert_eq_macro later[0][1] mech_stop
+  assert_macro (later[0][0] >= (pressed_at + 3000))
+
+# rs:position.rs:735
+def sweep_stays_in_range_and_keeps_the_chairs_pace -> i64
+  _tup14 = run (UpperPlan.Sweep { min: 100, max: 140 }) 180.0 120
+  mut _mech = _tup14[0]
+  mut driver = _tup14[1]
+  mut trace = _tup14[2]
+  assert_macro driver.settled
+  mut in_range = trace.skip_while (fn (p) = p > 140)
+  assert_macro (in_range.all (fn (p) = (97..=143).contains p)) "{:?}" (in_range.min_by_key (fn (p) = p))
+  assert_macro (in_range.any (fn (p) = p <= 102) and in_range.any (fn (p) = p >= 138)) "covers both ends"
+  mut turns = 0
+  mut dir = 0
+  for w in in_range.windows 2
+    mut d = (w[1] - w[0]).signum
+    if (d != 0) and (d != dir)
+      if dir != 0
+        turns += 1
+      dir = d
+  assert_macro ((2..=6).contains turns) "turns {turns}"
+
+# rs:position.rs:759
+def a_stalled_key_is_released -> i64
+  mut driver = UpperDriver_new (UpperPlan.Point 240)
+  mut cmds = driver.update 0 200
+  assert_eq_macro cmds [mech_down]
+  for t in (150..=3300).step_by 150
+    cmds = driver.update t 200
+    if not cmds.is_empty
+      break
+  assert_eq_macro cmds [mech_stop]
+  assert_macro (driver.settled and not driver.is_moving)
+
+# rs:position.rs:775
+def lower_catcher_fires_once_as_the_mech_passes -> i64
+  mut late = LOWER_CATCH_DWELL_MS + 1
+  mut c = LowerCatcher_new 40 0
+  assert_eq_macro c.start_commands [lower_zone FocusZone.Whole]
+  mut fired = []
+  for pos in (30..=50).rev
+    fired.extend ((c.update late pos) |> map (fn (cmd) = [pos, cmd]))
+  assert_eq_macro fired [[41, lower_zone FocusZone.Point]]
+  assert_macro c.done
+  mut coarse = LowerCatcher_new 40 0
+  mut fired = [70, 56, 49, 35, 28] |> filter (fn (p) = not (coarse.update late p).is_empty)
+  assert_eq_macro fired [35]
+  mut early = LowerCatcher_new 20 10000
+  assert_macro ((early.update 10150 21).is_empty and (early.update 10300 19).is_empty)
+  assert_macro (not early.done)
+  assert_macro (early.update 13000 5).is_empty
+  assert_eq_macro ((early.update 13150 19).length + (early.update 13300 20).length) 1
+  mut still = LowerCatcher_new 40 0
+  assert_macro ((still.update late 40).is_empty and (still.update (late + 150) 40).is_empty)
+

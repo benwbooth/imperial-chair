@@ -1,6 +1,0 @@
-target/
-/crates/web/dist
-/result
-/result-*
-.DS_Store
-__pycache__/

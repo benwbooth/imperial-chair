@@ -1,0 +1,76 @@
+## Auto-ported from handoff.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Does a built-in program hand its lower-mech technique over to manual mode?
+## 
+## Built-ins never report the lower technique (status byte 19 stays 0); manual mode does.
+## This probe starts a built-in, waits until the lower mech is measurably kneading, then
+## sends keys that should be no-ops (focus zone Whole, which the program already uses) and
+## finally the upper technique key, watching whether the chair flips to manual (program
+## 254) and whether byte 19 then names what the lower mech is doing.
+## 
+## The default program is 10, Rest & Restore: its lower mech kneads from the start.
+# use crate::chair::{Chair,Res}
+# use crate::recordings::round_half_even
+# use crate::session::{upper_technique,wire_name,yes_no,Session}
+# use imperial_protocol::{ChairCommandasCmd,ChairStatus,FocusZone,MassageTechnique,MechSelector}
+# rs:handoff.rs:16
+def snap_line inout s:Session[C] label:String -> Res[ChairStatus]
+  mut st = s.status?
+  s.say "$label: program=${st.auto_program_id} upper=${st.upper_manual_mode} lower=${st.lower_manual_mode} zones=${st.upper_focus_zone}/${st.lower_focus_zone} lower_kneading=${st.mechs.lower_kneading} lower_track=${st.mechs.lower_track} lower_angle=${st.mechs.lower_knead_angle}"
+  Ok st
+
+## True once the lower mech has been kneading for `need` seconds on end.
+# rs:handoff.rs:26
+def wait_lower_kneading inout s:Session[C] timeout:f64 need:f64 -> Res[bool]
+  mut t0 = s.now
+  mut since: Option[f64] = None
+  while (s.now - t0) < timeout
+    if s.status?.mechs.lower_kneading
+      mut since = since.get_or_insert s.now
+      if (s.now - since) >= need
+        return Ok true
+    else
+      since = None
+    s.sleep 0.5?
+  Ok false
+
+## Press a key and see whether the chair left the program for manual mode.
+# rs:handoff.rs:44
+def try_key inout s:Session[C] label:String command:Cmd program_id:i64 -> Res[bool]
+  s.mark "H key: $label"?
+  s.cmd command?
+  s.sleep 5.0?
+  Ok ((snap_line s "after $label"?).auto_program_id != program_id)
+
+# rs:handoff.rs:51
+def run inout s:Session[C] program_id:i64 -> Res[i64]
+  s.power_on_and_scan "H" program_id?
+  mut kneading = wait_lower_kneading s 300.0 6.0?
+  s.mark "H lower kneading=${yes_no kneading}"?
+  snap_line s "built-in running, before any key"?
+  s.sleep 8.0?
+  snap_line s "built-in running, 8 s later"?
+  mut flipped = false
+  for _for0 in [["focus zone upper whole", MechSelector.Upper], ["focus zone lower whole", MechSelector.Lower]]
+    mut label = _for0[0]
+    mut mech = _for0[1]
+    flipped = try_key s label (Cmd.FocusZone { mech: mech, zone: FocusZone.Whole }) program_id?
+    if flipped
+      break
+  if not flipped
+    mut cur = s.status?.upper_manual_mode
+    mut technique = (upper_technique cur) ?? MassageTechnique.Knead
+    mut label = "upper technique ${wire_name technique} (program was on code $cur)"
+    flipped = try_key s label (Cmd.UpperTechnique { technique: technique }) program_id?
+  s.mark "H flipped to manual=${yes_no flipped}"?
+  for i in 1..=8
+    s.sleep 2.5?
+    snap_line s "t+${round_half_even ((i as f64) * 2.5)}s"?
+  s.mark "end"?
+  Ok 
+

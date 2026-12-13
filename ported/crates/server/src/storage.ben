@@ -1,0 +1,123 @@
+## Auto-ported from storage.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import rs_shims
+from rs_shims import OnceLock, OnceLock_new, dirs_config_dir, CaptureRecord, CaptureSummary, Routine, default_starter_routines, ensure_builtin_routines, read_to_string, read_dir, create_dir_all, write, remove_file, serde_json_to_string_pretty, serde_json_from_str, info_macro, warn_macro
+
+# use imperial_protocol::{default_starter_routines,ensure_builtin_routines,CaptureRecord,CaptureSummary,Routine,}
+# use std::path::PathBuf
+# use std::sync::OnceLock
+# use tracing::{info,warn}
+# rs:storage.rs:8
+def DATA_DIR -> OnceLock[Path]
+  OnceLock_new
+# rs:storage.rs:10
+def init_data_dir dir:Option[Path] -> i64
+  mut resolved = dir.unwrap_or_else (fn () = (dirs_config_dir.unwrap_or_else (fn () = Path ".")).join "imperial-chair")
+  DATA_DIR.set resolved
+
+# rs:storage.rs:19
+def data_dir -> Path
+  DATA_DIR.get.unwrap_or_else (fn () = (dirs_config_dir.unwrap_or_else (fn () = Path ".")).join "imperial-chair")
+
+# rs:storage.rs:27
+def routines_file_path -> Path
+  data_dir.join "routines.json"
+
+# rs:storage.rs:31
+def sessions_file_path -> Path
+  data_dir.join "sessions.json"
+
+# rs:storage.rs:35
+def auth_file_path -> Path
+  data_dir.join "auth.json"
+
+# rs:storage.rs:39
+def captures_dir -> Path
+  data_dir.join "captures"
+
+# rs:storage.rs:43
+def sanitize_capture_id id:String -> Result[String, String]
+  if (id.is_empty or (id.length > 80)) or not (id.rs_compat.str_chars.all (fn (c) = (c.is_ascii_alphanumeric or (c == "-")) or (c == "_")))
+    return Err "Invalid capture ID"
+  Ok id
+
+# rs:storage.rs:55
+def save_capture rec:CaptureRecord -> Result[i64, String]
+  mut id = sanitize_capture_id rec.id?
+  mut dir = captures_dir
+  (create_dir_all dir).map_err (fn (e) = "create_dir_all captures failed: $e")?
+  mut path = dir.join "$id.json"
+  mut json = (serde_json_to_string_pretty rec).map_err (fn (e) = "serialize capture failed: $e")?
+  (write path json).map_err (fn (e) = "write capture failed: $e")?
+  info_macro "Saved telemetry capture '{}' ({} samples, {} frames) to {}" rec.program_name rec.sample_count rec.frames.length path.display
+  Ok 
+
+# rs:storage.rs:73
+def load_capture id:String -> Result[CaptureRecord, String]
+  mut id = sanitize_capture_id id?
+  mut path = captures_dir.join "$id.json"
+  mut text = (read_to_string path).map_err (fn (e) = "Failed to read capture '$id': $e")?
+  (serde_json_from_str text).map_err (fn (e) = "Failed to parse capture '$id': $e")
+
+# rs:storage.rs:81
+def delete_capture id:String -> Result[i64, String]
+  mut id = sanitize_capture_id id?
+  mut path = captures_dir.join "$id.json"
+  if path.exists
+    (remove_file path).map_err (fn (e) = "Failed to delete capture '$id': $e")?
+  Ok 
+
+# rs:storage.rs:90
+def load_capture_summaries -> Array[CaptureSummary]
+  mut dir = captures_dir
+  _opt0 = read_dir dir
+  if _opt0.is_none
+    return []
+  mut entries = _opt0.unwrap
+  mut out = []
+  for entry in entries.flatten
+    mut path = entry.path
+    if path.extension.and_then (fn (e) = e.to_str) != Some "json"
+      continue
+    _if1 = read_to_string path
+    if _if1.is_some
+      mut text = _if1.unwrap
+      _if2 = serde_json_from_str text
+      if _if2.is_some
+        mut rec = _if2.unwrap
+        out.push rec.to_summary
+  out.sort_by (fn (a, b) = b.started_at_ms.cmp a.started_at_ms)
+  out
+
+# rs:storage.rs:111
+def load_routines -> Array[Routine]
+  mut path = routines_file_path
+  if path.exists
+    _m3 = read_to_string path
+    match _m3
+      Ok ->
+        mut text = _m3.unwrap
+        match_expr (serde_json_from_str text)
+      Err ->
+        mut e = _m3.unwrap
+        warn_macro "Failed to read {}: {e}; using starter routines" path.display
+  mut defaults = default_starter_routines
+  save_routines defaults
+  defaults
+
+# rs:storage.rs:134
+def save_routines routines:Array[Routine] -> Result[i64, String]
+  mut path = routines_file_path
+  _if4 = path.parent
+  if _if4.is_some
+    mut parent = _if4.unwrap
+    (create_dir_all parent).map_err (fn (e) = "create_dir_all failed: $e")?
+  mut json = (serde_json_to_string_pretty routines).map_err (fn (e) = "serialize routines failed: $e")?
+  (write path json).map_err (fn (e) = "write routines failed: $e")?
+  info_macro "Saved {} routine(s) to {}" routines.length path.display
+  Ok 0
+

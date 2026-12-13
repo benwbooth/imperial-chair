@@ -1,0 +1,89 @@
+## Auto-ported from editing.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import commands
+import routine
+
+## Building routines: new steps and routines, copies (shared by the web app
+## and the iOS app so both make them the same way).
+# use crate::commands::{FocusZone,LowerMechTechnique,MassageTechnique,MassageWidth}
+# use crate::routine::{is_builtin_routine_id,Routine,RoutineStep,StepMode}
+## A new manual stage, numbered `n` ("Stage 3").
+# rs:editing.rs:9
+def blank_step n:i64 -> RoutineStep
+  RoutineStep
+    title: "Stage $n"
+    duration_secs: 240
+    mode: (StepMode.Manual
+    upper_technique: MassageTechnique.Knead
+    lower_technique: (Some LowerMechTechnique.Knead)
+    focus_zone: FocusZone.Whole
+    width: MassageWidth.Medium
+    speed: 3
+    strength_4d: 3)
+    zero_gravity: 1
+    heat_back: 2
+    heat_foot: 1
+    air_all: 3
+    foot_rollers: 2
+    calf_rollers: 2
+    airbags: None
+    upper_range: None
+    lower_range: None
+    recline: None
+    lower_speed: None
+    upper_off: false
+
+## A new two-stage routine with an id and name none of `existing` has.
+# rs:editing.rs:38
+def new_routine_template existing:Array[Routine] -> Routine
+  mut n = 1
+  mut id = "custom-$n"
+  while true
+    mut candidate = "custom-$n"
+    if not (is_builtin_routine_id candidate) and not (existing.any (fn (r) = r.id == candidate))
+      id = candidate
+      break
+    n += 1
+  Routine
+    id: id
+    name: "Custom Program $n"
+    description: "Multi-stage custom massage sequence"
+    power_off_at_end: false
+    steps: [blank_step 1, blank_step 2]
+
+## A copy of `source` with a new id and a "(Copy)" name.
+# rs:editing.rs:58
+def clone_routine source:Routine existing:Array[Routine] -> Routine
+  mut id_stem = ((source.id.split "-copy-").next ?? source.id).trim_end_matches "-copy"
+  mut n = 1
+  mut id = "$id_stem-copy-$n"
+  while true
+    mut candidate = "$id_stem-copy-$n"
+    if not (is_builtin_routine_id candidate) and not (existing.any (fn (r) = r.id == candidate))
+      id = candidate
+      break
+    n += 1
+  mut base_name = ((source.name.split " (Copy").next ?? source.name).trim
+  mut first = "$base_name (Copy)"
+  mut k = 2
+  mut name = first
+  if existing.any (fn (r) = r.name == first)
+    name = "$base_name (Copy $k)"
+  Routine
+    id: id
+    name: name
+    description: source.description
+    power_off_at_end: source.power_off_at_end
+    steps: source.steps
+
+## The steps stretched or shrunk to last `minutes` in all.
+# rs:editing.rs:107
+def fit_steps_to_minutes steps:Array[RoutineStep] minutes:i64 -> Array[RoutineStep]
+  mut out = steps
+  scale_step_durations_to_minutes out minutes
+  out
+

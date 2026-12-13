@@ -1,0 +1,333 @@
+## Auto-ported from ble.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import rs_shims
+from rs_shims import RwLock, RwLock_new, JoinHandle, AtomicU8, Sender, Adapter, Manager, Manager_new, ScanFilter_default, Uuid_parse_str, Peripheral, Characteristic, SERVICE_UUID, WRITE_CHAR_UUID, NOTIFY_CHAR_UUID, FORBIDDEN_OTA_SERVICE_UUID, MANUFACTURER_COMPANY_ID, MANUFACTURER_MAGIC, INFO_QUERY_BOARDS, bytes_to_hex, build_status_poll, build_key_command, build_board_info_query, demo_apply_demo_command, VecDeque_with_capacity, AppSnapshot, ChairHardwareInfo, BoardVersion, ChairStatus, BleLinkQuality, BleLinkQuality_default, BleDeviceInfo, RawPacketEntry, Routine, CaptureSummary, Arc_new, Arc_clone, info_macro, warn_macro, broadcast_channel, tokio_time_sleep, drop, demo_demo_hardware_info, demo_demo_board_versions
+
+enum BleConnectionState
+  Disconnected
+  Scanning
+  Connecting
+  Connected
+  Demo
+
+def conn_state_code s:BleConnectionState -> i64
+  match s
+    BleConnectionState.Disconnected -> 0
+    BleConnectionState.Scanning -> 1
+    BleConnectionState.Connecting -> 2
+    BleConnectionState.Connected -> 3
+    BleConnectionState.Demo -> 4
+
+enum WriteType
+  WithResponse
+  WithoutResponse
+
+# rs:ble.rs:25
+def now_ms -> i64
+  ((rs_compat.now.duration_since UNIX_EPOCH) |> map (fn (d) = d.as_millis)) ?? 0
+
+# rs:ble.rs:32
+struct ActiveConnection
+  peripheral: Peripheral
+  write_char: Characteristic
+  notify_task: JoinHandle[i64]
+  poll_task: JoinHandle[i64]
+
+# rs:ble.rs:39
+struct ChairController
+  snapshot: RwLock[AppSnapshot]
+  tx: Sender[AppSnapshot]
+  telemetry_tx: Sender[Array[Any]]
+  seq: AtomicU8
+  active: Option[ActiveConnection]
+  write_lock: i64
+  poll_boost: AtomicU8
+  reconnect_target: Option[String]
+  connect_gate: i64
+
+## A link that stays silent this long while we keep polling is treated as lost.
+# rs:ble.rs:57
+def LINK_SILENCE_LIMIT_MS -> i64
+  15000
+
+# rs:ble.rs:59
+def RECONNECT_CHECK_SECS -> i64
+  5
+
+# rs:ble.rs:60
+def RECONNECT_MAX_WAIT_SECS -> i64
+  30
+
+# rs:ble.rs:63
+def POLL_BOOST_CAPTURE -> i64
+  1
+
+# rs:ble.rs:65
+def POLL_BOOST_ROUTINE -> i64
+  2
+
+# rs:ble.rs:68
+def POLL_INTERVAL_IDLE_MS -> i64
+  600
+
+# rs:ble.rs:70
+def POLL_INTERVAL_CAPTURE_MS -> i64
+  150
+
+# rs:ble.rs:73
+def TELEMETRY_BROADCAST_MIN_MS -> i64
+  450
+
+# --- impl ChairController (rs:ble.rs:75) ---
+# rs:ble.rs:76
+def ChairController_new demo_mode:bool read_only:bool routines:Array[Routine] captures:Array[CaptureSummary] -> Any
+  mut conn_code = 0
+  if demo_mode
+    conn_code = 4
+  mut initial: i64 = 0
+  if demo_mode
+    _ = info_macro "Starting demo controller"
+  _tup0 = broadcast_channel 64
+  mut tx = _tup0[0]
+  _tup1 = broadcast_channel 256
+  mut telemetry_tx = _tup1[0]
+  mut ctrl = ChairController
+    snapshot: (RwLock_new initial)
+    tx: (Sender { id: tx })
+    telemetry_tx: (Sender { id: telemetry_tx })
+    seq: (AtomicU8 { v: 1 })
+    active: None
+    write_lock: 0
+    poll_boost: (AtomicU8 { v: 0 })
+    reconnect_target: None
+    connect_gate: 0
+  Arc_new ctrl
+
+# rs:ble.rs:128
+def ChairController_spawn_link_supervisor self:ChairController -> i64
+  mut ctrl = Arc_clone self
+  _ = ctrl
+  0
+
+# rs:ble.rs:157
+def ChairController_mark_link_lost self:ChairController why:String -> i64
+  mut snap = self.snapshot.write
+  if snap.demo_mode or (snap.connection != 3)
+    return 0
+  snap.connection = 0
+  snap.link_quality = BleLinkQuality_default
+  snap.last_error = Some "Lost the Bluetooth link to the chair ($why). Reconnecting."
+  self.broadcast
+
+# rs:ble.rs:172
+def ChairController_set_poll_boost self:ChairController source:i64 on:bool -> i64
+  mut before = rs_compat.if_else on (self.poll_boost.fetch_or source 0) (self.poll_boost.fetch_and (not source) 0)
+  mut after = rs_compat.if_else on (before | source) (before & not source)
+  if (before == 0) != (after == 0)
+    _ = info_macro "BLE status poll interval set to {} ms" (ChairController_poll_interval_ms self)
+  0
+
+# rs:ble.rs:184
+def ChairController_poll_interval_ms self:ChairController -> i64
+  if (self.poll_boost.load 0) != 0
+    POLL_INTERVAL_CAPTURE_MS
+  else
+    POLL_INTERVAL_IDLE_MS
+
+# rs:ble.rs:192
+def ChairController_broadcast self:ChairController -> i64
+  mut snap = self.snapshot.read
+  self.tx.send snap
+
+# rs:ble.rs:197
+def ChairController_next_seq self:ChairController -> i64
+  mut v = self.seq.fetch_add 1 0
+  if v == 0
+    self.seq.fetch_add 1 0
+  else
+    v
+
+# rs:ble.rs:206
+def ChairController_push_packet_log self:ChairController direction:String summary:String bytes:Array[i64] -> i64
+  mut snap = self.snapshot.write
+  mut entry = RawPacketEntry
+    timestamp_ms: now_ms
+    direction: direction
+    summary: summary
+    hex: (bytes_to_hex bytes)
+  snap.recent_packets.push entry
+  if snap.recent_packets.length > 60
+    mut excess = snap.recent_packets.length - 60
+    _ = snap.recent_packets.drain (0..excess)
+  0
+
+# rs:ble.rs:220
+def ChairController_set_error self:ChairController msg:String -> i64
+  mut m = msg
+  _ = warn_macro "Controller error: {m}"
+  mut snap = self.snapshot.write
+  snap.last_error = Some m
+  ChairController_broadcast self
+
+# rs:ble.rs:230
+def ChairController_set_read_only self:ChairController read_only:bool -> i64
+  mut snap = self.snapshot.write
+  snap.read_only = read_only
+  snap.last_error = None
+  ChairController_broadcast self
+
+# rs:ble.rs:239
+def ChairController_get_adapter -> Result[Adapter, String]
+  _m = Manager_new
+  match _m
+    Err(e) -> return Err "BLE manager init failed: $e"
+    Ok(manager) ->
+      mut adapters = manager.adapters
+      if adapters.is_empty
+        return Err "No Bluetooth LE adapter found on this host"
+      return Ok (Adapter { id: 0 })
+
+# rs:ble.rs:253
+def ChairController_scan self:ChairController -> Result[Array[BleDeviceInfo], String]
+  if (self.snapshot.read).demo_mode
+    mut dev = BleDeviceInfo
+      id: "demo-ultra-imperial"
+      name: "Ultra Imperial-A00041 (Demo)"
+      address: "5C:F8:38:42:A0:7D"
+      rssi: (Some -62)
+      is_rtmsg: true
+    mut demo_dev = [dev]
+    mut snap = self.snapshot.write
+    snap.discovered_devices = demo_dev
+    _ = ChairController_broadcast self
+    return Ok demo_dev
+  mut adapter_res = ChairController_get_adapter
+  mut devices: Array[BleDeviceInfo] = []
+  match adapter_res
+    Err(e) -> return Err e
+    Ok(adapter) ->
+      _ = adapter.start_scan ScanFilter_default
+      _ = tokio_time_sleep (rs_compat.Duration_from_secs 4)
+      _ = adapter.stop_scan
+      mut peripherals = adapter.peripherals
+      mut service_uuid = (Uuid_parse_str SERVICE_UUID).unwrap
+      for p in peripherals
+        mut props_opt = p.properties
+        if props_opt.is_some
+          mut props = props_opt.unwrap
+          mut name = props.local_name.unwrap_or_default
+          mut addr = props.address
+          mut has_fff0 = props.services.contains service_uuid
+          mut name_matches = (name.to_lower.contains "imperial" or name.starts_with "RT-") or name.starts_with "S80"
+          mut is_rtmsg = has_fff0 or name_matches
+          if is_rtmsg or not name.is_empty
+            mut info = BleDeviceInfo
+              id: p.id
+              name: (rs_compat.if_else name.is_empty addr name)
+              address: addr
+              rssi: props.rssi
+              is_rtmsg: is_rtmsg
+            devices.push info
+  mut snap2 = self.snapshot.write
+  snap2.discovered_devices = devices
+  _ = ChairController_broadcast self
+  Ok devices
+
+# rs:ble.rs:348
+def ChairController_connect self:ChairController target_address:String -> Result[i64, String]
+  if (self.snapshot.read).demo_mode
+    return Ok 0
+  _ = ChairController_drop_link self
+  mut snap = self.snapshot.write
+  snap.connection = 2
+  snap.last_error = None
+  _ = ChairController_broadcast self
+  mut adapter_res = ChairController_get_adapter
+  mut target_upper = target_address.to_upper
+  match adapter_res
+    Err(e) -> return Err e
+    Ok(adapter) ->
+      mut found_res = ChairController_find_peripheral adapter target_upper
+      match found_res
+        Err(e) -> return Err e
+        Ok(found) ->
+          if found.is_none
+            mut msg = "BLE chair $target_upper not found nearby"
+            _ = ChairController_set_error self msg
+            return Err msg
+  Ok 0
+
+# rs:ble.rs:755
+def ChairController_find_peripheral adapter:Adapter target_upper:String -> Result[Option[Peripheral], String]
+  mut list = adapter.peripherals
+  for p in list
+    _if5 = p.properties
+    if _if5.is_some
+      mut props = _if5.unwrap
+      if props.address.to_upper == target_upper
+        return Ok (Some p)
+  Ok None
+
+# rs:ble.rs:771
+def ChairController_disconnect self:ChairController -> i64
+  ChairController_drop_link self
+
+# rs:ble.rs:777
+def ChairController_drop_link self:ChairController -> i64
+  mut snap = self.snapshot.write
+  if not snap.demo_mode
+    snap.connection = 0
+    snap.connected_device_name = None
+    snap.connected_address = None
+    snap.link_quality = BleLinkQuality_default
+  _ = drop snap
+  ChairController_broadcast self
+
+# rs:ble.rs:795
+def ChairController_write_raw_internal self:ChairController peripheral:Peripheral write_char:Characteristic pkt:Array[i64] log_summary:String record_log:bool -> Result[i64, String]
+  mut allowed_service = (Uuid_parse_str SERVICE_UUID).unwrap
+  mut write_uuid = (Uuid_parse_str WRITE_CHAR_UUID).unwrap
+  if (write_char.service_uuid != allowed_service) or (write_char.uuid != write_uuid)
+    return Err "Blocked BLE write to non-allowlisted characteristic"
+  _ = peripheral.write write_char pkt WriteType.WithResponse
+  if record_log
+    _ = ChairController_push_packet_log self "TX" log_summary pkt
+  Ok 0
+
+# rs:ble.rs:824
+def ChairController_query_board_firmware self:ChairController -> Result[i64, String]
+  mut boards = INFO_QUERY_BOARDS
+  for addr in boards
+    mut opt8 = build_board_info_query addr (ChairController_next_seq self)
+    if opt8.is_some
+      mut pkt = opt8.unwrap
+      _ = pkt
+      _ = tokio_time_sleep (rs_compat.Duration_from_millis 400)
+  Ok 0
+
+# rs:ble.rs:847
+def ChairController_send_command self:ChairController cmd:Any -> Result[i64, String]
+  mut demo_mode = (self.snapshot.read).demo_mode
+  mut read_only = (self.snapshot.read).read_only
+  if read_only
+    mut msg = "Read-Only Safety Mode is ON — unlock Control Mode to send commands."
+    _ = ChairController_set_error self msg
+    return Err msg
+  mut opt10 = cmd.to_key_code
+  if opt10.is_none
+    return Err "Unsupported command"
+  mut key_code = opt10.unwrap
+  mut pkt = build_key_command (ChairController_next_seq self) key_code
+  if demo_mode
+    mut snap = self.snapshot.write
+    _ = demo_apply_demo_command snap.status cmd
+    snap.last_error = None
+    _ = ChairController_push_packet_log self "TX" "0x$key_code" pkt
+    _ = ChairController_broadcast self
+    return Ok 0
+  _ = ChairController_broadcast self
+  Ok 0

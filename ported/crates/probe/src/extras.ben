@@ -1,0 +1,264 @@
+## Auto-ported from extras.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## What the built-in recordings hold beyond the mechs' techniques.
+## 
+## Reads the same recordings as the bit audit and prints, per program:
+## 1. recline: backrest / legrest ranges, motor time and resting poses
+## 2. kneading direction of each mech (and, with `--manual`, the same for manual sessions,
+## where the technique is known, with the turning rate per speed level)
+## 3. the lag at which the program repeats itself
+## 4. the first 90 s of Rest & Restore at the 30-minute and the 10-minute timer
+# use crate::recordings::{head,most_common,round_half_even,Row}
+# use std::fmt::Write
+## Bits 7, 6, 5 of byte 72 (the lower mech's state flags, active-low): `_` where low.
+# rs:extras.rs:14
+def lower_bits b:Array[i64] -> String
+  [7, 6, 5] |> map (fn (i) = rs_compat.if_else (((b[72] >> i) & 1) == 0) "_" "1")
+
+## Signed change of a kneading angle (0..=80 per turn), shortest way round.
+# rs:extras.rs:19
+def sdelta a:i64 b:i64 -> i64
+  mut d = (b - a).rem_euclid 81
+  if d <= 40
+    d
+  else
+    d - 81
+
+## Frames in massage with the scan behind them.
+# rs:extras.rs:29
+def running rows:Array[Row] -> Array[Row]
+  rows |> filter (fn (r) = (((r.b[24] & 0x0F) == 3) and ((r.b[27] & 7) == 0)) and (r.b[6] == 0))
+
+## The recordings in load order, each with its rows.
+# rs:extras.rs:34
+def by_source rows:Array[Row] -> Array[Tuple[String, Array[Row]]]
+  mut by: Array[Tuple[String, Array[Row]]] = []
+  for r in rows
+    _m0 = by.last_mut
+    match _m0
+      Some ->
+        _mb1 = _m0.unwrap
+        mut s = _mb1[0]
+        mut v = _mb1[1]
+        if s == r.source
+          v.push r
+      _ -> by.push [r.source, [r]]
+  by
+
+## Seconds each way, as two totals in milliseconds.
+# rs:extras.rs:47
+struct Turned
+  plus: i64
+  minus: i64
+
+def Turned_default -> Turned
+  Turned
+    plus: 0
+    minus: 0
+
+# --- impl Turned (rs:extras.rs:52) ---
+# rs:extras.rs:53
+def Turned_add inout self:Turned delta:i64 dt:i64 -> i64
+  if delta > 0
+    self.plus += dt
+  else
+    self.minus += dt
+
+# rs:extras.rs:60
+def Turned_any self:Turned -> bool
+  (self.plus + self.minus) > 0
+
+# rs:extras.rs:65
+def median x_in:Array[f64] -> f64
+  mut x = x_in
+  if x.is_empty
+    return 0.0
+  x.sort_by (fn (a, b) = (a.partial_cmp b).unwrap)
+  x[x.length / 2]
+
+## Kneading direction and rate in manual sessions, step by step.
+# rs:extras.rs:74
+def manual rows:Array[Row] -> String
+  mut out = ""
+  (out += "Kneading direction and rate in manual sessions after the scan (+ = angle rising, units/s)" + "\n").unwrap
+  (out += ("   " + ("recording") + " " + ("step") + " up lo spU spL | upper +s   -s  rate | lower +s   -s  rate") + "\n").unwrap
+  mut steps: Array[Tuple[Array[String], Array[Row]]] = []
+  for r in rows
+    mut key = [r.source, r.label]
+    _m2 = steps.iter_mut.rev.rs_compat.str_find (fn (k, _) = k == key)
+    match _m2
+      Some ->
+        _mb3 = _m2.unwrap
+        mut v = _mb3[1]
+        v.push r
+      None -> steps.push [key, [r]]
+  for _for4 in steps
+    mut source = _for4[0][0]
+    mut label = _for4[0][1]
+    mut fs = _for4[1]
+    if fs.length < 25
+      continue
+    mut mid = fs[fs.length / 2].b
+    if (mid[16] != 254) or ((mid[27] & 7) != 0)
+      continue
+    _tup5 = [Turned_default, Turned_default]
+    mut up = _tup5[0]
+    mut lo = _tup5[1]
+    _tup6 = [[], []]
+    mut up_rate = _tup6[0]
+    mut lo_rate = _tup6[1]
+    for w in fs.windows 2
+      mut dt = w[1].t_ms.rs_compat.saturating_sub w[0].t_ms
+      if not ((100..=400).contains dt)
+        continue
+      _tup7 = [sdelta w[0].b[28] w[1].b[28], sdelta w[0].b[29] w[1].b[29]]
+      mut du = _tup7[0]
+      mut dl = _tup7[1]
+      if du != 0
+        up.add du dt
+        up_rate.push (((du.abs as f64) / (dt as f64)) * 1000.0)
+      if dl != 0
+        lo.add dl dt
+        lo_rate.push (((dl.abs as f64) / (dt as f64)) * 1000.0)
+    if not up.any and not lo.any
+      continue
+    _tup8 = [(mid[22] >> 1) & 7, (mid[22] >> 7) | ((mid[23] & 3) << 1)]
+    mut sp_u = _tup8[0]
+    mut sp_l = _tup8[1]
+    (out += "   ${head source 16} ${head label 46} ${mid[18]} ${mid[19]}  $sp_u   $sp_l  | ${(up.plus as f64) / 1000.0} ${(up.minus as f64) / 1000.0} ${median up_rate} | ${(lo.plus as f64) / 1000.0} ${(lo.minus as f64) / 1000.0} ${median lo_rate}" + "\n").unwrap
+  out
+
+## The four sections about the built-in programs.
+# rs:extras.rs:135
+def builtins rows:Array[Row] -> String
+  mut out = ""
+  mut by = by_source rows
+  mut progs = ((by |> filter (fn (s, rs) = ((s.starts_with "auto-" and not (s.starts_with "auto-254")) and (rs.length > 300)) and (s != "auto-8-1795984158"))) |> map (fn (_, rs) = running rs)) |> filter (fn (rs) = not rs.is_empty)
+  mut name = fn (rs) = head (rs[0].label.rs_compat.str_chars.skip 8) 16
+  (out += "1) Recline: backrest b10 / legrest b11 (0-200), motor time, resting poses of 20 s or more" + "\n").unwrap
+  for rs in progs
+    mut moving = fn (mask) = ((((1..rs.length) |> filter (fn (k) = (rs[k].b[48] & mask) != 0)) |> map (fn (k) = (rs[k].t_ms - rs[k - 1].t_ms).rs_compat.min_i64 3000)).sum as f64) / 1000.0
+    mut poses: Array[Array[i64]] = []
+    mut start = 0
+    for k in 1..=rs.length
+      mut moved = ((k == rs.length) or (rs[k].b[10].abs_diff rs[start].b[10] > 3)) or (rs[k].b[11].abs_diff rs[start].b[11] > 3)
+      if moved
+        mut held = rs[k - 1].t_ms - rs[start].t_ms
+        if held >= 20000
+          poses.push [rs[start].b[10], rs[start].b[11], round_half_even ((held as f64) / 1000.0)]
+        start = k
+    mut range = fn (i) = [(rs |> map (fn (r) = r.b[i])).min.unwrap, (rs |> map (fn (r) = r.b[i])).max.unwrap]
+    _tup9 = [range 10, range 11]
+    mut back = _tup9[0]
+    mut legs = _tup9[1]
+    mut zero_g: Array[i64] = rs |> map (fn (r) = r.b[32] & 3)
+    zero_g.sort_unstable
+    zero_g.dedup
+    mut zero_g = zero_g |> map u8_to_string
+    mut shown = (poses.take 8) |> map (fn (a, b, d) = "$a/$b(${d}s)")
+    (out += ("   ${name rs} backrest ${back[0]}-${back[1]} moving ${moving 0x0C}s | legrest ${legs[0]}-${legs[1]} moving ${moving 0x30}s | zero-g field [" + (zero_g.join ", ") + "] | ${poses.length} poses: " + (shown.join " ") + "") + "\n").unwrap
+  (out += "\n2) Kneading direction (seconds each way; + = angle rising, the only way it turns in a manual knead)" + "\n").unwrap
+  for rs in progs
+    _tup10 = [Turned_default, Turned_default]
+    mut up = _tup10[0]
+    mut lo = _tup10[1]
+    mut by_label: Map[i64, Turned] = rs_compat.default_val
+    for w in rs.windows 2
+      mut dt = w[1].t_ms - w[0].t_ms
+      if dt > 1300
+        continue
+      _tup11 = [sdelta w[0].b[28] w[1].b[28], sdelta w[0].b[29] w[1].b[29]]
+      mut du = _tup11[0]
+      mut dl = _tup11[1]
+      if (1..=30).contains du.abs
+        up.add du dt
+        (by_label.entry w[1].b[18]).or_default.add du dt
+      if (1..=30).contains dl.abs
+        lo.add dl dt
+    mut labels = by_label |> map (fn (c, v) = "t$c:${v.plus / 1000}/${v.minus / 1000}")
+    (out += ("   ${name rs} upper +${up.plus / 1000}s -${up.minus / 1000}s | lower +${lo.plus / 1000}s -${lo.minus / 1000}s | upper by label (+/-): " + (labels.join " ") + "") + "\n").unwrap
+  (out += "\n3) Repeat: the lag at which the program best matches itself (upper label, lower state, zones; 5 s bins)" + "\n").unwrap
+  for rs in progs
+    mut t0 = rs[0].t_ms
+    mut n = ((rs[rs.length - 1].t_ms - t0) / 5000) + 1
+    mut seq: Array[Option[Tuple[i64, String, i64]]] = array_repeat None n
+    for r in rs
+      mut i = (r.t_ms - t0) / 5000
+      if seq[i].is_none
+        seq[i] = Some [r.b[18], lower_bits r.b, r.b[20]]
+    for i in 1..n
+      if seq[i].is_none
+        seq[i] = seq[i - 1]
+    mut best: Array[Tuple[f64, i64]] = (36..n.rs_compat.saturating_sub 36) |> map (fn (lag) = [(((0..n - lag) |> filter (fn (i) = seq[i] == seq[i + lag])).count as f64) / ((n - lag) as f64), lag])
+    best.sort_by (fn (a, b) = (b.partial_cmp a).unwrap)
+    if best.length < 3
+      (out += "   ${name rs} too short to say" + "\n").unwrap
+      continue
+    mut pct = fn (x) = "${x * 100.0}%"
+    (out += "   ${name rs} best at ${best[0][1] * 5}s (match ${pct best[0][0]}), then ${best[1][1] * 5}s (${pct best[1][0]}), ${best[2][1] * 5}s (${pct best[2][0]})" + "\n").unwrap
+  (out += "\n4) Timer: Rest & Restore, first 90 s after the scan (upper label / lower bits / upper position, 6 s bins)" + "\n").unwrap
+  for source in ["auto-10-1795925305", "handoff-probe-1796095074"]
+    _opt12 = by.rs_compat.str_find (fn (s, _) = s == source)
+    if _opt12.is_none
+      continue
+    _tu13 = _opt12.unwrap
+    mut all = _tu13[1]
+    mut rs = (running all) |> filter (fn (r) = r.b[16] == 10)
+    if rs.is_empty
+      continue
+    mut t0 = rs[0].t_ms
+    mut bins: Array[String] = []
+    for i in 0..15
+      mut fs = rs |> filter (fn (r) = ((i * 6000)..(i + 1) * 6000).contains (r.t_ms - t0))
+      if fs.is_empty
+        continue
+      mut label = (most_common (fs |> map (fn (r) = r.b[18])))[0][0]
+      mut lower = ((most_common (fs |> map (fn (r) = lower_bits r.b))).swap_remove 0)[0]
+      bins.push "$label/$lower/${fs[0].b[8]}"
+    (out += ("   timer code ${rs[0].b[109] & 15}: " + (bins.join " ") + "") + "\n").unwrap
+  out
+
+# --- mod tests (rs:extras.rs:283) ---
+# use super::*
+# rs:extras.rs:287
+def angle_changes_take_the_shortest_way_round -> i64
+  assert_eq_macro (sdelta 10 15) 5
+  assert_eq_macro (sdelta 15 10) -5
+  assert_eq_macro (sdelta 78 2) 5
+  assert_eq_macro (sdelta 2 78) -5
+  assert_eq_macro (sdelta 0 40) 40
+  assert_eq_macro (sdelta 0 41) -40
+
+# rs:extras.rs:297
+def the_lower_flags_read_low_as_an_underscore -> i64
+  mut b = array_repeat 0 128
+  b[72] = 0b10100000
+  assert_eq_macro (lower_bits b) "1_1"
+  b[72] = 0b00011111
+  assert_eq_macro (lower_bits b) "___"
+
+# rs:extras.rs:306
+def a_manual_step_reports_which_way_each_motor_turned_and_how_fast -> i64
+  mut rows = (0..40) |> map fn (i)
+    mut b = array_repeat 0 128
+    b[16] = 254
+    b[18] = 1
+    b[19] = 1
+    b[22] = 2 << 1
+    b[28] = (i * 5) % 81
+    b[29] = ((81 * 40) - (i * 3)) % 81
+    Row
+      source: "calibration-probe"
+      label: "L lower knead speed 1"
+      t_ms: (1000 + (i * 200))
+      b: b
+  mut text = manual rows
+  mut line = (text.lines.nth 2).unwrap
+  assert_eq_macro line "   calibration-prob L lower knead speed 1                           1  1  2   0  |   7.8   0.0  25.0 |   0.0   7.8  15.0"
+

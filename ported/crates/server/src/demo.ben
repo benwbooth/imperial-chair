@@ -1,0 +1,185 @@
+## Auto-ported from demo.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import rs_shims
+from rs_shims import ChairHardwareInfo, BoardVersion, ChairStatus
+
+enum AirbagZone
+  All
+  Shoulder
+  Arm
+  Back
+  Hips
+  CalfLeg
+  Foot
+
+enum HeatZone
+  All
+  Back
+  Calf
+  Foot
+  Core
+
+enum MechSelector
+  Both
+  Upper
+  Lower
+
+enum ChairCommand
+  Power { on: bool }
+  Pause { paused: bool }
+  AutoProgram { program_id: i64 }
+  UpperTechnique { technique: i64 }
+  LowerTechnique { technique: i64 }
+  FocusZone { mech: MechSelector, zone: i64 }
+  Width { width: i64 }
+  Speed { mech: MechSelector, level: i64 }
+  Strength4D { level: i64 }
+  AirbagToggle { zone: AirbagZone, on: bool }
+  AirbagStrength { zone: AirbagZone, level: i64 }
+  Heat { zone: HeatZone, level: i64 }
+  FootRollers { speed: i64 }
+  CalfRollers { speed: i64 }
+  ZeroGravity { position: i64 }
+  SessionTimer { minutes: i64 }
+  LedLights { on: bool }
+  SleepMode { on: bool }
+  VoiceControl { on: bool }
+  VoiceSpeech { on: bool }
+  ChildLock { on: bool }
+  RockingChair { on: bool }
+  Volume { level: i64 }
+  Actuator
+
+# use imperial_protocol::{AirbagZone,ChairCommand,ChairHardwareInfo,ChairStatus,FocusZone,HeatZone,LowerMechTechnique,MassageTechnique,MassageWidth,MechSelector,BoardVersion,}
+# rs:demo.rs:6
+def demo_hardware_info -> ChairHardwareInfo
+  ChairHardwareInfo { model: "RT8801A (Demo)", sub_model: "NONE", region: "US047" }
+
+# rs:demo.rs:14
+def demo_board_versions -> Array[BoardVersion]
+  [BoardVersion { addr: 0x01, name: "Mainboard (RT_Main)", version: "v1.1.14" }, BoardVersion { addr: 0x0F, name: "Tablet UI (RT_UserInterface)", version: "v1.30.8" }, BoardVersion { addr: 0xA4, name: "Upper Syner-D Mech (RT_UpCore)", version: "v2.11.0" }, BoardVersion { addr: 0xA6, name: "Lower Syner-D Mech (RT_DownCore)", version: "v2.11.1" }, BoardVersion { addr: 0xC4, name: "Health / ECG Sensor (RT_ECG)", version: "v1.2.0" }, BoardVersion { addr: 0xA0, name: "Lower Leg Unit (RT_Leg)", version: "v1.8.0" }]
+
+# rs:demo.rs:25
+def apply_demo_command inout status:ChairStatus cmd:ChairCommand -> i64
+  _m0 = cmd
+  match _m0
+    ChairCommand.Power(on) ->
+      status.powered_on = on
+      status.running_state = rs_compat.if_else on 2 0
+      if on and (status.remain_seconds == 0)
+        status.remain_seconds = 1200
+      if not on
+        status.paused = false
+        status.auto_program_id = 0
+        status.upper_manual_mode = 0
+        status.lower_manual_mode = 0
+        status.remain_seconds = 0
+    ChairCommand.Pause(paused) ->
+      status.paused = paused
+    ChairCommand.AutoProgram(program_id) ->
+      status.powered_on = true
+      status.running_state = 2
+      status.paused = false
+      status.auto_program_id = program_id
+      status.upper_manual_mode = 0
+      if status.remain_seconds == 0
+        status.remain_seconds = 1200
+    ChairCommand.UpperTechnique(technique) ->
+      status.powered_on = true
+      status.running_state = 2
+      status.auto_program_id = 0
+      status.upper_manual_mode = technique
+    ChairCommand.LowerTechnique(technique) ->
+      status.powered_on = true
+      status.running_state = 2
+      status.lower_manual_mode = technique
+    ChairCommand.FocusZone(mech, zone) ->
+      mut v = zone
+      _m1 = mech
+      match _m1
+        MechSelector.Both ->
+          status.upper_focus_zone = v
+          status.lower_focus_zone = v
+        MechSelector.Upper -> status.upper_focus_zone = v
+        MechSelector.Lower -> status.lower_focus_zone = v
+    ChairCommand.Width(width) ->
+      status.width_level = width
+    ChairCommand.Speed(mech, level) ->
+      mut l = level.rs_compat.clamp_i64 1 6
+      _m2 = mech
+      match _m2
+        MechSelector.Both ->
+          status.upper_speed = l
+          status.lower_speed = l
+        MechSelector.Upper -> status.upper_speed = l
+        MechSelector.Lower -> status.lower_speed = l
+    ChairCommand.Strength4D(level) ->
+      status.strength_4d = level.rs_compat.min_i64 5
+      status.strength_3d = level.rs_compat.min_i64 5
+    ChairCommand.AirbagToggle(zone, on) ->
+      if not on
+        status.air_all_level = 0
+        status.air_shoulder_level = 0
+        status.air_arm_level = 0
+        status.air_back_level = 0
+        status.air_hip_level = 0
+        status.air_leg_level = 0
+        status.air_foot_level = 0
+      else
+        mut default_lvl = 3
+        _m3 = zone
+        match _m3
+          AirbagZone.All -> status.air_all_level = default_lvl
+          AirbagZone.Shoulder -> status.air_shoulder_level = default_lvl
+          AirbagZone.Arm -> status.air_arm_level = default_lvl
+          AirbagZone.Back -> status.air_back_level = default_lvl
+          AirbagZone.Hips -> status.air_hip_level = default_lvl
+          AirbagZone.CalfLeg -> status.air_leg_level = default_lvl
+          AirbagZone.Foot -> status.air_foot_level = default_lvl
+    ChairCommand.AirbagStrength(zone, level) ->
+      mut l = level.rs_compat.min_i64 5
+      _m4 = zone
+      match _m4
+        AirbagZone.All -> status.air_all_level = l
+        AirbagZone.Shoulder -> status.air_shoulder_level = l
+        AirbagZone.Arm -> status.air_arm_level = l
+        AirbagZone.Back -> status.air_back_level = l
+        AirbagZone.Hips -> status.air_hip_level = l
+        AirbagZone.CalfLeg -> status.air_leg_level = l
+        AirbagZone.Foot -> status.air_foot_level = l
+    ChairCommand.Heat(zone, level) ->
+      mut l = level.rs_compat.min_i64 3
+      _m5 = zone
+      match _m5
+        HeatZone.All ->
+          status.heat_all = l
+          status.heat_back = l
+          status.heat_foot = l
+        HeatZone.Back -> status.heat_back = l
+        HeatZone.Calf -> status.heat_calf = l
+        HeatZone.Foot -> status.heat_foot = l
+        HeatZone.Core -> status.heat_core = l
+    ChairCommand.FootRollers(speed) ->
+      status.foot_roller_speed = speed.rs_compat.min_i64 3
+      status.foot_roller_on = speed > 0
+    ChairCommand.CalfRollers(speed) ->
+      status.calf_roller_speed = speed.rs_compat.min_i64 3
+    ChairCommand.ZeroGravity(position) ->
+      status.zero_gravity = position.rs_compat.min_i64 2
+    ChairCommand.SessionTimer(minutes) ->
+      status.remain_seconds = (minutes) * 60
+      status.timer_setting_code = 3
+    ChairCommand.LedLights(on) -> status.led_on = on
+    ChairCommand.SleepMode(on) -> status.sleep_mode = on
+    ChairCommand.VoiceControl(on) -> status.voice_control = on
+    ChairCommand.VoiceSpeech(on) -> status.voice_speech = on
+    ChairCommand.ChildLock(on) -> status.child_lock = on
+    ChairCommand.RockingChair(on) -> status.rocking_chair = on
+    ChairCommand.Volume(level) -> status.volume = level.rs_compat.min_i64 9
+    ChairCommand.Actuator ->
+      0
+

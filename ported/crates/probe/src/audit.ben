@@ -1,0 +1,198 @@
+## Auto-ported from audit.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## Account for every bit of the 128-byte status frame across all recordings.
+## 
+## Loads every recording (see [`crate::recordings`]) and reports which bits ever change and
+## which of those the byte map in docs/status-frame.md does not explain.
+## 
+## audit-bits                 summary of unexplained bits
+## audit-bits --all           the same, counting the bits the audit itself attributed
+## audit-bits --byte N [...]  per-context detail for the given bytes
+## audit-bits --lower         every byte/bit that differs between known lower techniques
+# use crate::recordings::{changes,head,most_common,Row}
+# use std::fmt::Write
+## Bits the byte map explains (docs/status-frame.md plus the vendor decoder in status.rs).
+# rs:audit.rs:15
+def KNOWN -> Array[Array[i64]]
+  [[0, 0xFF], [1, 0xFF], [2, 0xFF], [3, 0xFF], [4, 0xFF], [5, 0xFF], [6, 0xFF], [8, 0xFF], [9, 0xFF], [10, 0xFF], [11, 0xFF], [16, 0xFF], [17, 0x7E], [18, 0xFF], [19, 0xFF], [20, 0xFF], [21, 0xC0], [22, 0xFF], [23, 0xFF], [24, 0x2F], [25, 0x08], [27, 0x0F], [28, 0xFF], [29, 0xFF], [32, 0x03], [33, 0x40], [34, 0xF0], [35, 0x0F], [37, 0x02], [40, 0x3F], [41, 0xFE], [42, 0x03], [44, 0x3F], [46, 0xFF], [47, 0xFF], [48, 0x3C], [49, 0x03], [50, 0xC0], [51, 0x03], [68, 0x33], [69, 0x05], [70, 0xF9], [71, 0x03], [72, 0xFF], [73, 0xA0], [76, 0x33], [77, 0x05], [78, 0xF9], [79, 0x03], [100, 0x4A], [101, 0x50], [108, 0x0F], [109, 0x0F], [114, 0xE0], [115, 0x38], [116, 0xF8], [117, 0xFF], [118, 0x1F], [119, 0x08]]
+## Bits this audit attributed (docs/status-frame.md, "Bit audit"). `--all` counts them as
+## unexplained again.
+# rs:audit.rs:31
+def AUDITED -> Array[Array[i64]]
+  [[21, 0x1B], [24, 0x10], [26, 0x97], [27, 0x70], [30, 0x08], [32, 0x18], [37, 0xD4], [48, 0x03], [57, 0x02], [60, 0x01], [68, 0x04], [69, 0xC0], [70, 0x06], [73, 0x5F], [74, 0xFF], [75, 0xFF], [76, 0xCC], [77, 0xFA], [78, 0x06], [79, 0x44], [93, 0x02], [112, 0x03], [120, 0x07], [121, 0x80], [122, 0x03]]
+## The steps of the 2026-11-30 probes in which the lower mech's technique is known.
+# rs:audit.rs:38
+def LOWER_STEPS -> Array[Array[String]]
+  [["lower off, upper knead whole", "track-probe-1796089910", "B1 upper-only knead, whole track"], ["lower knead whole", "track-probe-1796089910", "B3 lower-only knead, whole track"], ["lower knead point", "track-probe-1796089910", "B4 lower-only knead, point"], ["lower tap whole", "track-probe-1796089910", "B5 lower-only tap, whole track"], ["lower knock whole", "track-probe-1796089910", "B5 lower-only knock, whole track"], ["lower sync whole", "track-probe-1796089910", "B5 lower-only sync, whole track"], ["lower tap point", "settings-probe-1796090905", "S lower tap point (baseline)"]]
+## The mask of explained bits per byte; with `audited`, including what the audit attributed.
+# rs:audit.rs:49
+def known_masks audited:bool -> Array[i64]
+  mut m = array_repeat 0 128
+  for _for0 in KNOWN
+    mut i = _for0[0]
+    mut mask = _for0[1]
+    m[i] = m[i] | mask
+  if audited
+    for _for1 in AUDITED
+      mut i = _for1[0]
+      mut mask = _for1[1]
+      m[i] = m[i] | mask
+  m
+
+# rs:audit.rs:62
+def bits mask:i64 -> String
+  (((0..8) |> filter (fn (k) = ((mask >> k) & 1) == 1)) |> map (fn (k) = k)).join ","
+
+# rs:audit.rs:66
+def shown counts:Array[Array[i64]] n:i64 -> String
+  ((counts.take n) |> map (fn (v, c) = "$v:$c")).join " "
+
+## Which bits change at all, and which of those the byte map does not explain.
+# rs:audit.rs:71
+def summary rows:Array[Row] known:Array[i64] -> String
+  mut out = ""
+  mut ones = array_repeat (array_repeat 0 8) 128
+  for r in rows
+    for _for2 in r.b.enumerate
+      mut i = _for2[0]
+      mut v = _for2[1]
+      for _for3 in ones[i].iter_mut.enumerate
+        mut k = _for3[0]
+        mut count = _for3[1]
+        count += (v >> k) & 1
+  mut n = rows.length
+  mut sources: Array[String] = rows |> map (fn (r) = r.source)
+  sources.sort_unstable
+  sources.dedup
+  (out += "$n frames from ${sources.length} recordings" + "\n").unwrap
+  _tup4 = [0, 0, 0]
+  mut never = _tup4[0]
+  mut always = _tup4[1]
+  mut known_bits = _tup4[2]
+  mut unknown: Array[Array[i64]] = []
+  for i in 0..128
+    mut vary = 0
+    for k in 0..8
+      _m5 = ones[i][k]
+      match _m5
+        0 -> never += 1
+        _ ->
+          mut c = _m5
+          if c == n
+            always += 1
+        _ -> vary = vary | (1 << k)
+    known_bits += (vary & known[i]).count_ones
+    mut extra = vary & not known[i]
+    if extra != 0
+      unknown.push [i, extra]
+  mut total_unknown = (unknown |> map (fn (_, e) = e.count_ones)).sum
+  (out += "bits never set: $never   always set: $always   changing and explained: $known_bits   changing and NOT explained: $total_unknown" + "\n").unwrap
+  (out += "\nbyte  unexplained bits   distinct values (all recordings)" + "\n").unwrap
+  for _for6 in unknown
+    mut i = _for6[0]
+    mut extra = _for6[1]
+    mut vals = most_common (rows |> map (fn (r) = r.b[i] & extra))
+    (out += ("$i  ${bits extra}   ${shown vals 10}" + (rs_compat.if_else (vals.length > 10) " ..." "") + "") + "\n").unwrap
+  out
+
+## What each of the given bytes held in every recording and step.
+# rs:audit.rs:114
+def detail rows:Array[Row] offsets:Array[i64] known:Array[i64] -> String
+  mut out = ""
+  for i in offsets |> filter (fn (i) = i < 128)
+    (out += "\n=== byte $i (known mask ${known[i]}) ===" + "\n").unwrap
+    mut by: Array[Tuple[Array[String], Array[i64]]] = []
+    for r in rows
+      mut key = [r.source, r.label]
+      _m7 = by.iter_mut.rev.rs_compat.str_find (fn (k, _) = k == key)
+      match _m7
+        Some ->
+          _mb8 = _m7.unwrap
+          mut v = _mb8[1]
+          v.push r.b[i]
+        None -> by.push [key, [r.b[i]]]
+    for _for9 in by
+      mut source = _for9[0][0]
+      mut label = _for9[0][1]
+      mut v = _for9[1]
+      mut vals = most_common v
+      if (vals.length == 1) and (vals[0][0] == 0)
+        continue
+      (out += "${head source 26} ${head label 44} n=${v.length} chg=${changes v}  ${shown vals 8}" + "\n").unwrap
+  out
+
+## Every bit that differs between steps in which the lower mech's technique is known.
+# rs:audit.rs:140
+def lower rows:Array[Row] known:Array[i64] -> String
+  mut out = ""
+  mut groups: Array[Tuple[String, Array[Array[i64]]]] = []
+  for _for10 in LOWER_STEPS
+    mut name = _for10[0]
+    mut source = _for10[1]
+    mut label = _for10[2]
+    mut frames = (rows |> filter (fn (r) = (r.source == source) and (r.label == label))) |> map (fn (r) = r.b)
+    mut frames = frames.skip 8
+    (out += "$name ${frames.length} frames" + "\n").unwrap
+    groups.push [name, frames]
+  (out += "\nPer bit: share of frames with the bit set, and changes per 100 frames, in each step." + "\n").unwrap
+  (out += "Only bits where some pair of steps differs are listed.\n" + "\n").unwrap
+  mut heads = groups |> map (fn (n, _) = "${(n.rs_compat.str_chars.skip 6).take 12}")
+  (out += ("byte.bit  " + (heads.join "  ") + "") + "\n").unwrap
+  for i in 0..128
+    for k in 0..8
+      mut share: Array[f64] = []
+      mut rate: Array[f64] = []
+      for _for11 in groups
+        mut frames = _for11[1]
+        mut v = frames |> map (fn (b) = (b[i] >> k) & 1)
+        if v.is_empty
+          share.push 0.0
+          rate.push 0.0
+          continue
+        share.push (((v |> map (fn (x) = x)).sum as f64) / (v.length as f64))
+        rate.push ((100.0 * (changes v as f64)) / (v.length as f64))
+      mut spread = fn (x) = x.fold f64.MIN f64_max - x.fold f64.MAX f64_min
+      if (spread share < 0.08) and (spread rate < 4.0)
+        continue
+      mut tag = rs_compat.if_else (((known[i] >> k) & 1) == 1) "" "  <-- not in the byte map"
+      mut cells = (share.zip rate) |> map (fn (s, r) = "$s/$r ")
+      (out += ("$i.$k    " + (cells.join "  ") + "$tag") + "\n").unwrap
+  out
+
+# --- mod tests (rs:audit.rs:181) ---
+# use super::*
+# rs:audit.rs:184
+def row source:String label:String set:Array[Array[i64]] -> Row
+  mut b = array_repeat 0 128
+  for _for12 in set
+    mut i = _for12[0]
+    mut v = _for12[1]
+    b[i] = v
+  Row
+    source: source
+    label: label
+    t_ms: 0
+    b: b
+
+# rs:audit.rs:193
+def the_summary_lists_only_changing_bits_the_map_does_not_explain -> i64
+  mut rows = [row "a" "-" [[8, 1], [60, 1], [90, 8], [91, 0xFF]], row "a" "-" [[8, 2], [60, 0], [90, 0], [91, 0xFF]], row "b" "-" [[8, 3], [60, 0], [90, 8], [91, 0xFF]]]
+  mut text = summary rows (known_masks true)
+  assert_macro (text.starts_with "3 frames from 2 recordings\n") "{text}"
+  assert_macro (text.contains "always set: 8 ") "{text}"
+  assert_macro (text.contains "changing and explained: 3   changing and NOT explained: 1\n") "{text}"
+  assert_macro (text.ends_with "  90  3                  08:2 00:1\n") "{text}"
+  assert_macro ((summary rows (known_masks false)).contains "changing and NOT explained: 2\n")
+
+# rs:audit.rs:211
+def the_detail_goes_step_by_step_and_skips_steps_where_the_byte_is_zero -> i64
+  mut rows = [row "a" "one" [[90, 8]], row "a" "one" [[90, 0]], row "a" "two" [], row "b" "one" [[90, 8]]]
+  mut text = detail rows [90] (known_masks true)
+  assert_eq_macro text "\n=== byte 90 (known mask 00) ===\n\\n             a                          one                                          n=   2 chg=   1  08:1 00:1\n\\n             b                          one                                          n=   1 chg=   0  08:1\n"
+

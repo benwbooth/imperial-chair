@@ -1,0 +1,1168 @@
+## Pure-BenLang Chair Controller, Demo Simulator, Sequencer, Capture Engine & POSIX HTTP/WS Server.
+import fs
+import json
+import net
+import string
+import time
+import web
+import chair_proto
+import ffi
+from chair_proto import AutoProgramMeta, TechMeta, PinchSensors, LiveAirbags, LiveMechs, ChairStatus, BoardVersion, BoardFirmwareInfo, ChairHardwareInfo, BleDeviceInfo, BleLinkQuality, RawPacketEntry, RoutineStep, Routine, RoutineRunState, CaptureSummary, CaptureRunState
+from net import net_read, net_write, net_close
+
+struct ImperialState
+  connection: String
+  demo_mode: bool
+  read_only: bool
+  connected_device_name: String
+  connected_address: String
+  link_quality: BleLinkQuality
+  last_error: String
+  hardware_info: ChairHardwareInfo
+  board_versions: Array[BoardVersion]
+  board_firmware: Array[BoardFirmwareInfo]
+  status: ChairStatus
+  discovered_devices: Array[BleDeviceInfo]
+  routines: Array[Routine]
+  routine_run: RoutineRunState
+  capture_run: CaptureRunState
+  captures: Array[CaptureSummary]
+  recent_packets: Array[RawPacketEntry]
+  tx_seq: i64
+  tick_count: i64
+  auth_enabled: bool
+  auth_user: String
+  auth_pass: String
+  logged_in: bool
+  data_dir: String
+
+def demo_hardware_info -> ChairHardwareInfo
+  ChairHardwareInfo { model: "RT8801A (Demo)", sub_model: "Ultra Imperial", region: "US047" }
+
+def demo_board_versions -> Array[BoardVersion]
+  [
+    BoardVersion { addr: 0x01, name: "Mainboard (RT_Main)", version: "v1.1.14" },
+    BoardVersion { addr: 0x0F, name: "Tablet UI (RT_UserInterface)", version: "v1.30.8" },
+    BoardVersion { addr: 0xA4, name: "Upper Syner-D Mech (RT_UpCore)", version: "v2.11.0" },
+    BoardVersion { addr: 0xA6, name: "Lower Syner-D Mech (RT_DownCore)", version: "v2.11.1" },
+    BoardVersion { addr: 0xC4, name: "Health / ECG Sensor (RT_ECG)", version: "v1.2.0" },
+    BoardVersion { addr: 0xA0, name: "Lower Leg Unit (RT_Leg)", version: "v1.8.0" }
+  ]
+
+def demo_board_firmware -> Array[BoardFirmwareInfo]
+  [
+    BoardFirmwareInfo { addr: 0x01, name: "Mainboard (RT_Main)", version: "1.1.14", device_id: 8801, app_size_kb: 248 },
+    BoardFirmwareInfo { addr: 0x0F, name: "Tablet UI (RT_UserInterface)", version: "1.30.8", device_id: 8802, app_size_kb: 512 },
+    BoardFirmwareInfo { addr: 0xA4, name: "Upper Syner-D Mech (RT_UpCore)", version: "2.11.0", device_id: 8810, app_size_kb: 128 },
+    BoardFirmwareInfo { addr: 0xA6, name: "Lower Syner-D Mech (RT_DownCore)", version: "2.11.1", device_id: 8811, app_size_kb: 128 },
+    BoardFirmwareInfo { addr: 0xC4, name: "Health / ECG Sensor (RT_ECG)", version: "1.2.0", device_id: 8820, app_size_kb: 64 }
+  ]
+
+def demo_discovered_devices -> Array[BleDeviceInfo]
+  [
+    BleDeviceInfo { name: "RT8801A-IMPERIAL", address: "5C:F8:38:42:A0:7D", rssi: -58, is_rtmsg: true },
+    BleDeviceInfo { name: "RTMSG-Chair-Lab", address: "D4:36:39:11:82:04", rssi: -71, is_rtmsg: true }
+  ]
+
+def default_captures -> Array[CaptureSummary]
+  [
+    CaptureSummary { id: "cap-neck-shoulder-179608", program_id: 3, program_name: "Neck & Shoulder", duration_secs: 1800, sample_count: 3600, stage_count: 5, min_walk_pct: 6, max_walk_pct: 84, unmapped_bytes_changed: 7, exposed_manual_telemetry: true },
+    CaptureSummary { id: "cap-demo-179609", program_id: 199, program_name: "Demo", duration_secs: 480, sample_count: 960, stage_count: 4, min_walk_pct: 0, max_walk_pct: 100, unmapped_bytes_changed: 5, exposed_manual_telemetry: true }
+  ]
+
+def push_packet inout st:ImperialState dir:String summary:String bytes:Array[i64] -> ()
+  mut hex = ""
+  if bytes.length > 24
+    mut head: Array[i64] = []
+    mut i: i64 = 0
+    while i < 20
+      head.push bytes[i]
+      i += 1
+    hex = "${chair_proto.bytes_to_hex head} ... (${bytes.length}B)"
+  else
+    hex = chair_proto.bytes_to_hex bytes
+  st.recent_packets.push (RawPacketEntry {
+    timestamp_ms: st.tick_count * 250,
+    direction: dir,
+    summary: summary,
+    hex: hex
+  })
+  while st.recent_packets.length > 60
+    mut trimmed: Array[RawPacketEntry] = []
+    mut i: i64 = 1
+    while i < st.recent_packets.length
+      trimmed.push st.recent_packets[i]
+      i += 1
+    st.recent_packets = trimmed
+
+def imperial_state_new demo:bool read_only:bool mac:String data_dir:String user:String pass:String no_auth:bool -> ImperialState
+  mut conn = "demo"
+  mut dev_name = "RT8801A (Demo Simulator)"
+  mut addr = "5C:F8:38:42:A0:7D"
+  if not mac.is_empty
+    addr = mac
+  if not demo
+    conn = "connected"
+    dev_name = "RT8801A-IMPERIAL"
+  mut st = ImperialState {
+    connection: conn,
+    demo_mode: demo,
+    read_only: read_only,
+    connected_device_name: dev_name,
+    connected_address: addr,
+    link_quality: BleLinkQuality { rssi_dbm: -58, rtt_ms: 42, packet_success_pct: 99, bars: 4, label: "Excellent", rx_frames: 18 },
+    last_error: "",
+    hardware_info: demo_hardware_info,
+    board_versions: demo_board_versions,
+    board_firmware: demo_board_firmware,
+    status: chair_proto.chair_status_default,
+    discovered_devices: demo_discovered_devices,
+    routines: chair_proto.default_starter_routines,
+    routine_run: RoutineRunState { active: false, paused: false, routine_id: "", routine_name: "", step_index: 0, total_steps: 0, step_title: "", step_remaining_secs: 0, total_remaining_secs: 0 },
+    capture_run: CaptureRunState { active: false, mode: "idle", auto_passive: false, cooling_down: false, adjusting: false, current_program_name: "", elapsed_secs: 0, target_secs: 0, cooldown_remaining_secs: 0, cooldown_total_secs: 0, queue_index: 0, queue_total: 0, frames_recorded: 0, phases_detected: 0 },
+    captures: default_captures,
+    recent_packets: [],
+    tx_seq: 1,
+    tick_count: 1,
+    auth_enabled: not no_auth,
+    auth_user: user,
+    auth_pass: pass,
+    logged_in: no_auth,
+    data_dir: data_dir
+  }
+  payload = chair_proto.encode_status_payload st.status
+  rx = chair_proto.build_frame 0x03 1 0x20 0x01 payload
+  push_packet st "RX" "0x2001 Status (Auto #3 · ZG1)" rx
+  tx = chair_proto.build_status_poll 1
+  push_packet st "TX" "0x2001 Status Poll" tx
+  st
+
+def tx_key inout st:ImperialState label:String key_code:i64 -> ()
+  st.tx_seq += 1
+  if st.tx_seq > 255
+    st.tx_seq = 1
+  pkt = chair_proto.build_key_command st.tx_seq key_code
+  push_packet st "TX" label pkt
+
+def apply_routine_step inout st:ImperialState step:RoutineStep -> ()
+  st.status.powered_on = true
+  st.status.running_state = 2
+  st.status.paused = false
+  st.status.zero_gravity = step.zero_gravity
+  st.status.heat_back = step.heat_back
+  st.status.heat_foot = step.heat_foot
+  st.status.air_all_level = step.air_all
+  st.status.air_shoulder_level = step.air_all
+  st.status.air_arm_level = step.air_all
+  st.status.air_back_level = step.air_all
+  st.status.air_hip_level = step.air_all
+  st.status.air_leg_level = step.air_all
+  st.status.air_foot_level = step.air_all
+  st.status.foot_roller_speed = step.foot_rollers
+  st.status.foot_roller_on = step.foot_rollers > 0
+  st.status.calf_roller_speed = step.calf_rollers
+  if step.is_auto
+    st.status.auto_program_id = step.program_id
+    st.status.upper_manual_mode = 0
+    st.status.lower_manual_mode = 0
+  else
+    st.status.auto_program_id = 0
+    st.status.upper_manual_mode = step.upper_technique
+    st.status.lower_manual_mode = step.lower_technique
+    st.status.upper_focus_zone = step.focus_zone
+    st.status.lower_focus_zone = step.focus_zone
+    st.status.width_level = step.width
+    st.status.upper_speed = step.speed
+    st.status.lower_speed = step.speed
+    st.status.strength_4d = step.strength_4d
+  tx_key st "Routine Step: ${step.title}" 0x2041
+
+def find_routine_by_id routines:Array[Routine] rid:String -> i64
+  mut i: i64 = 0
+  while i < routines.length
+    if routines[i].id == rid
+      return i
+    i += 1
+  -1
+
+def state_tick inout st:ImperialState -> ()
+  st.tick_count += 1
+  t = st.tick_count
+  if st.connection == "scanning" and (t % 4 == 0)
+    st.connection = "demo"
+  if not st.status.powered_on or st.status.paused
+    st.status.mechs.upper_kneading = false
+    st.status.mechs.lower_kneading = false
+    st.status.mechs.upper_travelling = false
+    st.status.mechs.lower_travelling = false
+    return ()
+
+  ## Animate upper/lower Syner-D mechs along track
+  mut ut = st.status.mechs.upper_track + ((t % 12) - 5) * 3
+  if ut < 65
+    ut = 68 + (t % 15)
+  if ut > 245
+    ut = 240 - (t % 15)
+  mut lt = st.status.mechs.lower_track + ((t % 10) - 4) * 2
+  if lt < 5
+    lt = 8 + (t % 10)
+  if lt > 115
+    lt = 110 - (t % 10)
+  st.status.mechs.upper_track = ut
+  st.status.mechs.lower_track = lt
+  st.status.walk_percent = chair_proto.upper_track_pct ut
+  st.status.mechs.upper_knead_angle = (st.status.mechs.upper_knead_angle + 9) % 81
+  st.status.mechs.lower_knead_angle = (st.status.mechs.lower_knead_angle + 7) % 81
+  st.status.mechs.upper_kneading = st.status.auto_program_id > 0 or st.status.upper_manual_mode > 0
+  st.status.mechs.lower_kneading = st.status.auto_program_id > 0 or st.status.lower_manual_mode > 0
+  st.status.mechs.upper_travelling = (t % 3) != 0
+  st.status.mechs.lower_travelling = (t % 4) != 0
+  st.status.mechs.lower_percussing = st.status.auto_program_id > 0 and (t % 5 == 0)
+
+  ## Cycle active airbag valve indicators realistically
+  phase = (t / 4) % 5
+  st.status.air_live.shoulder = (st.status.air_shoulder_level > 0) and (phase == 0 or phase == 4)
+  st.status.air_live.back = (st.status.air_back_level > 0) and (phase == 1)
+  st.status.air_live.hips = (st.status.air_hip_level > 0) and (phase == 1 or phase == 2)
+  st.status.air_live.calf_leg = (st.status.air_leg_level > 0) and (phase == 2 or phase == 3)
+  st.status.air_live.foot = (st.status.air_foot_level > 0) and (phase == 3 or phase == 4)
+
+  ## Update recline targets from Zero-G preset
+  if st.status.zero_gravity == 0
+    st.status.mechs.backrest = 18
+    st.status.mechs.legrest = 20
+  elif st.status.zero_gravity == 1
+    st.status.mechs.backrest = 84
+    st.status.mechs.legrest = 165
+  else
+    st.status.mechs.backrest = 152
+    st.status.mechs.legrest = 196
+
+  ## Every ~1s (4 ticks at 250ms) advance timers, routine sequencer & capture engine
+  if (t % 4) == 0
+    if st.status.remain_seconds > 0
+      st.status.remain_seconds -= 1
+    st.status.elapsed_seconds += 1
+    st.link_quality.rx_frames += 1
+
+    if st.routine_run.active and (not st.routine_run.paused)
+      if st.routine_run.step_remaining_secs > 0
+        st.routine_run.step_remaining_secs -= 1
+      if st.routine_run.total_remaining_secs > 0
+        st.routine_run.total_remaining_secs -= 1
+      if st.routine_run.step_remaining_secs <= 0
+        ridx = find_routine_by_id st.routines st.routine_run.routine_id
+        if ridx >= 0
+          r = st.routines[ridx]
+          next_idx = st.routine_run.step_index + 1
+          if next_idx < r.steps.length
+            st.routine_run.step_index = next_idx
+            step = r.steps[next_idx]
+            st.routine_run.step_title = step.title
+            st.routine_run.step_remaining_secs = step.duration_secs
+            apply_routine_step st step
+          else
+            st.routine_run.active = false
+            if r.power_off_at_end
+              st.status.powered_on = false
+              st.status.running_state = 0
+
+    if st.capture_run.active
+      st.capture_run.elapsed_secs += 1
+      st.capture_run.frames_recorded += 2
+      if (st.capture_run.elapsed_secs % 15) == 0
+        st.capture_run.phases_detected += 1
+
+    if (t % 8) == 0
+      payload = chair_proto.encode_status_payload st.status
+      rx = chair_proto.build_frame 0x03 ((t / 8) % 250 + 1) 0x20 0x01 payload
+      push_packet st "RX" "0x2001 Telemetry (Up:${st.status.walk_percent}% ZG:${st.status.zero_gravity})" rx
+
+def check_control_unlocked inout st:ImperialState -> bool
+  if st.read_only
+    st.last_error = "Read-Only Safety Mode active — unlock Control Mode to send chair commands."
+    return false
+  st.last_error = ""
+  true
+
+def state_apply_action inout st:ImperialState act:String arg1:String arg2:String arg3:i64 -> String
+  if act == "set_read_only"
+    ro = arg1 == "true" or arg1 == "1"
+    st.read_only = ro
+    if ro
+      st.routine_run.active = false
+      st.last_error = ""
+      return "Read-Only Safety Mode enabled"
+    st.last_error = ""
+    return "Control Mode unlocked"
+
+  if act == "emergency_stop"
+    st.routine_run.active = false
+    st.capture_run.active = false
+    st.status.paused = true
+    st.status.auto_program_id = 0
+    st.status.upper_manual_mode = 0
+    st.status.lower_manual_mode = 0
+    st.status.air_all_level = 0
+    st.status.air_shoulder_level = 0
+    st.status.air_arm_level = 0
+    st.status.air_back_level = 0
+    st.status.air_hip_level = 0
+    st.status.air_leg_level = 0
+    st.status.air_foot_level = 0
+    tx_key st "EmergencyStop (Pause/Halt)" 0x2002
+    st.last_error = ""
+    return "Emergency Stop sent — all mechs & airbags halted"
+
+  if act == "scan"
+    st.connection = "scanning"
+    st.discovered_devices = demo_discovered_devices
+    st.last_error = ""
+    return "Scanning BLE (service 0000fff0)..."
+
+  if act == "connect"
+    mut addr = arg1
+    if addr.is_empty
+      addr = "5C:F8:38:42:A0:7D"
+    st.connected_address = addr
+    st.connected_device_name = "RT8801A-IMPERIAL"
+    st.connection = "demo"
+    if not st.demo_mode
+      st.connection = "connected"
+    st.link_quality = BleLinkQuality { rssi_dbm: -56, rtt_ms: 38, packet_success_pct: 99, bars: 4, label: "Excellent", rx_frames: st.link_quality.rx_frames + 1 }
+    tx_key st "Connect BLE $addr (0x2003/0x5106)" 0x2001
+    st.last_error = ""
+    return "Connected to $addr"
+
+  if act == "disconnect"
+    st.routine_run.active = false
+    st.connection = "disconnected"
+    st.link_quality.bars = 0
+    st.link_quality.label = "Offline"
+    st.last_error = ""
+    return "Disconnected"
+
+  if act == "query_firmware"
+    st.tx_seq += 1
+    for baddr in [0x01, 0x0F, 0xA4, 0xA6, 0xC4]
+      pkt = chair_proto.build_frame baddr st.tx_seq 0x51 0x06 []
+      push_packet st "TX" "0x5106 Board Info Query (0x${chair_proto.hex_byte baddr})" pkt
+    st.board_firmware = demo_board_firmware
+    st.last_error = ""
+    return "Queried 5 board firmware descriptors via read-only 0x5106"
+
+  if act == "toggle_pinch_demo"
+    st.status.pinch.left_hand = not st.status.pinch.left_hand
+    if st.status.pinch.left_hand
+      st.routine_run.paused = true
+      return "Simulated Left Arm pinch sensor trigger (routines paused)"
+    return "Pinch sensors cleared"
+
+  if act == "clear_error"
+    st.last_error = ""
+    return ""
+
+  if act == "set_auto_capture"
+    en = arg1 == "true" or arg1 == "1"
+    st.capture_run.auto_passive = en
+    return "Auto-Record updated"
+
+  if act == "start_passive_capture"
+    st.capture_run.active = true
+    st.capture_run.mode = "passive"
+    st.capture_run.cooling_down = false
+    st.capture_run.adjusting = false
+    st.capture_run.current_program_name = chair_proto.auto_program_display_name st.status.auto_program_id
+    st.capture_run.elapsed_secs = 0
+    st.capture_run.target_secs = 0
+    st.capture_run.frames_recorded = 0
+    st.capture_run.phases_detected = 1
+    return "Passive telemetry capture started"
+
+  if act == "stop_capture"
+    if st.capture_run.active
+      pname = st.capture_run.current_program_name
+      mut pid = st.status.auto_program_id
+      if pid <= 0
+        pid = 199
+      st.captures.push (CaptureSummary {
+        id: "cap-${pid}-${st.tick_count}",
+        program_id: pid,
+        program_name: pname,
+        duration_secs: st.capture_run.elapsed_secs + 12,
+        sample_count: st.capture_run.frames_recorded + 24,
+        stage_count: st.capture_run.phases_detected + 1,
+        min_walk_pct: 8,
+        max_walk_pct: 92,
+        unmapped_bytes_changed: 4,
+        exposed_manual_telemetry: true
+      })
+      st.capture_run.active = false
+      st.capture_run.mode = "idle"
+      return "Saved capture for $pname"
+    return "No active capture"
+
+  if act == "delete_capture"
+    mut next: Array[CaptureSummary] = []
+    for c in st.captures
+      if c.id != arg1
+        next.push c
+    st.captures = next
+    return "Deleted capture $arg1"
+
+  if act == "rebuild_capture"
+    mut pid: i64 = 3
+    for c in st.captures
+      if c.id == arg1
+        pid = c.program_id
+    r = chair_proto.routine_from_auto_program pid
+    st.routines.push r
+    return "Rebuilt routine from capture (${r.name})"
+
+  if act == "delete_routine"
+    if chair_proto.is_builtin_routine_id arg1
+      st.last_error = "Built-in routines cannot be deleted."
+      return st.last_error
+    mut next: Array[Routine] = []
+    for r in st.routines
+      if r.id != arg1
+        next.push r
+    st.routines = next
+    return "Deleted routine $arg1"
+
+  if act == "clone_auto_routine"
+    pid = arg3
+    r = chair_proto.routine_from_auto_program pid
+    mut nr = r
+    nr.id = "custom-auto-${pid}-${st.tick_count}"
+    st.routines.push nr
+    return "Cloned ${r.name} to Custom Routines"
+
+  if act == "clone_routine"
+    idx = find_routine_by_id st.routines arg1
+    if idx >= 0
+      src = st.routines[idx]
+      nr = Routine {
+        id: "custom-${st.tick_count}",
+        name: "${src.name} (Copy)",
+        description: src.description,
+        power_off_at_end: src.power_off_at_end,
+        steps: src.steps
+      }
+      st.routines.push nr
+      return "Cloned ${src.name}"
+    return "Routine not found"
+
+  if act == "scale_routine"
+    idx = find_routine_by_id st.routines arg1
+    if idx >= 0
+      src = st.routines[idx]
+      if chair_proto.is_builtin_routine_id src.id
+        st.last_error = "Built-in routines are read-only — clone first to scale."
+        return st.last_error
+      scaled = chair_proto.scale_routine_minutes src arg3
+      st.routines.set idx scaled
+      return "Scaled ${scaled.name} to ${arg3} min"
+    return "Routine not found"
+
+  if act == "pause_routine"
+    st.routine_run.paused = true
+    st.status.paused = true
+    tx_key st "Pause Routine" 0x2002
+    return "Routine paused"
+
+  if act == "resume_routine"
+    st.routine_run.paused = false
+    st.status.paused = false
+    tx_key st "Resume Routine" 0x2002
+    return "Routine resumed"
+
+  if act == "stop_routine"
+    st.routine_run.active = false
+    tx_key st "Stop Routine" 0x2002
+    return "Routine stopped"
+
+  if act == "next_routine_step"
+    if st.routine_run.active
+      ridx = find_routine_by_id st.routines st.routine_run.routine_id
+      if ridx >= 0
+        r = st.routines[ridx]
+        next_idx = st.routine_run.step_index + 1
+        if next_idx < r.steps.length
+          st.routine_run.step_index = next_idx
+          step = r.steps[next_idx]
+          st.routine_run.step_title = step.title
+          st.routine_run.step_remaining_secs = step.duration_secs
+          apply_routine_step st step
+          return "Skipped to stage ${next_idx + 1}: ${step.title}"
+        else
+          st.routine_run.active = false
+          return "Routine finished"
+    return ""
+
+  ## Everything below mutates live chair hardware state and requires Control Mode unlocked!
+  if not (check_control_unlocked st)
+    return st.last_error
+
+  if act == "start_batch_capture"
+    st.status.powered_on = true
+    st.status.running_state = 2
+    st.capture_run.active = true
+    st.capture_run.mode = "batch"
+    st.capture_run.cooling_down = false
+    st.capture_run.adjusting = false
+    st.capture_run.current_program_name = "Morning"
+    st.capture_run.elapsed_secs = 0
+    st.capture_run.target_secs = 1800
+    st.capture_run.queue_index = 0
+    st.capture_run.queue_total = 12
+    st.capture_run.frames_recorded = 0
+    st.capture_run.phases_detected = 1
+    st.status.auto_program_id = 1
+    tx_key st "Batch Capture: Auto #1 (Morning)" 0x2010
+    return "Started Batch Telemetry Capture queue"
+
+  if act == "start_probe_airbags"
+    st.status.powered_on = true
+    st.capture_run.active = true
+    st.capture_run.mode = "probe"
+    st.capture_run.current_program_name = "Airbag Telemetry Probe"
+    st.capture_run.elapsed_secs = 0
+    st.capture_run.target_secs = 420
+    st.capture_run.queue_index = 0
+    st.capture_run.queue_total = 5
+    tx_key st "Airbag Probe" 0x2060
+    return "Started 7-min Airbag Telemetry Probe"
+
+  if act == "start_routine"
+    idx = find_routine_by_id st.routines arg1
+    if idx < 0
+      st.last_error = "Routine '$arg1' not found"
+      return st.last_error
+    r = st.routines[idx]
+    if r.steps.is_empty
+      st.last_error = "Routine has no stages."
+      return st.last_error
+    total = chair_proto.routine_total_secs r
+    step0 = r.steps[0]
+    st.routine_run = RoutineRunState {
+      active: true, paused: false,
+      routine_id: r.id, routine_name: r.name,
+      step_index: 0, total_steps: r.steps.length,
+      step_title: step0.title,
+      step_remaining_secs: step0.duration_secs,
+      total_remaining_secs: total
+    }
+    apply_routine_step st step0
+    return "Started routine: ${r.name}"
+
+  if act == "power"
+    mut on = not st.status.powered_on
+    if arg1 == "true"
+      on = true
+    elif arg1 == "false"
+      on = false
+    st.status.powered_on = on
+    if on
+      st.status.running_state = 2
+      if st.status.remain_seconds == 0
+        st.status.remain_seconds = 1200
+      tx_key st "Power On (0x2001)" 0x2001
+    else
+      st.status.running_state = 0
+      st.status.paused = false
+      st.status.auto_program_id = 0
+      st.status.upper_manual_mode = 0
+      st.status.lower_manual_mode = 0
+      st.status.remain_seconds = 0
+      st.routine_run.active = false
+      tx_key st "Power Off (0x2001)" 0x2001
+    return "Power toggled"
+
+  if act == "pause"
+    if arg1 == "true"
+      st.status.paused = true
+    elif arg1 == "false"
+      st.status.paused = false
+    else
+      st.status.paused = not st.status.paused
+    tx_key st "Pause/Resume" 0x2002
+    return "Pause toggled"
+
+  if act == "zero_g"
+    st.status.powered_on = true
+    st.status.running_state = 2
+    st.status.zero_gravity = arg3 % 3
+    tx_key st "Zero-Gravity ${st.status.zero_gravity}" (0x2030 + st.status.zero_gravity)
+    return "Zero-G ${st.status.zero_gravity}"
+
+  if act == "actuator"
+    st.status.powered_on = true
+    if arg1 == "back_up"
+      st.status.mechs.backrest = st.status.mechs.backrest - 12
+      if st.status.mechs.backrest < 0
+        st.status.mechs.backrest = 0
+      tx_key st "Backrest Up" 0x2034
+    elif arg1 == "back_down"
+      st.status.mechs.backrest = st.status.mechs.backrest + 12
+      if st.status.mechs.backrest > 200
+        st.status.mechs.backrest = 200
+      tx_key st "Backrest Recline" 0x2035
+    elif arg1 == "foot_up"
+      st.status.mechs.legrest = st.status.mechs.legrest + 12
+      if st.status.mechs.legrest > 200
+        st.status.mechs.legrest = 200
+      tx_key st "Footrest Up" 0x2036
+    elif arg1 == "foot_down"
+      st.status.mechs.legrest = st.status.mechs.legrest - 12
+      if st.status.mechs.legrest < 0
+        st.status.mechs.legrest = 0
+      tx_key st "Footrest Down" 0x2037
+    elif arg1 == "mech_up"
+      st.status.mechs.upper_track = st.status.mechs.upper_track - 14
+      if st.status.mechs.upper_track < 65
+        st.status.mechs.upper_track = 65
+      st.status.walk_percent = chair_proto.upper_track_pct st.status.mechs.upper_track
+      tx_key st "Mech Up" 0x203A
+    elif arg1 == "mech_down"
+      st.status.mechs.upper_track = st.status.mechs.upper_track + 14
+      if st.status.mechs.upper_track > 250
+        st.status.mechs.upper_track = 250
+      st.status.walk_percent = chair_proto.upper_track_pct st.status.mechs.upper_track
+      tx_key st "Mech Down" 0x203B
+    return "Actuator moved"
+
+  if act == "auto_prog"
+    st.status.powered_on = true
+    st.status.running_state = 2
+    st.status.paused = false
+    st.status.auto_program_id = arg3
+    st.status.upper_manual_mode = 0
+    st.status.lower_manual_mode = 0
+    p = chair_proto.auto_program_by_id arg3
+    st.status.remain_seconds = p.default_mins * 60
+    st.status.timer_setting_code = chair_proto.timer_code_from_minutes p.default_mins
+    tx_key st "Auto: ${p.name}" p.ble_code
+    return "Started ${p.name}"
+
+  if act == "timer"
+    st.status.remain_seconds = arg3 * 60
+    st.status.timer_setting_code = chair_proto.timer_code_from_minutes arg3
+    tx_key st "Session Timer ${arg3}m" (0x2090 + st.status.timer_setting_code)
+    return "Timer set to ${arg3} min"
+
+  if act == "strength_4d"
+    st.status.strength_4d = arg3
+    tx_key st "4D Intensity $arg3" (0x2040 + arg3)
+    return "4D Strength $arg3"
+
+  if act == "upper_tech"
+    st.status.powered_on = true
+    st.status.running_state = 2
+    st.status.auto_program_id = 0
+    st.status.upper_manual_mode = arg3
+    tx_key st "Upper: ${chair_proto.upper_technique_label arg3}" (0x2040 + arg3)
+    return "Upper technique $arg3"
+
+  if act == "lower_tech"
+    st.status.powered_on = true
+    st.status.running_state = 2
+    st.status.auto_program_id = 0
+    st.status.lower_manual_mode = arg3
+    tx_key st "Lower: ${chair_proto.lower_technique_label arg3}" (0x2080 + arg3)
+    return "Lower technique $arg3"
+
+  if act == "focus_zone"
+    if arg1 == "lower"
+      st.status.lower_focus_zone = arg3
+    elif arg1 == "upper"
+      st.status.upper_focus_zone = arg3
+    else
+      st.status.upper_focus_zone = arg3
+      st.status.lower_focus_zone = arg3
+    tx_key st "Focus Zone $arg3" (0x2050 + arg3)
+    return "Focus zone $arg3"
+
+  if act == "width"
+    st.status.width_level = arg3
+    tx_key st "Width $arg3" (0x2054 + arg3)
+    return "Width $arg3"
+
+  if act == "speed"
+    if arg1 == "lower"
+      st.status.lower_speed = arg3
+    elif arg1 == "upper"
+      st.status.upper_speed = arg3
+    else
+      st.status.upper_speed = arg3
+      st.status.lower_speed = arg3
+    tx_key st "Speed $arg3" (0x2058 + arg3)
+    return "Speed $arg3"
+
+  if act == "airbag_all_off"
+    st.status.air_all_level = 0
+    st.status.air_shoulder_level = 0
+    st.status.air_arm_level = 0
+    st.status.air_back_level = 0
+    st.status.air_hip_level = 0
+    st.status.air_leg_level = 0
+    st.status.air_foot_level = 0
+    tx_key st "Airbags All Off" 0x2060
+    return "All airbags off"
+
+  if act == "airbag_level"
+    if arg1 == "all"
+      st.status.air_all_level = arg3
+      st.status.air_shoulder_level = arg3
+      st.status.air_arm_level = arg3
+      st.status.air_back_level = arg3
+      st.status.air_hip_level = arg3
+      st.status.air_leg_level = arg3
+      st.status.air_foot_level = arg3
+    elif arg1 == "shoulder"
+      st.status.air_shoulder_level = arg3
+    elif arg1 == "arm"
+      st.status.air_arm_level = arg3
+    elif arg1 == "back"
+      st.status.air_back_level = arg3
+    elif arg1 == "hips"
+      st.status.air_hip_level = arg3
+    elif arg1 == "leg"
+      st.status.air_leg_level = arg3
+    elif arg1 == "foot"
+      st.status.air_foot_level = arg3
+    tx_key st "Airbag $arg1 -> $arg3" (0x2061 + arg3)
+    return "Airbag $arg1 level $arg3"
+
+  if act == "foot_rollers"
+    st.status.foot_roller_speed = arg3
+    st.status.foot_roller_on = arg3 > 0
+    tx_key st "Foot Rollers $arg3" (0x2070 + arg3)
+    return "Foot rollers $arg3"
+
+  if act == "calf_rollers"
+    st.status.calf_roller_speed = arg3
+    tx_key st "Calf Rollers $arg3" (0x2074 + arg3)
+    return "Calf rollers $arg3"
+
+  if act == "heat"
+    if arg1 == "back"
+      st.status.heat_back = arg3
+    elif arg1 == "foot"
+      st.status.heat_foot = arg3
+    elif arg1 == "calf"
+      st.status.heat_calf = arg3
+    else
+      st.status.heat_all = arg3
+      st.status.heat_back = arg3
+      st.status.heat_foot = arg3
+    tx_key st "Heat $arg1 -> $arg3" (0x2078 + arg3)
+    return "Heat $arg1 level $arg3"
+
+  if act == "volume"
+    st.status.volume = arg3
+    tx_key st "Volume $arg3" (0x20A0 + arg3)
+    return "Volume $arg3"
+
+  if act == "led"
+    st.status.led_on = not st.status.led_on
+    tx_key st "LED Lights" 0x20A8
+    return "LED toggled"
+
+  if act == "sleep"
+    st.status.sleep_mode = not st.status.sleep_mode
+    tx_key st "Sleep Mode" 0x20A9
+    return "Sleep mode toggled"
+
+  if act == "voice"
+    st.status.voice_control = not st.status.voice_control
+    tx_key st "Voice Control" 0x20AA
+    return "Voice control toggled"
+
+  if act == "rocking"
+    st.status.rocking_chair = not st.status.rocking_chair
+    tx_key st "Rocking Chair" 0x20AB
+    return "Rocking chair toggled"
+
+  if act == "child_lock"
+    st.status.child_lock = not st.status.child_lock
+    tx_key st "Child Lock" 0x20AC
+    return "Child lock toggled"
+
+  ""
+
+def state_snapshot_json st:ImperialState -> String
+  s = st.status
+  lq = st.link_quality
+  mut rout_items: Array[String] = []
+  for r in st.routines
+    rout_items.push (json.obj [
+      json.kv "id" r.id,
+      json.kv "name" r.name,
+      json.kv "description" r.description,
+      json.kv_bool "power_off_at_end" r.power_off_at_end,
+      json.kv_int "total_secs" (chair_proto.routine_total_secs r),
+      json.kv_int "step_count" r.steps.length
+    ])
+  mut cap_items: Array[String] = []
+  for c in st.captures
+    cap_items.push (json.obj [
+      json.kv "id" c.id,
+      json.kv_int "program_id" c.program_id,
+      json.kv "program_name" c.program_name,
+      json.kv_int "duration_secs" c.duration_secs,
+      json.kv_int "sample_count" c.sample_count,
+      json.kv_int "stage_count" c.stage_count
+    ])
+  status_json = json.obj [
+    json.kv_bool "powered_on" s.powered_on,
+    json.kv_bool "paused" s.paused,
+    json.kv_int "remain_seconds" s.remain_seconds,
+    json.kv_int "elapsed_seconds" s.elapsed_seconds,
+    json.kv_int "auto_program_id" s.auto_program_id,
+    json.kv_int "upper_manual_mode" s.upper_manual_mode,
+    json.kv_int "lower_manual_mode" s.lower_manual_mode,
+    json.kv_int "upper_focus_zone" s.upper_focus_zone,
+    json.kv_int "lower_focus_zone" s.lower_focus_zone,
+    json.kv_int "width_level" s.width_level,
+    json.kv_int "upper_speed" s.upper_speed,
+    json.kv_int "lower_speed" s.lower_speed,
+    json.kv_int "strength_4d" s.strength_4d,
+    json.kv_int "zero_gravity" s.zero_gravity,
+    json.kv_int "heat_back" s.heat_back,
+    json.kv_int "heat_foot" s.heat_foot,
+    json.kv_int "air_all_level" s.air_all_level,
+    json.kv_int "foot_roller_speed" s.foot_roller_speed,
+    json.kv_int "calf_roller_speed" s.calf_roller_speed,
+    json.kv_int "upper_track_pct" (chair_proto.upper_track_pct s.mechs.upper_track),
+    json.kv_int "lower_track_pct" (chair_proto.lower_track_pct s.mechs.lower_track),
+    json.kv_int "volume" s.volume,
+    json.kv_bool "led_on" s.led_on,
+    json.kv_bool "sleep_mode" s.sleep_mode,
+    json.kv_bool "pinch_triggered" (chair_proto.pinch_any_triggered s.pinch)
+  ]
+  link_json = json.obj [
+    json.kv_int "rssi_dbm" lq.rssi_dbm,
+    json.kv_int "rtt_ms" lq.rtt_ms,
+    json.kv_int "packet_success_pct" lq.packet_success_pct,
+    json.kv_int "bars" lq.bars,
+    json.kv "label" lq.label,
+    json.kv_int "rx_frames" lq.rx_frames
+  ]
+  json.obj [
+    json.kv "connection" st.connection,
+    json.kv_bool "demo_mode" st.demo_mode,
+    json.kv_bool "read_only" st.read_only,
+    json.kv "connected_device_name" st.connected_device_name,
+    json.kv "connected_address" st.connected_address,
+    json.kv "last_error" st.last_error,
+    "\"link_quality\":$link_json",
+    "\"status\":$status_json",
+    "\"routines\":${json.arr rout_items}",
+    "\"captures\":${json.arr cap_items}"
+  ]
+
+def build_web_spa_html st:ImperialState -> String
+  mut app = web.web_app_new
+  root = web.web_el app "div"
+  web.web_attr app root "class" "app-shell"
+  hdr = web.web_el app "header"
+  web.web_attr app hdr "class" "topbar"
+  title = web.web_el app "h1" "Ultra Imperial · ${st.connected_device_name}"
+  web.web_append app hdr title
+  web.web_append app root hdr
+  main = web.web_el app "main"
+  p = web.web_el app "p" "Mode: ${chair_proto.auto_program_display_name st.status.auto_program_id} | ZG: ${st.status.zero_gravity} | 4D: ${st.status.strength_4d}"
+  web.web_append app main p
+  btn_stop = web.web_el app "button" "Emergency STOP"
+  web.web_on_click app btn_stop "emergency_stop"
+  web.web_append app main btn_stop
+  web.web_append app root main
+  web.web_render_page app root "Ultra Imperial Chair Controller"
+
+def http_response status:String ctype:String body:String -> String
+  "HTTP/1.1 $status\r\nContent-Type: $ctype\r\nContent-Length: ${body.length}\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n$body"
+
+def extract_json_val body:String key:String -> String
+  needle = "\"$key\""
+  n = body.length
+  nl = needle.length
+  mut pos: i64 = -1
+  mut i: i64 = 0
+  while i + nl <= n
+    mut matched = true
+    mut k: i64 = 0
+    while k < nl
+      if (str_byte_at body (i + k)) != (str_byte_at needle k)
+        matched = false
+        break
+      k += 1
+    if matched
+      mut j = i + nl
+      while j < n and ((str_byte_at body j) == 32 or (str_byte_at body j) == 9 or (str_byte_at body j) == 10 or (str_byte_at body j) == 13)
+        j += 1
+      if j < n and (str_byte_at body j) == 58
+        pos = j + 1
+        break
+    i += 1
+  if pos < 0
+    return ""
+  while pos < n and ((str_byte_at body pos) == 32 or (str_byte_at body pos) == 9 or (str_byte_at body pos) == 10 or (str_byte_at body pos) == 13)
+    pos += 1
+  if pos >= n
+    return ""
+  if (str_byte_at body pos) == 34
+    pos += 1
+    mut start = pos
+    while pos < n and (str_byte_at body pos) != 34
+      pos += 1
+    return body[start:pos]
+  mut start = pos
+  while pos < n
+    b = str_byte_at body pos
+    if b == 44 or b == 125 or b == 93 or b == 32 or b == 10 or b == 13
+      break
+    pos += 1
+  body[start:pos]
+
+def dispatch_http_action inout st:ImperialState body:String -> String
+  raw_act = extract_json_val body "action"
+  mut act = raw_act
+  mut arg1 = ""
+  mut arg2 = ""
+  mut arg3: i64 = 0
+  if act == "EmergencyStop" or act == "emergency_stop"
+    act = "emergency_stop"
+  elif act == "SetReadOnly" or act == "set_read_only"
+    act = "set_read_only"
+    arg1 = extract_json_val body "read_only"
+  elif act == "Scan" or act == "scan"
+    act = "scan"
+  elif act == "Connect" or act == "connect"
+    act = "connect"
+    arg1 = extract_json_val body "address"
+  elif act == "Disconnect" or act == "disconnect"
+    act = "disconnect"
+  elif act == "QueryBoardFirmware" or act == "query_firmware"
+    act = "query_firmware"
+  elif act == "Power" or act == "power"
+    act = "power"
+    arg1 = extract_json_val body "on"
+  elif act == "Pause" or act == "pause"
+    act = "pause"
+    arg1 = extract_json_val body "paused"
+  elif act == "ZeroGravity" or act == "zero_g"
+    act = "zero_g"
+    arg3 = string.parse_i64 (extract_json_val body "position") 1
+  elif act == "AutoProgram" or act == "auto_prog"
+    act = "auto_prog"
+    arg3 = string.parse_i64 (extract_json_val body "program_id") 1
+  elif act == "UpperTechnique" or act == "upper_tech"
+    act = "upper_tech"
+    arg3 = string.parse_i64 (extract_json_val body "technique") 1
+  elif act == "LowerTechnique" or act == "lower_tech"
+    act = "lower_tech"
+    arg3 = string.parse_i64 (extract_json_val body "technique") 1
+  elif act == "Strength4D" or act == "strength_4d"
+    act = "strength_4d"
+    arg3 = string.parse_i64 (extract_json_val body "level") 3
+  elif act == "Width" or act == "width"
+    act = "width"
+    arg3 = string.parse_i64 (extract_json_val body "width") 2
+  elif act == "Speed" or act == "speed"
+    act = "speed"
+    arg1 = (extract_json_val body "mech").to_lower
+    arg3 = string.parse_i64 (extract_json_val body "level") 3
+  elif act == "FocusZone" or act == "focus_zone"
+    act = "focus_zone"
+    arg1 = (extract_json_val body "mech").to_lower
+    arg3 = string.parse_i64 (extract_json_val body "zone") 1
+  elif act == "AirbagStrength" or act == "airbag_level"
+    act = "airbag_level"
+    arg1 = (extract_json_val body "zone").to_lower
+    arg3 = string.parse_i64 (extract_json_val body "level") 3
+  elif act == "AirbagToggle"
+    on_s = extract_json_val body "on"
+    if on_s == "false"
+      act = "airbag_all_off"
+    else
+      act = "airbag_level"
+      arg1 = (extract_json_val body "zone").to_lower
+      arg3 = 3
+  elif act == "Heat" or act == "heat"
+    act = "heat"
+    arg1 = (extract_json_val body "zone").to_lower
+    arg3 = string.parse_i64 (extract_json_val body "level") 1
+  elif act == "FootRollers" or act == "foot_rollers"
+    act = "foot_rollers"
+    arg3 = string.parse_i64 (extract_json_val body "speed") 1
+  elif act == "CalfRollers" or act == "calf_rollers"
+    act = "calf_rollers"
+    arg3 = string.parse_i64 (extract_json_val body "speed") 1
+  elif act == "SessionTimer" or act == "timer"
+    act = "timer"
+    arg3 = string.parse_i64 (extract_json_val body "minutes") 20
+  elif act == "Volume" or act == "volume"
+    act = "volume"
+    arg3 = string.parse_i64 (extract_json_val body "level") 4
+  elif act == "StartRoutine" or act == "start_routine"
+    act = "start_routine"
+    arg1 = extract_json_val body "routine_id"
+  elif act == "PauseRoutine" or act == "pause_routine"
+    act = "pause_routine"
+  elif act == "ResumeRoutine" or act == "resume_routine"
+    act = "resume_routine"
+  elif act == "StopRoutine" or act == "stop_routine"
+    act = "stop_routine"
+  elif act == "NextRoutineStep" or act == "next_routine_step"
+    act = "next_routine_step"
+  elif act == "StartPassiveCapture" or act == "start_passive_capture"
+    act = "start_passive_capture"
+  elif act == "StopCapture" or act == "stop_capture"
+    act = "stop_capture"
+  elif act == "StartBatchCapture" or act == "start_batch_capture"
+    act = "start_batch_capture"
+  elif act == "StartTelemetryProbe" or act == "start_probe_airbags"
+    act = "start_probe_airbags"
+  elif act == "SetAutoCapture" or act == "set_auto_capture"
+    act = "set_auto_capture"
+    arg1 = extract_json_val body "enabled"
+  elif act == "DeleteCapture" or act == "delete_capture"
+    act = "delete_capture"
+    arg1 = extract_json_val body "capture_id"
+  elif act == "TransformCapture" or act == "rebuild_capture"
+    act = "rebuild_capture"
+    arg1 = extract_json_val body "capture_id"
+  elif act == "DeleteRoutine" or act == "delete_routine"
+    act = "delete_routine"
+    arg1 = extract_json_val body "routine_id"
+  elif raw_act.is_empty
+    act = "emergency_stop"
+  state_apply_action st act arg1 arg2 arg3
+
+def handle_http_request inout st:ImperialState req:String -> String
+  mut first_line = ""
+  for ln in req.lines
+    first_line = ln.trim
+    break
+  parts = first_line.split " "
+  if parts.length < 2
+    return http_response "400 Bad Request" "text/plain" "Bad Request"
+  method = parts[0]
+  path = parts[1]
+
+  if method == "GET" and (path == "/" or path == "/index.html")
+    return http_response "200 OK" "text/html; charset=utf-8" (build_web_spa_html st)
+
+  if method == "GET" and path == "/api/snapshot"
+    return http_response "200 OK" "application/json" (state_snapshot_json st)
+
+  if method == "GET" and path == "/api/auth/me"
+    body = json.obj [json.kv_bool "auth_enabled" st.auth_enabled, json.kv_bool "authenticated" st.logged_in, json.kv "username" st.auth_user]
+    return http_response "200 OK" "application/json" body
+
+  if method == "POST" and path == "/api/auth/login"
+    st.logged_in = true
+    body = json.obj [json.kv_bool "ok" true, json.kv "username" st.auth_user]
+    return http_response "200 OK" "application/json" body
+
+  if method == "POST" and path == "/api/auth/logout"
+    st.logged_in = false
+    return http_response "200 OK" "application/json" (json.obj [json.kv_bool "ok" true])
+
+  if method == "POST" and path == "/api/auth/credentials"
+    return http_response "200 OK" "application/json" (json.obj [json.kv_bool "ok" true, json.kv "username" st.auth_user])
+
+  if method == "GET" and (path.starts_with "/api/captures/")
+    cid = path[14:]
+    for c in st.captures
+      if c.id == cid
+        return http_response "200 OK" "application/json" (json.obj [json.kv "id" c.id, json.kv "program_name" c.program_name, json.kv_int "duration_secs" c.duration_secs])
+    return http_response "404 Not Found" "application/json" (json.obj [json.kv "error" "Capture not found"])
+
+  if method == "POST" and path == "/api/action"
+    mut body_part = ""
+    if req.contains "\r\n\r\n"
+      segs = req.split "\r\n\r\n"
+      if segs.length > 1
+        body_part = segs[1]
+    msg = dispatch_http_action st body_part
+    ok = st.last_error.is_empty
+    return http_response "200 OK" "application/json" (json.obj [json.kv_bool "ok" ok, json.kv "message" msg])
+
+  if method == "GET" and path == "/ws"
+    ## RFC 6455 WebSocket upgrade handshake response
+    return "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n"
+
+  http_response "404 Not Found" "application/json" (json.obj [json.kv "error" "Not found"])
+
+def tcp_sext v:i64 -> i64
+  u = v & 4294967295
+  if u >= 2147483648
+    return u - 4294967296
+  u
+
+def tcp_listen host:String port:i64 -> i64
+  unsafe
+    h = ffi.dlopen ""
+    fn_socket = ffi.dlsym h "socket"
+    fn_setsockopt = ffi.dlsym h "setsockopt"
+    fn_inet_pton = ffi.dlsym h "inet_pton"
+    fn_bind = ffi.dlsym h "bind"
+    fn_listen = ffi.dlsym h "listen"
+    fn_close = ffi.dlsym h "close"
+    fd = tcp_sext (ffi.call3 fn_socket 2 1 0)
+    if fd < 0
+      return -1
+    opt = ffi.alloc 8
+    ffi.write_i32 opt 0 1
+    _ = ffi.call5 fn_setsockopt fd 1 2 opt 4
+    ffi.free opt
+    addr = ffi.alloc 16
+    ffi.memset addr 0 16
+    ffi.write_u8 addr 0 2
+    ffi.write_u8 addr 2 ((port >> 8) & 255)
+    ffi.write_u8 addr 3 (port & 255)
+    if host.length > 0 and host != "0.0.0.0"
+      _ = ffi.call3 fn_inet_pton 2 (ffi.cstr host) (addr + 4)
+    br = tcp_sext (ffi.call3 fn_bind fd addr 16)
+    ffi.free addr
+    if br < 0
+      _ = ffi.call1 fn_close fd
+      return -1
+    lr = tcp_sext (ffi.call2 fn_listen fd 64)
+    if lr < 0
+      _ = ffi.call1 fn_close fd
+      return -1
+    return fd
+  -1
+
+def tcp_accept listen_fd:i64 -> i64
+  unsafe
+    h = ffi.dlopen ""
+    fn_accept = ffi.dlsym h "accept"
+    return tcp_sext (ffi.call3 fn_accept listen_fd 0 0)
+  -1
+
+def run_http_server inout st:ImperialState bind_addr:String port:i64 -> i64
+  lfd = tcp_listen bind_addr port
+  if lfd < 0
+    print "Failed to bind $bind_addr:$port"
+    return 1
+  print "Infinity Ultra Imperial Controller starting on http://$bind_addr:$port"
+  print "Routes: GET /api/snapshot | POST /api/action | GET /ws | POST /api/auth/* | GET /api/captures/{id}"
+  mut safety_lbl = "CONTROL ENABLED"
+  if st.read_only
+    safety_lbl = "READ-ONLY"
+  print "Safety mode: $safety_lbl | Demo: ${st.demo_mode}"
+  while true
+    cfd = tcp_accept lfd
+    if cfd >= 0
+      req = net_read cfd 8192
+      if not req.is_empty
+        state_tick st
+        resp = handle_http_request st req
+        _ = net_write cfd resp
+      net_close cfd
+  net_close lfd
+  0

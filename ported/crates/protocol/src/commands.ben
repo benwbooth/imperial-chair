@@ -1,0 +1,255 @@
+## Auto-ported from commands.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Verified runtime `0x2001` command table extracted from Rongtai `Standard.json`.
+## Every variant corresponds to a standard user-facing remote/app control action.
+# use serde::{Deserialize,Serialize}
+# rs:commands.rs:9
+enum AirbagZone
+  All
+  Shoulder
+  Arm
+  Back
+  Hips
+  CalfLeg
+  Foot
+
+# rs:commands.rs:22
+enum HeatZone
+  All
+  Back
+  Calf
+  Foot
+  Core
+
+# rs:commands.rs:33
+enum MechSelector
+  Both
+  Upper
+  Lower
+
+# rs:commands.rs:42
+enum FocusZone
+  Whole
+  Partial
+  Point
+
+# rs:commands.rs:51
+enum MassageWidth
+  Narrow
+  Medium
+  Wide
+
+# rs:commands.rs:60
+enum MassageTechnique
+  Knead
+  Tap
+  Knock
+  Shiatsu
+  Sync
+  Shiatsu4D
+  KneadReverse
+  KneadRub
+  TappingRhythm
+  TappingVariable
+  Tuina
+  BoneRelax
+
+# rs:commands.rs:78
+enum LowerMechTechnique
+  Knead
+  Tap
+  Knock
+  Sync
+
+# rs:commands.rs:88
+enum ActuatorDirection
+  Stop
+  UpOrExtend
+  DownOrRetract
+
+# rs:commands.rs:97
+enum ActuatorAxis
+  Backrest
+  Footrest
+  LegExtension
+  MechPosition
+
+# rs:commands.rs:107
+enum ChairCommand
+  Power { on: bool }
+  Pause { paused: bool }
+  AutoProgram { program_id: i64 }
+  UpperTechnique { technique: MassageTechnique }
+  LowerTechnique { technique: LowerMechTechnique }
+  FocusZone { mech: MechSelector, zone: FocusZone }
+  Width { width: MassageWidth }
+  Speed { mech: MechSelector, level: i64 }
+  Strength4D { level: i64 }
+  AirbagToggle { zone: AirbagZone, on: bool }
+  AirbagStrength { zone: AirbagZone, level: i64 }
+  Heat { zone: HeatZone, level: i64 }
+  FootRollers { speed: i64 }
+  CalfRollers { speed: i64 }
+  ZeroGravity { position: i64 }
+  Actuator { axis: ActuatorAxis, direction: ActuatorDirection }
+  SessionTimer { minutes: i64 }
+  LedLights { on: bool }
+  SleepMode { on: bool }
+  VoiceControl { on: bool }
+  VoiceSpeech { on: bool }
+  ChildLock { on: bool }
+  RockingChair { on: bool }
+  Volume { level: i64 }
+  SkipShoulderAdjust
+
+# --- impl ChairCommand (rs:commands.rs:135) ---
+# rs:commands.rs:137
+def ChairCommand_to_key_code self:ChairCommand -> Option[i64]
+  mut code = match_expr self
+  Some code
+
+# rs:commands.rs:297
+def ChairCommand_label self:ChairCommand -> String
+  "$self"
+
+## Official Ultra Imperial 12 Auto Programs from Owner's Manual (pp. 12–13).
+# rs:commands.rs:304
+struct AutoProgramMeta
+  id: i64
+  name: String
+  subtitle: String
+  category: String
+  target_zones: String
+  techniques: String
+  intensity: String
+  default_mins: i64
+  ble_code: i64
+
+def AutoProgramMeta_default -> AutoProgramMeta
+  AutoProgramMeta
+    id: 0
+    name: ""
+    subtitle: ""
+    category: ""
+    target_zones: ""
+    techniques: ""
+    intensity: ""
+    default_mins: 0
+    ble_code: 0
+
+# rs:commands.rs:316
+def ULTRA_IMPERIAL_AUTO_PROGRAMS -> Array[AutoProgramMeta]
+  [AutoProgramMeta
+  id: 1
+  name: "Morning"
+  subtitle: "Thai-inspired grab, hold & stretch to energize stiff muscles"
+  category: "Energize"
+  target_zones: "Full Body · Spine, Shoulders & Hips"
+  techniques: "Thai Stretch, Kneading & Airbag Hold"
+  intensity: "Moderate–Firm"
+  default_mins: 30
+  ble_code: 0x2010, AutoProgramMeta
+  id: 2
+  name: "Breathe"
+  subtitle: "Rhythmic relaxation to clear the mind and improve circulation"
+  category: "Relax"
+  target_zones: "Upper Back, Chest & Full Body"
+  techniques: "Rhythmic Kneading, Gentle Airbags & Decompression"
+  intensity: "Gentle–Moderate"
+  default_mins: 30
+  ble_code: 0x2011, AutoProgramMeta
+  id: 3
+  name: "Neck & Shoulder"
+  subtitle: "Targeted kneading & pressing for upper back and neck tension"
+  category: "Targeted"
+  target_zones: "Cervical Neck, Upper Traps & Shoulder Blades"
+  techniques: "Deep Kneading, Shiatsu Pressing & Shoulder Airbags"
+  intensity: "Firm–Deep"
+  default_mins: 30
+  ble_code: 0x2012, AutoProgramMeta
+  id: 4
+  name: "Extension"
+  subtitle: "Full-body airbag compression stretch with dual-mech activation"
+  category: "Stretch"
+  target_zones: "Full Spine, Shoulders, Hips & Legs"
+  techniques: "Anchored Airbag Traction, Recline Stretch & Dual-Mech Push"
+  intensity: "Firm"
+  default_mins: 30
+  ble_code: 0x2013, AutoProgramMeta
+  id: 5
+  name: "Mid-day"
+  subtitle: "Revitalizing full-body kneading for a midday reset"
+  category: "Energize"
+  target_zones: "Full Back, Shoulders & Legs"
+  techniques: "Brisk Kneading, Tapping & Circulation Airbags"
+  intensity: "Moderate"
+  default_mins: 30
+  ble_code: 0x2014, AutoProgramMeta
+  id: 6
+  name: "Vigor"
+  subtitle: "Deep, penetrating intensity for post-activity recovery"
+  category: "Deep"
+  target_zones: "Full Spine, Upper Back, Lumbar & Glutes"
+  techniques: "Deep 4D Shiatsu, Heavy Knead+Tap & Strong Airbags"
+  intensity: "Intense / Deep Tissue"
+  default_mins: 30
+  ble_code: 0x2015, AutoProgramMeta
+  id: 7
+  name: "Back & Spine"
+  subtitle: "Lumbar & spinal focus to loosen rigid back muscles"
+  category: "Targeted"
+  target_zones: "Thoracic Spine, Lower Back & Lumbar"
+  techniques: "Paraspinal Shiatsu, Deep Kneading & Spinal Decompression"
+  intensity: "Firm–Deep"
+  default_mins: 30
+  ble_code: 0x2016, AutoProgramMeta
+  id: 8
+  name: "Post Workout"
+  subtitle: "Varying intensities to boost circulation and reduce recovery time"
+  category: "Deep"
+  target_zones: "Full Body · Back, Glutes, Calves & Feet"
+  techniques: "Alternating Deep Knead, Percussion & Calf/Foot Reflexology"
+  intensity: "Firm–Intense"
+  default_mins: 30
+  ble_code: 0x2017, AutoProgramMeta
+  id: 9
+  name: "Night"
+  subtitle: "Mild progression of movements to prepare for restful sleep"
+  category: "Relax"
+  target_zones: "Full Back, Shoulders & Calves"
+  techniques: "Slow Gentle Kneading, Swaying & Soft Compression"
+  intensity: "Gentle"
+  default_mins: 30
+  ble_code: 0x2018, AutoProgramMeta
+  id: 10
+  name: "Rest & Restore"
+  subtitle: "Lowest-intensity gentle kneading on back, waist, and hips"
+  category: "Relax"
+  target_zones: "Back, Waist & Hips"
+  techniques: "Light Continuous Kneading & Soft Airbags"
+  intensity: "Very Gentle"
+  default_mins: 30
+  ble_code: 0x2019, AutoProgramMeta
+  id: 11
+  name: "Waist & Glutes"
+  subtitle: "Hip mobility & lower-back relief via targeted airbag & roller work"
+  category: "Targeted"
+  target_zones: "Lower Back, Waist, Hips & Glutes"
+  techniques: "Lower-Mech Glute Knead/Sync & Hip Airbag Compression"
+  intensity: "Firm–Deep"
+  default_mins: 30
+  ble_code: 0x201A, AutoProgramMeta
+  id: 199
+  name: "Demo"
+  subtitle: "8-minute quick tour of techniques and chair movements"
+  category: "Demo"
+  target_zones: "Full Body Showcase"
+  techniques: "Sampling of Knead, Tap, Shiatsu, Stretch & Zero-G"
+  intensity: "Moderate"
+  default_mins: 8
+  ble_code: 0x201B]

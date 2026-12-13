@@ -1,0 +1,117 @@
+## Auto-ported from marks.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## Summarize a full-rate recording against a probe's marks file: per marked step, the range
+## and number of changes of the position bytes, or (`--dump`) the frames of matching steps.
+# use crate::recordings::{changes,head,read_json,read_marks,unhex}
+# use std::fmt::Write
+# use std::path::Path
+## Upper / lower track position, backrest, legrest, upper / lower kneading angle.
+# rs:marks.rs:9
+def OFFSETS -> Array[i64]
+  [8, 9, 10, 11, 28, 29]
+# type Frames = Array[Tuple[i64, Array[i64]]]
+# type Marks = Array[Tuple[i64, String]]
+## The recording's frames (epoch ms, bytes) and the marks, or what is wrong with the files.
+# rs:marks.rs:15
+def load capture:Path marks:Path -> Result[Tuple[Frames, Marks], String]
+  mut c = (read_json capture).ok_or_else (fn () = "cannot read ${capture.display}")?
+  mut t0 = c["started_at_ms"].as_u64 ?? 0
+  mut frames = ((c["raw_frames"].as_array |> map Vec_as_slice).unwrap_or_default |> filter_map (fn (f) = Some [t0 + f[0].as_u64?, unhex f[1]??])) |> filter (fn (_, b) = b.length == 128)
+  if frames.is_empty
+    return Err "${capture.display} holds no full-rate frames"
+  mut marks = read_marks marks
+  if marks.is_empty
+    return Err "the marks file holds no marks"
+  Ok [frames, marks]
+
+## Each mark with the time its step ends (the next mark, or just after the last frame).
+# rs:marks.rs:37
+def steps frames:Frames marks:Marks -> Array[Tuple[i64, String, i64]]
+  mut last = frames[frames.length - 1][0] + 1
+  marks.enumerate |> map (fn (i, t, label) = [t, label, ((marks.get (i + 1)) |> map (fn (m) = m[0])) ?? last])
+
+## One line per marked step.
+# rs:marks.rs:43
+def summary frames:Frames marks:Marks -> String
+  mut out = ""
+  mut heads = OFFSETS |> map (fn (o) = "b$o range  chg")
+  (out += ("" + ("step") + "   n | b27 b6 | " + (heads.join " | ") + " | up lo zone") + "\n").unwrap
+  for _for0 in steps frames marks
+    mut start = _for0[0]
+    mut label = _for0[1]
+    mut r_end = _for0[2]
+    mut fs = (frames |> filter (fn (t, _) = (start <= t) and (t < r_end))) |> map (fn (f) = f[1])
+    _opt1 = fs.last
+    if _opt1.is_none
+      (out += "${head label 44}   0" + "\n").unwrap
+      continue
+    mut last = _opt1.unwrap
+    mut cols = OFFSETS |> map fn (o)
+      mut v = fs |> map (fn (b) = b[o])
+      "${v.min.unwrap}-${v.max.unwrap} ${changes v}"
+    (out += ("${head label 44} ${fs.length} | ${last[27]} ${last[6]} | " + (cols.join " | ") + " | ${last[18]} ${last[19]} ${last[20]}") + "\n").unwrap
+  out
+
+## Every `step`th frame of the steps whose label contains `want`, from one second before
+## the mark.
+# rs:marks.rs:67
+def dump frames:Frames marks:Marks want:String step:i64 -> String
+  mut out = ""
+  for _for2 in steps frames marks
+    mut start = _for2[0]
+    mut label = _for2[1]
+    mut r_end = _for2[2]
+    if not (label.contains want)
+      continue
+    mut fs = frames |> filter (fn (t, _) = (start.rs_compat.saturating_sub 1000 <= t) and (t < r_end))
+    (out += "== $label frames ${fs.length}" + "\n").unwrap
+    (out += "   t(s) | b6 b27 b24 |  b8  b9 b10 b11 | b28 b29 | b18 b19 b20 | b21 b22 b23 | b44 b48 b49 b50 b51" + "\n").unwrap
+    for _for3 in fs.step_by (step.rs_compat.max_i64 1)
+      mut t = _for3[0]
+      mut b = _for3[1]
+      (out += "  ${((t as f64) - (start as f64)) / 1000.0} | ${b[6]} ${b[27]} ${b[24]} | ${b[8]} ${b[9]} ${b[10]} ${b[11]} | ${b[28]} ${b[29]} | ${b[18]} ${b[19]} ${b[20]} | ${b[21]} ${b[22]} ${b[23]} | ${b[44]} ${b[48]} ${b[49]} ${b[50]} ${b[51]}" + "\n").unwrap
+  out
+
+# --- mod tests (rs:marks.rs:90) ---
+# use super::*
+# rs:marks.rs:93
+def rig -> Tuple[Frames, Marks]
+  mut frames = (0..10) |> map fn (i)
+    mut b = array_repeat 0 128
+    b[8] = 100 + i
+    b[18] = 1
+    b[27] = 8
+    [10000 + (i * 200), b]
+  [frames, [[10000, "first"], [11000, "second"], [20000, "after the end"]]]
+
+# rs:marks.rs:108
+def each_step_gets_the_frames_up_to_the_next_mark -> i64
+  _tup4 = rig
+  mut frames = _tup4[0]
+  mut marks = _tup4[1]
+  mut text = summary frames marks
+  mut lines = text.lines
+  assert_eq_macro lines.length 4
+  assert_macro (lines[1].starts_with "first                                          5 | 08   0 | 100-104    4 |   0-  0    0 |") "{}" lines[1]
+  assert_macro (lines[2].starts_with "second                                         5 | 08   0 | 105-109    4 |") "{}" lines[2]
+  assert_macro (lines[2].ends_with " |  1  0 00") "{}" lines[2]
+  assert_eq_macro lines[3] "after the end                                  0"
+
+# rs:marks.rs:120
+def a_dump_starts_a_second_before_the_mark -> i64
+  _tup5 = rig
+  mut frames = _tup5[0]
+  mut marks = _tup5[1]
+  mut text = dump frames marks "second" 2
+  mut lines = text.lines
+  assert_eq_macro lines[0] "== second frames 10"
+  assert_eq_macro lines.length (2 + 5)
+  assert_macro (lines[2].starts_with "    -1.0 |  0 08 00 | 100   0   0   0 |") "{}" lines[2]
+  assert_macro (lines[6].starts_with "     0.6 |  0 08 00 | 108 ") "{}" lines[6]
+

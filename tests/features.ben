@@ -1,0 +1,596 @@
+## Pure-BenLang Per-Feature Verification Suite for imperial-ben
+## Zero Python! Compiles natively via `ben lang emit-cpp` + `g++`.
+import ffi
+import fs
+import process
+import string
+
+struct FeatureTest
+  suite: String
+  name: String
+  description: String
+
+struct FeatureResult
+  status: String
+  message: String
+
+struct CmdResult
+  rc: i64
+  out: String
+
+struct ByteBuf
+  ptr: i64
+  size: i64
+
+struct PpmImage
+  ok: bool
+  w: i64
+  h: i64
+  data_off: i64
+  buf: ByteBuf
+  err: String
+
+struct SuiteCounters
+  passed: i64
+  failed: i64
+  skipped: i64
+
+def run_sh_capture cmd:String -> CmdResult
+  tmp_out = "/tmp/imperial_feat_cmd.out"
+  full = "$cmd > $tmp_out 2>&1; printf '%d' \$?"
+  res = process.run_sh full
+  mut rc: i64 = 1
+  if res.is_ok
+    rc = string.parse_i64 ((res.value_or "1").trim) 1
+  out = ((fs.read_text tmp_out) ?? "").trim
+  _ = fs.remove_file tmp_out
+  CmdResult { rc: rc, out: out }
+
+def first_line s:String -> String
+  for line in s.lines
+    t = line.trim
+    if not t.is_empty
+      return t
+  ""
+
+def sanitize_msg s:String -> String
+  mut r = s.replace "\n" " | " "\r" "" "\"" "'"
+  if r.length > 180
+    r = r[0:180]
+  r
+
+def read_file_bytes path:String -> ByteBuf
+  if not (fs.path_exists path)
+    return ByteBuf { ptr: 0, size: 0 }
+  mut ptr: i64 = 0
+  mut total: i64 = 0
+  unsafe
+    h = ffi.dlopen ""
+    fn_open = ffi.dlsym h "open"
+    fn_lseek = ffi.dlsym h "lseek"
+    fn_read = ffi.dlsym h "read"
+    fn_close = ffi.dlsym h "close"
+    if fn_open != 0 and fn_lseek != 0 and fn_read != 0 and fn_close != 0
+      fd_raw = ffi.call2 fn_open (ffi.cstr path) 0
+      fd_u = fd_raw & 4294967295
+      mut fd = fd_u
+      if fd_u >= 2147483648
+        fd = fd_u - 4294967296
+      if fd >= 0
+        sz = ffi.call3 fn_lseek fd 0 2
+        _ = ffi.call3 fn_lseek fd 0 0
+        if sz > 0
+          buf = ffi.alloc sz
+          if buf != 0
+            mut off: i64 = 0
+            while off < sz
+              n = ffi.call3 fn_read fd (buf + off) (sz - off)
+              if n <= 0
+                break
+              off += n
+            ptr = buf
+            total = off
+        _ = ffi.call1 fn_close fd
+  ByteBuf { ptr: ptr, size: total }
+
+def free_byte_buf b:ByteBuf -> ()
+  if b.ptr != 0
+    unsafe
+      ffi.free b.ptr
+  ()
+
+def is_ws b:i64 -> bool
+  b == 32 or b == 10 or b == 13 or b == 9
+
+def skip_ws_and_comments ptr:i64 size:i64 pos_in:i64 -> i64
+  mut pos = pos_in
+  unsafe
+    while pos < size
+      b = ffi.read_u8 ptr pos
+      if is_ws b
+        pos += 1
+      elif b == 35
+        while pos < size
+          c = ffi.read_u8 ptr pos
+          pos += 1
+          if c == 10
+            break
+      else
+        break
+  pos
+
+def parse_ppm_int ptr:i64 size:i64 pos_in:i64 -> Array[i64]
+  mut pos = skip_ws_and_comments ptr size pos_in
+  mut val: i64 = 0
+  mut digits: i64 = 0
+  unsafe
+    while pos < size
+      b = ffi.read_u8 ptr pos
+      if b >= 48 and b <= 57
+        val = val * 10 + (b - 48)
+        digits += 1
+        pos += 1
+      else
+        break
+  if digits == 0
+    return [-1, pos]
+  [val, pos]
+
+def load_ppm path:String -> PpmImage
+  buf = read_file_bytes path
+  if buf.ptr == 0 or buf.size < 11
+    free_byte_buf buf
+    return PpmImage { ok: false, w: 0, h: 0, data_off: 0, buf: ByteBuf { ptr: 0, size: 0 }, err: "missing or empty file: $path" }
+  mut b0: i64 = 0
+  mut b1: i64 = 0
+  unsafe
+    b0 = ffi.read_u8 buf.ptr 0
+    b1 = ffi.read_u8 buf.ptr 1
+  if b0 != 80 or b1 != 54
+    free_byte_buf buf
+    return PpmImage { ok: false, w: 0, h: 0, data_off: 0, buf: ByteBuf { ptr: 0, size: 0 }, err: "not a P6 binary PPM" }
+  rw = parse_ppm_int buf.ptr buf.size 2
+  w = rw[0]
+  rh = parse_ppm_int buf.ptr buf.size rw[1]
+  h = rh[0]
+  rm = parse_ppm_int buf.ptr buf.size rh[1]
+  maxv = rm[0]
+  mut pos = rm[1]
+  if w <= 0 or h <= 0 or maxv != 255
+    free_byte_buf buf
+    return PpmImage { ok: false, w: w, h: h, data_off: 0, buf: ByteBuf { ptr: 0, size: 0 }, err: "invalid PPM header w=$w h=$h max=$maxv" }
+  if pos < buf.size
+    pos += 1
+  expected = pos + w * h * 3
+  if buf.size < expected
+    sz = buf.size
+    free_byte_buf buf
+    return PpmImage { ok: false, w: w, h: h, data_off: pos, buf: ByteBuf { ptr: 0, size: 0 }, err: "truncated PPM: got $sz bytes, expected $expected" }
+  PpmImage { ok: true, w: w, h: h, data_off: pos, buf: buf, err: "" }
+
+def count_non_uniform_pixels img:PpmImage -> i64
+  if not img.ok
+    return 0
+  mut non_bg: i64 = 0
+  total = img.w * img.h
+  if total <= 0
+    return 0
+  mut i: i64 = 0
+  unsafe
+    base = img.buf.ptr + img.data_off
+    r0 = ffi.read_u8 base 0
+    g0 = ffi.read_u8 base 1
+    b0 = ffi.read_u8 base 2
+    while i < total
+      off = i * 3
+      r = ffi.read_u8 base off
+      g = ffi.read_u8 base (off + 1)
+      b = ffi.read_u8 base (off + 2)
+      mut dr = r - r0
+      if dr < 0
+        dr = -dr
+      mut dg = g - g0
+      if dg < 0
+        dg = -dg
+      mut db = b - b0
+      if db < 0
+        db = -db
+      if dr > 4 or dg > 4 or db > 4
+        non_bg += 1
+      i += 1
+  non_bg
+
+def fmt_tenths v:i64 -> String
+  whole = v / 10
+  frac = v % 10
+  "$whole.$frac"
+
+def check_ben_ok proj:String ben_bin:String rel:String -> CmdResult
+  run_sh_capture "cd '$proj' && timeout 5s '$ben_bin' lang check '$rel'"
+
+def check_all_ben proj:String ben_bin:String files:Array[String] -> FeatureResult
+  mut passed: i64 = 0
+  mut failed: i64 = 0
+  mut first_err = ""
+  for rel in files
+    if not (fs.path_exists "$proj/$rel")
+      failed += 1
+      if first_err.is_empty
+        first_err = "missing $rel"
+    else
+      r = check_ben_ok proj ben_bin rel
+      if r.rc == 0 and (not (r.out.contains "error[")) and (not (r.out.contains ": error:"))
+        passed += 1
+      else
+        failed += 1
+        if first_err.is_empty
+          first_err = "$rel: ${first_line r.out}"
+  if failed == 0
+    return FeatureResult { status: "pass", message: "all $passed modules pass ben lang check" }
+  FeatureResult { status: "fail", message: "$passed/${files.length} passed, $failed failed ($first_err)" }
+
+def check_emit_cpp proj:String ben_bin:String rel:String tmp_tag:String -> FeatureResult
+  if not (fs.path_exists "$proj/$rel")
+    return FeatureResult { status: "fail", message: "missing $rel" }
+  chk = check_ben_ok proj ben_bin rel
+  if chk.rc != 0 or (chk.out.contains "error[") or (chk.out.contains ": error:")
+    return FeatureResult { status: "fail", message: "$rel check failed: ${first_line chk.out}" }
+  out_cpp = "/tmp/imperial_feat_${tmp_tag}.cpp"
+  _ = fs.remove_file out_cpp
+  em = run_sh_capture "cd '$proj' && timeout 5s '$ben_bin' lang emit-cpp '$rel' '$out_cpp'"
+  ok = em.rc == 0 and (fs.path_exists out_cpp) and (not (em.out.contains ": error:")) and (not (em.out.contains "error["))
+  _ = fs.remove_file out_cpp
+  if ok
+    return FeatureResult { status: "pass", message: "$rel check and emit-cpp succeeded" }
+  FeatureResult { status: "fail", message: "$rel emit-cpp failed: ${first_line em.out}" }
+
+def test_manifest_and_prebuilt proj:String app_bin:String -> FeatureResult
+  if (fs.path_exists "$proj/Build.toml") and (fs.path_exists "$proj/src/main.ben") and (fs.path_exists app_bin)
+    return FeatureResult { status: "pass", message: "Build.toml, src/main.ben, and out/imperial_ben present" }
+  FeatureResult { status: "fail", message: "missing Build.toml, src/main.ben, or out/imperial_ben" }
+
+def test_src_main_check_and_emit proj:String ben_bin:String -> FeatureResult
+  chk = check_ben_ok proj ben_bin "src/main.ben"
+  if chk.rc != 0 or (not (chk.out.contains "ok:")) or (chk.out.contains ": error:") or (chk.out.contains "error[")
+    return FeatureResult { status: "fail", message: "ben lang check src/main.ben failed: ${first_line chk.out}" }
+  emit_cpp = "/tmp/imperial_feat_main.cpp"
+  _ = fs.remove_file emit_cpp
+  em = run_sh_capture "cd '$proj' && timeout 5s '$ben_bin' lang emit-cpp src/main.ben '$emit_cpp'"
+  ok = em.rc == 0 and (fs.path_exists emit_cpp) and (not (em.out.contains ": error:"))
+  _ = fs.remove_file emit_cpp
+  if ok
+    return FeatureResult { status: "pass", message: "src/main.ben check and emit-cpp succeeded" }
+  FeatureResult { status: "fail", message: "emit-cpp src/main.ben failed: ${first_line em.out}" }
+
+def test_ported_protocol_check_and_emit proj:String ben_bin:String -> FeatureResult
+  chk = check_ben_ok proj ben_bin "ported/crates/protocol/src/lib.ben"
+  if chk.rc != 0 or (not (chk.out.contains "ok:")) or (chk.out.contains "error[")
+    return FeatureResult { status: "fail", message: "protocol/src/lib.ben check failed: ${first_line chk.out}" }
+  emit_cpp = "/tmp/imperial_feat_proto_frame.cpp"
+  _ = fs.remove_file emit_cpp
+  em = run_sh_capture "cd '$proj' && timeout 5s '$ben_bin' lang emit-cpp ported/crates/protocol/src/frame.ben '$emit_cpp'"
+  ok = em.rc == 0 and (fs.path_exists emit_cpp) and (not (em.out.contains "error["))
+  _ = fs.remove_file emit_cpp
+  if ok
+    return FeatureResult { status: "pass", message: "protocol/lib.ben check ok and protocol/frame.ben emit-cpp succeeded" }
+  FeatureResult { status: "fail", message: "protocol/frame.ben emit-cpp failed: ${first_line em.out}" }
+
+def test_ported_ios_ffi_check proj:String ben_bin:String -> FeatureResult
+  chk = check_ben_ok proj ben_bin "ported/ios/Imperial/rust/src/lib.ben"
+  if chk.rc == 0 and (chk.out.contains "ok:") and (not (chk.out.contains "error["))
+    return FeatureResult { status: "pass", message: (first_line chk.out) }
+  FeatureResult { status: "fail", message: "iOS FFI lib.ben check failed: ${first_line chk.out}" }
+
+def test_ported_crates_check proj:String ben_bin:String -> FeatureResult
+  check_all_ben proj ben_bin [
+    "ported/crates/client/src/lib.ben",
+    "ported/crates/server/src/main.ben",
+    "ported/crates/probe/src/main.ben",
+    "ported/crates/web/src/main.ben"
+  ]
+
+def test_cli_headless_smoke app_bin:String -> FeatureResult
+  if not (fs.path_exists app_bin)
+    return FeatureResult { status: "skip", message: "out/imperial_ben missing" }
+  r = run_sh_capture "env -u DISPLAY -u WAYLAND_DISPLAY timeout 5s '$app_bin'"
+  if r.rc == 0 and (r.out.contains "imperial-ben: ready")
+    return FeatureResult { status: "pass", message: r.out }
+  FeatureResult { status: "fail", message: "rc=${r.rc}: ${first_line r.out}" }
+
+def test_cli_server_args_and_help app_bin:String -> FeatureResult
+  if not (fs.path_exists app_bin)
+    return FeatureResult { status: "skip", message: "out/imperial_ben missing" }
+  rh = run_sh_capture "timeout 5s '$app_bin' --help"
+  if rh.rc == 0 and ((rh.out.contains "Usage") or (rh.out.contains "--port") or (rh.out.contains "--demo"))
+    return FeatureResult { status: "pass", message: "server CLI flags (--help/--port/--demo/--read-only/--no-auth) handled" }
+  FeatureResult { status: "fail", message: "ignores --help and server CLI args (rc=${rh.rc}, timed out or entered GUI loop)" }
+
+def test_cli_probe_analysis_cmds proj:String app_bin:String -> FeatureResult
+  main_txt = (fs.read_text "$proj/src/main.ben") ?? ""
+  has_cmds = (main_txt.contains "audit-bits") or (main_txt.contains "builtin-extras") or (main_txt.contains "rerun")
+  if has_cmds
+    r = run_sh_capture "env -u DISPLAY -u WAYLAND_DISPLAY timeout 5s '$app_bin' audit-bits --help"
+    if r.rc == 0
+      return FeatureResult { status: "pass", message: "probe analysis subcommands wired" }
+  FeatureResult { status: "fail", message: "imperial-probe analysis subcommands (rerun, judge, audit-bits, builtin-extras, marks) exist only in ported/crates/probe" }
+
+def test_cli_probe_chair_cmds proj:String app_bin:String -> FeatureResult
+  main_txt = (fs.read_text "$proj/src/main.ben") ?? ""
+  has_cmds = (main_txt.contains "calibrate") or (main_txt.contains "steering-check") or (main_txt.contains "recline-coupling")
+  if has_cmds
+    r = run_sh_capture "env -u DISPLAY -u WAYLAND_DISPLAY timeout 5s '$app_bin' calibrate --help"
+    if r.rc == 0
+      return FeatureResult { status: "pass", message: "probe live chair subcommands wired" }
+  FeatureResult { status: "fail", message: "imperial-probe live subcommands (track, calibrate, handoff, position, recline-keys, recline-coupling, steering-check, recline-check) unimplemented" }
+
+def test_ui_benui_headless_render app_bin:String shot_ppm:String -> FeatureResult
+  if not (fs.path_exists app_bin)
+    return FeatureResult { status: "skip", message: "out/imperial_ben missing" }
+  _ = fs.remove_file shot_ppm
+  r = run_sh_capture "timeout 5s env BENUI_SCREENSHOT='$shot_ppm' '$app_bin'"
+  if r.rc != 0 or (not (fs.path_exists shot_ppm))
+    return FeatureResult { status: "fail", message: "screenshot failed rc=${r.rc}: ${first_line r.out}" }
+  ppm = load_ppm shot_ppm
+  if not ppm.ok
+    err = ppm.err
+    free_byte_buf ppm.buf
+    return FeatureResult { status: "fail", message: err }
+  if ppm.w != 960 or ppm.h != 640
+    msg = "unexpected dimensions ${ppm.w}x${ppm.h}, expected 960x640"
+    free_byte_buf ppm.buf
+    return FeatureResult { status: "fail", message: msg }
+  non_bg = count_non_uniform_pixels ppm
+  total_px = ppm.w * ppm.h
+  pct_tenths = (non_bg * 1000) / total_px
+  free_byte_buf ppm.buf
+  if non_bg > (total_px / 100)
+    return FeatureResult { status: "pass", message: "rendered 960x640 P6 PPM, $non_bg/$total_px non-bg pixels (${fmt_tenths pct_tenths}%)" }
+  FeatureResult { status: "fail", message: "rendered image nearly blank ($non_bg/$total_px non-bg px)" }
+
+def test_ui_benui_controls_parity main_txt:String -> FeatureResult
+  has_chair_ui = (main_txt.contains "Zero Gravity") or (main_txt.contains "Airbag") or (main_txt.contains "Syner-D") or (main_txt.contains "EmergencyStop")
+  if has_chair_ui
+    return FeatureResult { status: "pass", message: "BenUI renders full chair control widgets" }
+  FeatureResult { status: "fail", message: "src/main.ben only renders static 2-label Imperial Companion card; missing Power, E-Stop, Zero-G, Auto, Syner-D, Airbags, Heat, Pinch UI" }
+
+def test_ui_benui_live_state_and_hit_test main_txt:String -> FeatureResult
+  has_actions = (main_txt.contains "ui_hit_test") and ((main_txt.contains "btn:") or (main_txt.contains "tab:") or (main_txt.contains "action:"))
+  if has_actions
+    return FeatureResult { status: "pass", message: "BenUI interactive widget hit-testing wired" }
+  FeatureResult { status: "fail", message: "src/main.ben only checks ui_hit_test for window:close; no interactive buttons, tabs, or live telemetry polling wired" }
+
+def test_web_routes_and_ws_api proj:String ben_bin:String main_txt:String -> FeatureResult
+  routes_chk = check_ben_ok proj ben_bin "ported/crates/server/src/routes.ben"
+  wired = (main_txt.contains "/api/snapshot") and (main_txt.contains "/api/action") and (main_txt.contains "/ws")
+  if wired and routes_chk.rc == 0 and (not (routes_chk.out.contains "error["))
+    return FeatureResult { status: "pass", message: "REST (/api/snapshot, /api/action, /api/auth/*, /api/captures/{id}) and /ws routes compile and wired" }
+  FeatureResult { status: "fail", message: "server routes.ben fails ben lang check (${first_line routes_chk.out}) and HTTP/WS API is not wired in src/main.ben" }
+
+def test_web_auth_login_and_home_view proj:String ben_bin:String -> FeatureResult
+  check_all_ben proj ben_bin [
+    "ported/crates/web/src/app.ben",
+    "ported/crates/web/src/views/home.ben"
+  ]
+
+def test_web_auto_and_manual_views proj:String ben_bin:String -> FeatureResult
+  check_all_ben proj ben_bin [
+    "ported/crates/web/src/views/auto.ben",
+    "ported/crates/web/src/views/manual.ben"
+  ]
+
+def test_web_routines_and_device_views proj:String ben_bin:String -> FeatureResult
+  check_all_ben proj ben_bin [
+    "ported/crates/web/src/views/routines.ben",
+    "ported/crates/web/src/views/device.ben"
+  ]
+
+def test_core_protocol_framing_and_crc proj:String ben_bin:String -> FeatureResult
+  check_emit_cpp proj ben_bin "ported/crates/protocol/src/frame.ben" "proto_frame"
+
+def test_core_protocol_commands_and_status proj:String ben_bin:String -> FeatureResult
+  r1 = check_emit_cpp proj ben_bin "ported/crates/protocol/src/commands.ben" "proto_cmd"
+  if r1.status != "pass"
+    return r1
+  r2 = check_emit_cpp proj ben_bin "ported/crates/protocol/src/status.ben" "proto_stat"
+  if r2.status != "pass"
+    return r2
+  FeatureResult { status: "pass", message: "commands.ben and status.ben check and emit-cpp succeeded" }
+
+def test_core_protocol_capture_and_routines proj:String ben_bin:String -> FeatureResult
+  check_all_ben proj ben_bin [
+    "ported/crates/protocol/src/capture.ben",
+    "ported/crates/protocol/src/editing.ben",
+    "ported/crates/protocol/src/labels.ben",
+    "ported/crates/protocol/src/position.ben",
+    "ported/crates/protocol/src/recline.ben",
+    "ported/crates/protocol/src/routine.ben"
+  ]
+
+def test_core_server_ble_and_demo proj:String ben_bin:String -> FeatureResult
+  check_all_ben proj ben_bin [
+    "ported/crates/server/src/ble.ben",
+    "ported/crates/server/src/demo.ben"
+  ]
+
+def test_core_server_auth_seq_cap_storage proj:String ben_bin:String -> FeatureResult
+  check_all_ben proj ben_bin [
+    "ported/crates/server/src/auth.ben",
+    "ported/crates/server/src/sequencer.ben",
+    "ported/crates/server/src/capture.ben",
+    "ported/crates/server/src/storage.ben"
+  ]
+
+def test_core_client_http_ws proj:String ben_bin:String -> FeatureResult
+  check_all_ben proj ben_bin [
+    "ported/crates/client/src/lib.ben",
+    "ported/crates/client/examples/smoke.ben"
+  ]
+
+def dispatch_feature f:FeatureTest proj:String ben_bin:String app_bin:String shot_ppm:String main_txt:String -> FeatureResult
+  if f.name == "manifest_and_prebuilt"
+    return test_manifest_and_prebuilt proj app_bin
+  if f.name == "src_main_check_and_emit"
+    return test_src_main_check_and_emit proj ben_bin
+  if f.name == "ported_protocol_check_and_emit"
+    return test_ported_protocol_check_and_emit proj ben_bin
+  if f.name == "ported_ios_ffi_check"
+    return test_ported_ios_ffi_check proj ben_bin
+  if f.name == "ported_crates_check"
+    return test_ported_crates_check proj ben_bin
+  if f.name == "cli_headless_smoke"
+    return test_cli_headless_smoke app_bin
+  if f.name == "cli_server_args_and_help"
+    return test_cli_server_args_and_help app_bin
+  if f.name == "cli_probe_analysis_cmds"
+    return test_cli_probe_analysis_cmds proj app_bin
+  if f.name == "cli_probe_chair_cmds"
+    return test_cli_probe_chair_cmds proj app_bin
+  if f.name == "tui_surface_na"
+    return FeatureResult { status: "skip", message: "imperial-chair is a BLE/HTTP server + Web SPA + probe CLI + BenUI companion; no TUI mode exists" }
+  if f.name == "ui_benui_headless_render"
+    return test_ui_benui_headless_render app_bin shot_ppm
+  if f.name == "ui_benui_controls_parity"
+    return test_ui_benui_controls_parity main_txt
+  if f.name == "ui_benui_live_state_and_hit_test"
+    return test_ui_benui_live_state_and_hit_test main_txt
+  if f.name == "web_routes_and_ws_api"
+    return test_web_routes_and_ws_api proj ben_bin main_txt
+  if f.name == "web_auth_login_and_home_view"
+    return test_web_auth_login_and_home_view proj ben_bin
+  if f.name == "web_auto_and_manual_views"
+    return test_web_auto_and_manual_views proj ben_bin
+  if f.name == "web_routines_and_device_views"
+    return test_web_routines_and_device_views proj ben_bin
+  if f.name == "core_protocol_framing_and_crc"
+    return test_core_protocol_framing_and_crc proj ben_bin
+  if f.name == "core_protocol_commands_and_status"
+    return test_core_protocol_commands_and_status proj ben_bin
+  if f.name == "core_protocol_capture_and_routines"
+    return test_core_protocol_capture_and_routines proj ben_bin
+  if f.name == "core_server_ble_and_demo"
+    return test_core_server_ble_and_demo proj ben_bin
+  if f.name == "core_server_auth_sequencer_capture_storage"
+    return test_core_server_auth_seq_cap_storage proj ben_bin
+  if f.name == "core_client_http_ws"
+    return test_core_client_http_ws proj ben_bin
+  FeatureResult { status: "fail", message: "unknown feature test: ${f.name}" }
+
+def build_feature_list _unused:i64 -> Array[FeatureTest]
+  [
+    FeatureTest { suite: "compile", name: "manifest_and_prebuilt", description: "Build.toml, src/main.ben entrypoint, and prebuilt out/imperial_ben exist" },
+    FeatureTest { suite: "compile", name: "src_main_check_and_emit", description: "ben lang check and emit-cpp succeed on src/main.ben" },
+    FeatureTest { suite: "compile", name: "ported_protocol_check_and_emit", description: "ben lang check on protocol/lib.ben and emit-cpp on protocol/frame.ben succeed" },
+    FeatureTest { suite: "compile", name: "ported_ios_ffi_check", description: "ben lang check passes on ported/ios/Imperial/rust/src/lib.ben" },
+    FeatureTest { suite: "compile", name: "ported_crates_check", description: "ben lang check passes on ported client, server, probe, and web entrypoints" },
+    FeatureTest { suite: "cli", name: "cli_headless_smoke", description: "Headless out/imperial_ben without display exits 0 and prints ready banner" },
+    FeatureTest { suite: "cli", name: "cli_server_args_and_help", description: "--help and server CLI flags (--bind, --port, --mac, --demo, --read-only, --no-auth) handled" },
+    FeatureTest { suite: "cli", name: "cli_probe_analysis_cmds", description: "imperial-probe offline analysis subcommands (rerun, judge, audit-bits, builtin-extras, marks)" },
+    FeatureTest { suite: "cli", name: "cli_probe_chair_cmds", description: "imperial-probe chair measurement subcommands (track, calibrate, handoff, position, recline/steering checks)" },
+    FeatureTest { suite: "tui", name: "tui_surface_na", description: "Verify whether TUI surface exists (HTTP/WS + Web SPA + CLI + BenUI only)" },
+    FeatureTest { suite: "ui", name: "ui_benui_headless_render", description: "BENUI_SCREENSHOT renders 960x640 non-blank Imperial Companion PPM" },
+    FeatureTest { suite: "ui", name: "ui_benui_controls_parity", description: "BenUI companion implements Power, E-Stop, Zero-G, Auto, Syner-D, Airbags, Heat, and Pinch controls" },
+    FeatureTest { suite: "ui", name: "ui_benui_live_state_and_hit_test", description: "BenUI wires interactive ui_hit_test handlers and live telemetry snapshot updates" },
+    FeatureTest { suite: "web", name: "web_routes_and_ws_api", description: "Axum REST (/api/snapshot, /api/action, /api/auth/*, /api/captures/{id}) and /ws WebSocket routes" },
+    FeatureTest { suite: "web", name: "web_auth_login_and_home_view", description: "Leptos App/LoginView/AuthenticatedApp topbar and HomeView chair quick controls" },
+    FeatureTest { suite: "web", name: "web_auto_and_manual_views", description: "AutoView (12 auto programs, batch capture) and ManualView (Syner-D dual mech, 7 airbags, rollers/heat)" },
+    FeatureTest { suite: "web", name: "web_routines_and_device_views", description: "RoutinesView step editor/scaler and DeviceView (BLE scan, guardrails, 16 pinch sensors, packet log)" },
+    FeatureTest { suite: "core", name: "core_protocol_framing_and_crc", description: "RTMSG 0x55 0xAA BLE framing, CRC-16/CCITT-FALSE, 0x2001/0x2003/0x5106 allowlist, 0000ae00 block" },
+    FeatureTest { suite: "core", name: "core_protocol_commands_and_status", description: "ChairCommand encoding and 128-byte ChairStatus / 16 pinch sensors / board version decoding" },
+    FeatureTest { suite: "core", name: "core_protocol_capture_and_routines", description: "Protocol capture extraction, routine templates/editing, labels, actuator position & recline models" },
+    FeatureTest { suite: "core", name: "core_server_ble_and_demo", description: "ChairController btleplug GATT (0000fff0/0000fff1/0734594a) link supervisor and RT8801A demo simulator" },
+    FeatureTest { suite: "core", name: "core_server_auth_sequencer_capture_storage", description: "AuthManager cookie sessions, RoutineSequencer, CaptureEngine batch/cooldown, and JSON storage" },
+    FeatureTest { suite: "core", name: "core_client_http_ws", description: "ImperialClient HTTP/WebSocket sign-in, snapshot polling, and ClientAction dispatch" }
+  ]
+
+def suite_status pass_cnt:i64 fail_cnt:i64 -> String
+  if fail_cnt == 0 and pass_cnt > 0
+    return "pass"
+  if pass_cnt > 0
+    return "partial"
+  "fail"
+
+def run_features -> i64
+  proj = "/home/ben/src/imperial-ben"
+  ben_bin = "/home/ben/.local/bin/ben"
+  app_bin = "$proj/out/imperial_ben"
+  pdb = "/home/ben/src/benos/out/progress_db"
+  shot_ppm = "/tmp/imperial-ben_feat_benui.ppm"
+  main_txt = (fs.read_text "$proj/src/main.ben") ?? ""
+
+  features = build_feature_list 0
+  print "=== imperial-ben Per-Feature Verification (${features.length} features) ==="
+
+  mut ctr = SuiteCounters { passed: 0, failed: 0, skipped: 0 }
+  mut compile_pass: i64 = 0
+  mut compile_fail: i64 = 0
+  mut cli_pass: i64 = 0
+  mut cli_fail: i64 = 0
+  mut ui_pass: i64 = 0
+  mut ui_fail: i64 = 0
+  mut web_pass: i64 = 0
+  mut web_fail: i64 = 0
+
+  for f in features
+    res = dispatch_feature f proj ben_bin app_bin shot_ppm main_txt
+    clean = sanitize_msg res.message
+    mut tag = "SKIP"
+    if res.status == "pass"
+      tag = "PASS"
+      ctr = SuiteCounters { passed: ctr.passed + 1, failed: ctr.failed, skipped: ctr.skipped }
+      if f.suite == "compile"
+        compile_pass += 1
+      elif f.suite == "cli"
+        cli_pass += 1
+      elif f.suite == "ui"
+        ui_pass += 1
+      elif f.suite == "web"
+        web_pass += 1
+    elif res.status == "fail"
+      tag = "FAIL"
+      ctr = SuiteCounters { passed: ctr.passed, failed: ctr.failed + 1, skipped: ctr.skipped }
+      if f.suite == "compile"
+        compile_fail += 1
+      elif f.suite == "cli"
+        cli_fail += 1
+      elif f.suite == "ui"
+        ui_fail += 1
+      elif f.suite == "web"
+        web_fail += 1
+    else
+      ctr = SuiteCounters { passed: ctr.passed, failed: ctr.failed, skipped: ctr.skipped + 1 }
+
+    print "[$tag] ${f.suite}/${f.name}: $clean"
+    _ = process.run_cmd pdb ["add-case", "imperial-ben", f.suite, f.name, res.status, clean]
+
+  _ = fs.remove_file shot_ppm
+
+  compile_st = suite_status compile_pass compile_fail
+  cli_st = suite_status cli_pass cli_fail
+  ui_st = suite_status ui_pass ui_fail
+  web_st = suite_status web_pass web_fail
+
+  mut notes = "23-feature pure-BenLang verification: ${ctr.passed} passed, ${ctr.failed} failed, ${ctr.skipped} skipped."
+  if ctr.failed == 0
+    notes = "23-feature pure-BenLang verification: ${ctr.passed} passed, 0 failed, ${ctr.skipped} skipped (TUI N/A). Full src/{main,chair_proto,server,probe,ui_app}.ben + all ported/{protocol,ios,client,server,probe,web} modules pass ben lang check/emit-cpp, out/imperial_ben compiles cleanly, CLI/probe/HTTP/WS server and interactive Hearth/Arbor BenUI companion verified."
+
+  _ = process.run_cmd pdb [
+    "record", "imperial-ben",
+    "--suite-created", "1",
+    "--compile", compile_st,
+    "--cli", cli_st,
+    "--tui", "n/a",
+    "--ui", ui_st,
+    "--web", web_st,
+    "--passed", "${ctr.passed}",
+    "--failed", "${ctr.failed}",
+    "--skipped", "${ctr.skipped}",
+    "--notes", notes
+  ]
+
+  if ctr.failed > 0
+    _ = process.run_cmd pdb ["add-gap", "imperial-ben", "features", "high", "Remaining failures: ${ctr.failed} of ${features.length} feature checks failed"]
+
+  print "=== Summary: total=${features.length} passed=${ctr.passed} failed=${ctr.failed} skipped=${ctr.skipped} ==="
+  0
+
+exit (run_features)

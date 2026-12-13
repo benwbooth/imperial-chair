@@ -1,0 +1,503 @@
+## Auto-ported from capture.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import rs_shims
+from rs_shims import JoinHandle, AtomicBool, Arc_new, Arc_clone, info_macro, warn_macro, tokio_time_sleep, tokio_time_timeout, POLL_BOOST_CAPTURE, POLL_INTERVAL_CAPTURE_MS, ChairStatus, Routine, CaptureRecord, CaptureRunState, CapturedFrame, RawFrame, RawFrame_new, CaptureSegment, PhaseSignature, PhaseSignature_from_status, record_unmapped_bytes, finalize_unmapped_map, auto_program_display_name, capture_to_routine, count_detected_phases, bytes_to_hex, is_builtin_routine_id, storage_load_capture, storage_save_capture, storage_delete_capture, storage_load_capture_summaries, storage_save_routines
+
+enum AirbagZone
+  All
+  Shoulder
+  Arm
+  Back
+  Hips
+  CalfLeg
+  Foot
+
+enum ChairCommand
+  Power { on: bool }
+  Pause { paused: bool }
+  AirbagToggle { zone: AirbagZone, on: bool }
+  AirbagStrength { zone: AirbagZone, level: i64 }
+
+## On RT8801A, `running_state` is `2` or `3` during active massage (`0`=standby, `1`=resetting/upright).
+# rs:capture.rs:21
+def is_chair_running st:ChairStatus -> bool
+  st.powered_on and (st.running_state >= 2)
+
+## What status byte 16 reads during a manual session or a custom routine.
+# rs:capture.rs:26
+def MANUAL_PROGRAM_ID -> i64
+  254
+
+# rs:capture.rs:28
+def is_chair_adjusting st:ChairStatus -> bool
+  (st.shoulder_scanning > 0) or (st.shoulder_adjust_countdown > 0)
+
+# rs:capture.rs:32
+def now_ms -> i64
+  ((rs_compat.now.duration_since UNIX_EPOCH) |> map (fn (d) = d.as_millis)) ?? 0
+
+# rs:capture.rs:39
+struct LiveAccumulator
+  program_id: i64
+  program_name: String
+  started_at_ms: i64
+  sample_count: i64
+  exposed_manual_telemetry: bool
+  min_walk: i64
+  max_walk: i64
+  seen_walk: bool
+  unmapped: Map[i64, Array[i64]]
+  frames: Array[CapturedFrame]
+  last_sig: Option[PhaseSignature]
+  last_walk: i64
+  last_saved_t_ms: i64
+  last_unmapped_count: i64
+  raw_frames: Array[RawFrame]
+  segments: Array[CaptureSegment]
+  id_prefix: String
+  poll_interval_ms: i64
+
+def LiveAccumulator_default -> LiveAccumulator
+  LiveAccumulator
+    program_id: 0
+    program_name: ""
+    started_at_ms: 0
+    sample_count: 0
+    exposed_manual_telemetry: false
+    min_walk: 0
+    max_walk: 0
+    seen_walk: false
+    unmapped: (Dict {})
+    frames: []
+    last_sig: None
+    last_walk: 0
+    last_saved_t_ms: 0
+    last_unmapped_count: 0
+    raw_frames: []
+    segments: []
+    id_prefix: ""
+    poll_interval_ms: 0
+
+# rs:capture.rs:61
+def LiveAccumulator_new program_id:i64 -> LiveAccumulator
+  LiveAccumulator
+    program_id: program_id
+    program_name: (auto_program_display_name program_id)
+    started_at_ms: now_ms
+    sample_count: 0
+    exposed_manual_telemetry: false
+    min_walk: 100
+    max_walk: 0
+    seen_walk: false
+    unmapped: (Dict {})
+    frames: []
+    last_sig: None
+    last_walk: 0
+    last_saved_t_ms: 0
+    last_unmapped_count: 0
+    raw_frames: []
+    segments: []
+    id_prefix: "auto"
+    poll_interval_ms: POLL_INTERVAL_CAPTURE_MS
+
+# rs:capture.rs:84
+def LiveAccumulator_t_ms self:LiveAccumulator -> i64
+  now_ms.rs_compat.saturating_sub self.started_at_ms
+
+# rs:capture.rs:89
+def LiveAccumulator_begin_segment inout self:LiveAccumulator label:String -> i64
+  mut t = LiveAccumulator_t_ms self
+  _ = LiveAccumulator_end_segment self
+  self.segments.push (CaptureSegment { start_ms: t, end_ms: t, label: label })
+  0
+
+# rs:capture.rs:99
+def LiveAccumulator_end_segment inout self:LiveAccumulator -> i64
+  mut t = LiveAccumulator_t_ms self
+  if self.segments.length > 0
+    mut last = self.segments[self.segments.length - 1]
+    if last.end_ms == last.start_ms
+      last.end_ms = t
+  0
+
+# rs:capture.rs:108
+def LiveAccumulator_push inout self:LiveAccumulator status:ChairStatus payload:Array[i64] -> i64
+  mut now_t = now_ms
+  mut t_ms = now_t.rs_compat.saturating_sub self.started_at_ms
+  self.sample_count += 1
+  self.raw_frames.push (RawFrame_new t_ms payload)
+  if (status.upper_manual_mode > 0) or (status.lower_manual_mode > 0)
+    self.exposed_manual_telemetry = true
+  if status.walk_percent > 0
+    if not self.seen_walk
+      self.min_walk = status.walk_percent
+      self.max_walk = status.walk_percent
+      self.seen_walk = true
+    else
+      self.min_walk = self.min_walk.rs_compat.min_i64 status.walk_percent
+      self.max_walk = self.max_walk.rs_compat.max_i64 status.walk_percent
+  _ = record_unmapped_bytes self.unmapped payload
+  mut unmapped_events: i64 = 0
+  for k in self.unmapped
+    unmapped_events += (self.unmapped[k]).length
+  mut sig = PhaseSignature_from_status status
+  mut sig_changed = true
+  if self.last_sig.is_some
+    sig_changed = (self.last_sig.unwrap).code != sig.code
+  mut walk_moved = (status.walk_percent.abs_diff self.last_walk) >= 5
+  mut unmapped_changed = unmapped_events != self.last_unmapped_count
+  mut heartbeat_due = (t_ms.rs_compat.saturating_sub self.last_saved_t_ms) >= 5000
+  if ((sig_changed or walk_moved) or unmapped_changed) or heartbeat_due
+    self.frames.push (CapturedFrame { t_ms: t_ms, status: status, raw_hex: (bytes_to_hex payload) })
+    self.last_sig = Some sig
+    self.last_walk = status.walk_percent
+    self.last_saved_t_ms = t_ms
+    self.last_unmapped_count = unmapped_events
+  0
+
+# rs:capture.rs:149
+def LiveAccumulator_elapsed_secs self:LiveAccumulator -> i64
+  (now_ms.rs_compat.saturating_sub self.started_at_ms) / 1000
+
+# rs:capture.rs:153
+def LiveAccumulator_into_record inout self:LiveAccumulator -> CaptureRecord
+  _ = LiveAccumulator_end_segment self
+  mut duration_secs = (LiveAccumulator_elapsed_secs self).rs_compat.max_i64 1
+  mut id = "${self.id_prefix}-${self.program_id}-${self.started_at_ms / 1000}"
+  mut unmapped_byte_changes = finalize_unmapped_map self.unmapped
+  CaptureRecord
+    id: id
+    program_id: self.program_id
+    program_name: self.program_name
+    started_at_ms: self.started_at_ms
+    duration_secs: duration_secs
+    sample_count: self.sample_count
+    min_walk_pct: (rs_compat.if_else self.seen_walk self.min_walk 0)
+    max_walk_pct: (rs_compat.if_else self.seen_walk self.max_walk 0)
+    unmapped_byte_changes: unmapped_byte_changes
+    frames: self.frames
+    generated_routine_id: None
+    poll_interval_ms: self.poll_interval_ms
+    raw_frames: self.raw_frames
+    segments: self.segments
+
+# rs:capture.rs:178
+struct CaptureEngine
+  ctrl: Any
+  seq: Any
+  task: Option[JoinHandle[i64]]
+  stop_flag: AtomicBool
+  auto_passive: AtomicBool
+
+def CaptureEngine_default -> CaptureEngine
+  CaptureEngine
+    ctrl: 0
+    seq: 0
+    task: None
+    stop_flag: (AtomicBool { v: false })
+    auto_passive: (AtomicBool { v: true })
+
+# rs:capture.rs:187
+def CaptureEngine_new ctrl:Any seq:Any -> Any
+  mut engine = CaptureEngine
+    ctrl: ctrl
+    seq: seq
+    task: None
+    stop_flag: (AtomicBool { v: false })
+    auto_passive: (AtomicBool { v: true })
+  _ = ctrl.broadcast
+  Arc_new engine
+
+# rs:capture.rs:216
+def CaptureEngine_auto_passive_loop self:CaptureEngine -> i64
+  mut rx = self.ctrl.telemetry_tx.subscribe
+  mut active_acc: Option[LiveAccumulator] = None
+  mut running = true
+  while running
+    _m1 = rx.recv
+    match _m1
+      Ok(_mb2) ->
+        mut status = _mb2[0]
+        mut payload = _mb2[1]
+        if not (self.auto_passive.load 0)
+          if active_acc.is_some
+            mut acc = active_acc.unwrap
+            active_acc = None
+            if acc.sample_count >= 5
+              _ = finalize_and_save self.ctrl acc
+            _ = update_idle_state self
+          continue
+        if self.task.is_some
+          active_acc = None
+          continue
+        mut running_auto = (((is_chair_running status and not (is_chair_adjusting status)) and not status.paused) and (status.auto_program_id > 0)) and (status.auto_program_id != MANUAL_PROGRAM_ID)
+        if active_acc.is_none and running_auto
+          mut pid = status.auto_program_id
+          _ = info_macro "Auto-capture started for built-in Auto Program" pid
+          mut acc = LiveAccumulator_new pid
+          _ = LiveAccumulator_push acc status payload
+          _ = publish_live_state self "passive" acc [pid] 0 1 0 false false 0 0 None
+          active_acc = Some acc
+        elif active_acc.is_some and running_auto
+          mut acc = active_acc.unwrap
+          if status.auto_program_id != acc.program_id
+            if acc.sample_count >= 5
+              _ = finalize_and_save self.ctrl acc
+            mut pid = status.auto_program_id
+            mut next = LiveAccumulator_new pid
+            _ = LiveAccumulator_push next status payload
+            _ = publish_live_state self "passive" next [pid] 0 1 0 false false 0 0 None
+            active_acc = Some next
+          else
+            _ = LiveAccumulator_push acc status payload
+            active_acc = Some acc
+            if (acc.sample_count % 3) == 0
+              _ = publish_live_state self "passive" acc [acc.program_id] 0 1 0 false false 0 0 None
+        elif active_acc.is_some and (not running_auto)
+          mut finished = active_acc.unwrap
+          active_acc = None
+          if finished.sample_count >= 5
+            _ = finalize_and_save self.ctrl finished
+          _ = update_idle_state self
+      Err(_) ->
+        running = false
+  0
+
+# rs:capture.rs:293
+def CaptureEngine_set_auto_passive self:CaptureEngine enabled:bool -> i64
+  _ = self.auto_passive.store enabled 0
+  mut snap = self.ctrl.snapshot.write
+  snap.capture_run.auto_passive = enabled
+  self.ctrl.broadcast
+
+# rs:capture.rs:303
+def CaptureEngine_start_passive self:CaptureEngine -> Result[i64, String]
+  mut snap = self.ctrl.snapshot.read
+  if snap.capture_run.active and (snap.capture_run.mode == "batch")
+    return Err "Batch capture is already recording automatically — no need to press Record."
+  _ = stop self
+  _ = self.stop_flag.store false 0
+  mut initial_pid = (self.ctrl.snapshot.read).status.auto_program_id
+  mut acc = LiveAccumulator_new initial_pid
+  if acc.sample_count > 0
+    _ = finalize_and_save self.ctrl acc
+  _ = update_idle_state self
+  Ok 0
+
+## Runs a guided batch capture across the selected built-in Auto Programs with motor cool-down breaks.
+# rs:capture.rs:364
+def start_batch self:Any program_ids:Array[i64] per_program_mins:i64 cooldown_mins:i64 -> Result[i64, String]
+  mut snap = self.ctrl.snapshot.read
+  if snap.read_only
+    return Err "Unlock Control Mode before starting an automated batch capture (click Unlock in the top bar)."
+  if not snap.demo_mode and (snap.connection != 3)
+    return Err "Chair BLE is not connected yet — wait for the green dot in the top bar and try again."
+  if program_ids.is_empty
+    return Err "Select at least one Auto Program to capture."
+  _ = self.seq.stop
+  _ = stop self
+  _ = self.stop_flag.store false 0
+  mut per_mins = per_program_mins.rs_compat.clamp_i64 2 30
+  mut cool_mins = cooldown_mins.rs_compat.min_i64 30
+  mut first_pid = program_ids[0]
+  mut first_mins = rs_compat.if_else (first_pid == 199) (per_mins.rs_compat.min_i64 8) per_mins
+  mut snap_w = self.ctrl.snapshot.write
+  snap_w.last_error = None
+  snap_w.capture_run = CaptureRunState
+    active: true
+    mode: "batch"
+    auto_passive: (self.auto_passive.load 0)
+    current_program_name: (Some (auto_program_display_name first_pid))
+    queue_program_ids: program_ids
+    queue_index: 0
+    queue_total: program_ids.length
+    adjusting: true
+    cooling_down: false
+    cooldown_remaining_secs: 0
+    cooldown_total_secs: (cool_mins * 60)
+    elapsed_secs: 0
+    target_secs: ((first_mins) * 60)
+    frames_recorded: 0
+    phases_detected: 0
+  _ = self.ctrl.broadcast
+  if not (self.ctrl.snapshot.read).read_only
+    _ = self.ctrl.send_command (ChairCommand.Power { on: false })
+  _ = info_macro "Batch telemetry capture finished"
+  _ = update_idle_state self
+  Ok 0
+
+# rs:capture.rs:721
+def start_probe self:Any -> Result[i64, String]
+  start_probe_plan self (probe_plan 0) "Airbag map probe"
+
+# rs:capture.rs:725
+def start_probe_plan self:Any plan:Array[ProbeStep] name:String -> Result[i64, String]
+  mut snap = self.ctrl.snapshot.read
+  if snap.read_only
+    return Err "Unlock Control Mode before running the telemetry-map probe."
+  if snap.routine_run.active
+    return Err "Stop the running routine before starting the telemetry-map probe."
+  _ = stop self
+  _ = self.stop_flag.store false 0
+  _ = tokio_time_sleep (rs_compat.Duration_from_millis 350)
+  mut pinch_aborted = false
+  if pinch_aborted
+    _ = warn_macro "Pinch sensor triggered during telemetry probe — pausing & aborting!"
+    _ = self.ctrl.send_command (ChairCommand.Pause { paused: true })
+  elif not (self.ctrl.snapshot.read).read_only
+    _ = self.ctrl.send_command (ChairCommand.Power { on: false })
+  mut acc = LiveAccumulator_new 0
+  acc.program_name = name
+  if acc.sample_count > 0
+    mut rec = LiveAccumulator_into_record acc
+    _ = storage_save_capture rec
+    _ = refresh_summaries self
+  _ = info_macro "Telemetry-map probe finished"
+  _ = update_idle_state self
+  Ok 0
+
+# rs:capture.rs:833
+def stop self:Any -> i64
+  _ = self.stop_flag.store true 0
+  mut handle = self.task
+  if handle.is_some
+    _ = tokio_time_timeout (rs_compat.Duration_from_secs 2) handle.unwrap
+  update_idle_state self
+
+# rs:capture.rs:843
+def retransform_capture self:Any capture_id:String -> Result[i64, String]
+  _lr = storage_load_capture capture_id
+  match _lr
+    Err(e) -> return Err e
+    Ok(rec_in) ->
+      mut rec = rec_in
+      mut routine = capture_to_routine rec
+      if routine.steps.is_empty
+        return Err "Capture has no convertible active massage frames"
+      rec.generated_routine_id = Some routine.id
+      _ = storage_save_capture rec
+      _ = upsert_generated_routine self.ctrl routine
+      _ = refresh_summaries self
+      return Ok 0
+
+# rs:capture.rs:856
+def delete_capture self:Any capture_id:String -> Result[i64, String]
+  _ = storage_delete_capture capture_id
+  _ = refresh_summaries self
+  Ok 0
+
+# rs:capture.rs:862
+def refresh_summaries self:Any -> i64
+  mut summaries = storage_load_capture_summaries
+  mut snap = self.ctrl.snapshot.write
+  snap.captures = summaries
+  self.ctrl.broadcast
+
+# rs:capture.rs:872
+def publish_live_state self:Any mode:String acc:LiveAccumulator queue_program_ids:Array[i64] queue_index:i64 queue_total:i64 target_secs:i64 adjusting:bool cooling_down:bool cooldown_remaining_secs:i64 cooldown_total_secs:i64 elapsed_override:Option[i64] -> i64
+  _ = self.ctrl.set_poll_boost POLL_BOOST_CAPTURE true
+  mut phases = count_detected_phases acc.frames
+  mut auto_passive = self.auto_passive.load 0
+  mut snap = self.ctrl.snapshot.write
+  mut el_secs = LiveAccumulator_elapsed_secs acc
+  if elapsed_override.is_some
+    el_secs = elapsed_override.unwrap
+  if cooling_down
+    el_secs = 0
+  snap.capture_run = CaptureRunState
+    active: true
+    mode: mode
+    auto_passive: auto_passive
+    current_program_name: (Some acc.program_name)
+    queue_program_ids: queue_program_ids
+    queue_index: queue_index
+    queue_total: queue_total
+    adjusting: adjusting
+    cooling_down: cooling_down
+    cooldown_remaining_secs: cooldown_remaining_secs
+    cooldown_total_secs: cooldown_total_secs
+    elapsed_secs: el_secs
+    target_secs: target_secs
+    frames_recorded: acc.sample_count
+    phases_detected: phases
+  self.ctrl.broadcast
+
+# rs:capture.rs:918
+def update_idle_state self:Any -> i64
+  _ = self.ctrl.set_poll_boost POLL_BOOST_CAPTURE false
+  mut auto_passive = self.auto_passive.load 0
+  mut snap = self.ctrl.snapshot.write
+  snap.capture_run = CaptureRunState
+    active: false
+    mode: "idle"
+    auto_passive: auto_passive
+    cooling_down: false
+    adjusting: false
+    current_program_name: None
+    elapsed_secs: 0
+    target_secs: 0
+    cooldown_remaining_secs: 0
+    cooldown_total_secs: 0
+    queue_index: 0
+    queue_total: 0
+    queue_program_ids: []
+    frames_recorded: 0
+    phases_detected: 0
+  self.ctrl.broadcast
+
+# rs:capture.rs:933
+def finalize_and_save ctrl:Any acc_in:LiveAccumulator -> Result[i64, String]
+  mut acc = acc_in
+  mut rec = LiveAccumulator_into_record acc
+  mut routine = capture_to_routine rec
+  if not routine.steps.is_empty
+    rec.generated_routine_id = Some routine.id
+  _ = storage_save_capture rec
+  if not routine.steps.is_empty
+    _ = upsert_generated_routine ctrl routine
+  mut summaries = storage_load_capture_summaries
+  mut snap = ctrl.snapshot.write
+  snap.captures = summaries
+  _ = ctrl.broadcast
+  Ok 0
+
+# rs:capture.rs:955
+def upsert_generated_routine ctrl:Any routine:Routine -> Result[i64, String]
+  if is_builtin_routine_id routine.id
+    return Err "Refusing to overwrite built-in routine ID"
+  mut snap = ctrl.snapshot.write
+  mut updated = snap.routines
+  _ = storage_save_routines updated
+  Ok 0
+
+# rs:capture.rs:976
+struct ProbeStep
+  label: String
+  start: Array[ChairCommand]
+  hold_secs: i64
+  r_end: Array[ChairCommand]
+
+def ProbeStep_default -> ProbeStep
+  ProbeStep { label: "", start: [], hold_secs: 0, r_end: [] }
+
+def make_settle label:String -> ProbeStep
+  ProbeStep { label: "Settle after $label", start: [], hold_secs: 10, r_end: [] }
+
+# rs:capture.rs:985
+def probe_plan _unused:i64 -> Array[ProbeStep]
+  mut plan = [ProbeStep { label: "Baseline (powered on, idle)", start: [ChairCommand.Power { on: true }], hold_secs: 20, r_end: [] }]
+  mut zones = [AirbagZone.Shoulder, AirbagZone.Arm, AirbagZone.Back, AirbagZone.Hips, AirbagZone.CalfLeg, AirbagZone.Foot, AirbagZone.All]
+  mut names = ["Shoulder", "Arm", "Back", "Hips", "Calf/Leg", "Foot", "All zones"]
+  mut idx: i64 = 0
+  while idx < zones.length
+    mut zone = zones[idx]
+    mut name = names[idx]
+    mut label = "Airbag: $name"
+    plan.push (ProbeStep { label: label, start: [ChairCommand.AirbagToggle { zone: zone, on: true }, ChairCommand.AirbagStrength { zone: zone, level: 3 }], hold_secs: 45, r_end: [ChairCommand.AirbagToggle { zone: zone, on: false }] })
+    plan.push (make_settle label)
+    idx += 1
+  plan

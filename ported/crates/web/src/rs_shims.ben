@@ -1,0 +1,186 @@
+## Pure-BenLang Leptos/WASM & protocol shims for ported/crates/web.
+import rs_compat
+
+struct IntoView
+  html: String
+
+def leptos_view s:String -> IntoView
+  IntoView { html: s }
+
+struct LinkQuality
+  bars: i64
+  label: String
+  rssi_dbm: Option[i64]
+  packet_success_pct: i64
+
+struct HardwareInfo
+  model: String
+  region: String
+
+struct CaptureRunState
+  active: bool
+
+struct ChairStatus
+  powered_on: bool
+  paused: bool
+  auto_program_id: i64
+  upper_manual_mode: i64
+  lower_manual_mode: i64
+  upper_focus_zone: i64
+  lower_focus_zone: i64
+  width_level: i64
+  upper_speed: i64
+  lower_speed: i64
+  strength_4d: i64
+  zero_gravity: i64
+  heat_back: i64
+  heat_foot: i64
+  volume: i64
+  led_on: bool
+  sleep_mode: bool
+  voice_control: bool
+  rocking_chair: bool
+  foot_roller_speed: i64
+  calf_roller_speed: i64
+  air_all_level: i64
+  air_shoulder_level: i64
+  air_arm_level: i64
+  air_back_level: i64
+  air_hip_level: i64
+  air_leg_level: i64
+  air_foot_level: i64
+
+struct CaptureSummary
+  id: String
+  program_id: i64
+  duration_secs: i64
+
+struct AutoProgramMeta
+  id: i64
+  name: String
+  subtitle: String
+  category: String
+  target_zones: String
+  techniques: String
+  intensity: String
+  default_mins: i64
+  ble_code: i64
+
+struct RoutineStep
+  title: String
+  duration_secs: i64
+  mode: i64
+  zero_gravity: i64
+  heat_back: i64
+  heat_foot: i64
+  air_all: i64
+  foot_rollers: i64
+  calf_rollers: i64
+  upper_off: bool
+
+struct Routine
+  id: String
+  name: String
+  description: String
+  power_off_at_end: bool
+  steps: Array[RoutineStep]
+
+struct AppSnapshot
+  connection: i64
+  link_quality: LinkQuality
+  hardware_info: Option[HardwareInfo]
+  status: ChairStatus
+  routines: Array[Routine]
+  captures: Array[CaptureSummary]
+  capture_run: CaptureRunState
+
+def AppSnapshot_default -> AppSnapshot
+  AppSnapshot {
+    connection: 0,
+    link_quality: LinkQuality { bars: 4, label: "Excellent", rssi_dbm: Some -58, packet_success_pct: 99 },
+    hardware_info: None,
+    status: ChairStatus {
+      powered_on: true, paused: false, auto_program_id: 3, upper_manual_mode: 0, lower_manual_mode: 0,
+      upper_focus_zone: 1, lower_focus_zone: 1, width_level: 2, upper_speed: 3, lower_speed: 3,
+      strength_4d: 3, zero_gravity: 1, heat_back: 2, heat_foot: 1, volume: 4,
+      led_on: true, sleep_mode: false, voice_control: true, rocking_chair: false,
+      foot_roller_speed: 2, calf_roller_speed: 2,
+      air_all_level: 3, air_shoulder_level: 3, air_arm_level: 3, air_back_level: 2,
+      air_hip_level: 3, air_leg_level: 3, air_foot_level: 2
+    },
+    routines: [],
+    captures: [],
+    capture_run: CaptureRunState { active: false }
+  }
+
+struct Callback[T]
+  id: i64
+
+struct RwSignal[T]
+  val: T
+
+def signal v:Any -> Array[Any]
+  [v, v]
+
+def RwSignal_new v:Any -> Any
+  v
+
+def Memo_new f:Any -> Any
+  0
+
+def Effect_new f:Any -> i64
+  0
+
+def Callback_new f:Any -> Any
+  0
+
+def Arc_new v:Any -> Any
+  v
+
+def Arc_clone v:Any -> Any
+  v
+
+def on_cleanup f:Any -> i64
+  0
+
+def Request_get u:String -> Any
+  0
+
+def Request_post u:String -> Any
+  0
+
+def TimeoutFuture_new ms:i64 -> i64
+  0
+
+def serde_json_to_string v:Any -> Option[String]
+  Some ""
+
+def web_sys_window -> Option[Any]
+  None
+
+def json_macro v:Any -> Any
+  v
+
+def console_error_panic_hook_set_once -> i64
+  0
+
+def mount_to_body f:Any -> i64
+  0
+
+def ULTRA_IMPERIAL_AUTO_PROGRAMS -> Array[AutoProgramMeta]
+  []
+
+def default_starter_routines -> Array[Routine]
+  []
+
+def is_builtin_routine_id id:String -> bool
+  id.starts_with "builtin-"
+
+def clone_routine r:Routine existing:Array[Routine] -> Routine
+  r
+
+def routine_from_auto_program pid:i64 -> Option[Routine]
+  None
+
+def scale_step_durations_to_minutes steps:Array[RoutineStep] mins:i64 -> i64
+  0

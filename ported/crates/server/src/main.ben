@@ -1,0 +1,89 @@
+## Auto-ported from main.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import rs_shims
+from rs_shims import tracing_subscriber_fmt, tracing_subscriber_EnvFilter_try_from_default_env, storage_init_data_dir, storage_load_routines, storage_load_capture_summaries, storage_routines_file_path, ChairController_new, RoutineSequencer_new, CaptureEngine_new, Arc_new, AuthManager_new, AppState, build_router, info_macro, warn_macro, tokio_net_TcpListener_bind, axum_serve
+
+# mod auth
+# mod ble
+# mod capture
+# mod demo
+# mod routes
+# mod sequencer
+# mod storage
+# use auth::AuthManager
+# use ble::ChairController
+# use capture::CaptureEngine
+# use clap::Parser
+# use routes::{build_router,AppState}
+# use sequencer::RoutineSequencer
+# use std::net::SocketAddr
+# use std::path::PathBuf
+# use std::sync::Arc
+# use tracing::{info,warn}
+# rs:main.rs:25
+struct Args
+  bind: String
+  port: i64
+  mac: Option[String]
+  read_only: bool
+  control: bool
+  demo: bool
+  static_dir: Path
+  data_dir: Option[Path]
+  username: String
+  password: String
+  no_auth: bool
+
+def Args_default -> Args
+  Args
+    bind: ""
+    port: 0
+    mac: None
+    read_only: false
+    control: false
+    demo: false
+    static_dir: ""
+    data_dir: None
+    username: ""
+    password: ""
+    no_auth: false
+
+# rs:main.rs:72
+def Args_parse -> Args
+  Args_default
+
+# rs:main.rs:72
+def main -> i64
+  mut args = Args_parse
+  mut read_only = rs_compat.if_else args.control false args.read_only
+  storage_init_data_dir args.data_dir
+  mut routines = storage_load_routines
+  mut captures = storage_load_capture_summaries
+  mut ctrl = ChairController_new args.demo read_only routines captures
+  ctrl.spawn_link_supervisor
+  mut seq = RoutineSequencer_new ctrl
+  mut cap = CaptureEngine_new ctrl seq
+  _if0 = args.mac
+  if _if0.is_some
+    mut mac = _if0.unwrap
+    mut mac = mac.trim
+    if not mac.is_empty
+      mut ctrl_bg = ctrl
+      rs_compat.if_else (ctrl_bg.connect mac.is_some) (warn_macro "Auto-connect to {mac} failed: {e}") 0
+  mut auth = Arc_new (AuthManager_new args.username (rs_compat.if_else args.no_auth None (Some args.password)))
+  mut state = AppState
+    ctrl: ctrl
+    seq: seq
+    cap: cap
+    auth: auth
+  mut app = build_router state args.static_dir
+  mut addr = "${args.bind}:${args.port}".parse.expect "Invalid bind address/port"
+  info_macro "Infinity Ultra Imperial Controller starting on http://{addr}"
+  info_macro "Auth: {} | Safety mode: {} | Demo: {} | Static dir: {} | Data file: {}" (match_expr (await auth.configured_username)) (rs_compat.if_else read_only "READ-ONLY (unlock in UI to send commands)" "CONTROL ENABLED") args.demo args.static_dir.display storage_routines_file_path.display
+  mut listener = (await tokio_net_TcpListener_bind addr).expect "Failed to bind TCP listener"
+  (await axum_serve listener app).expect "Server error"
+

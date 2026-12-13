@@ -1,0 +1,206 @@
+## Auto-ported from chair.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## What every probe needs from the outside world, and the few steps they all share.
+## 
+## Everything a probe does to the chair goes through [`Chair`]. The real one talks to
+## imperial-server (see `main.rs`); the tests drive the same code with a simulated chair and
+## clock.
+# use imperial_protocol::{AppSnapshot,BleConnectionState,ChairCommand,ChairStatus,ClientAction}
+## With nobody in the chair the body scan times out after about 110 s.
+# rs:chair.rs:10
+def SCAN_LIMIT_S -> f64
+  330.0
+## Why a run stops before its plan is done.
+# rs:chair.rs:14
+enum Stop
+  Abort { why: String, hands_off: bool }
+  Outside
+
+# type Res = Result[T, Stop]
+# rs:chair.rs:24
+def abort why:String -> Res[T]
+  Err (Stop.Abort { why: why, hands_off: false })
+
+# rs:chair.rs:28
+def hands_off why:String -> Res[T]
+  Err (Stop.Abort { why: why, hands_off: true })
+
+## What an unattended run reads from one snapshot of the server.
+# rs:chair.rs:34
+struct View
+  connected: bool
+  rx_frames: i64
+  powered_on: bool
+  running_state: i64
+  program: i64
+  paused: bool
+  scanning: i64
+  adjust_countdown: i64
+  remain_s: i64
+  elapsed_s: i64
+  pinch: bool
+  recording: bool
+  routine: bool
+  upper_track: i64
+  lower_track: i64
+  backrest: i64
+  legrest: i64
+
+def View_default -> View
+  View
+    connected: false
+    rx_frames: 0
+    powered_on: false
+    running_state: 0
+    program: 0
+    paused: false
+    scanning: 0
+    adjust_countdown: 0
+    remain_s: 0
+    elapsed_s: 0
+    pinch: false
+    recording: false
+    routine: false
+    upper_track: 0
+    lower_track: 0
+    backrest: 0
+    legrest: 0
+
+# --- impl View (From[AppSnapshot]) (rs:chair.rs:59) ---
+# rs:chair.rs:60
+def View_from s:AppSnapshot -> View
+  mut st = s.status
+  View
+    connected: (s.connection == BleConnectionState.Connected)
+    rx_frames: s.link_quality.rx_frames
+    powered_on: st.powered_on
+    running_state: st.running_state
+    program: st.auto_program_id
+    paused: st.paused
+    scanning: st.shoulder_scanning
+    adjust_countdown: st.shoulder_adjust_countdown
+    remain_s: st.remain_seconds
+    elapsed_s: st.elapsed_seconds
+    pinch: st.pinch.any_triggered
+    recording: s.capture_run.active
+    routine: s.routine_run.active
+    upper_track: st.mechs.upper_track
+    lower_track: st.mechs.lower_track
+    backrest: st.mechs.backrest
+    legrest: st.mechs.legrest
+
+## What a probe needs from the outside world.
+# trait Chair (rs:chair.rs:85)
+## Press a key on the chair and give it the usual 0.45 s before the next one.
+# rs:chair.rs:107
+def send inout c:Chair command:ChairCommand -> Res[i64]
+  c.act (ClientAction.SendCommand { command: command })?
+  c.sleep 0.45
+
+# rs:chair.rs:112
+def check_pinch v:View -> Res[i64]
+  if v.pinch
+    return hands_off "a pinch sensor triggered"
+  Ok 
+
+## The server connected to the chair, with frames arriving.
+# rs:chair.rs:120
+def wait_connected inout c:Chair wait_s:f64 -> Res[View]
+  mut t0 = c.now
+  while true
+    mut v = c.view?
+    if v.connected and (v.rx_frames > 3)
+      return Ok v
+    if (c.now - t0) >= wait_s
+      return abort "the server did not get its Bluetooth link to the chair back"
+    c.sleep 3.0?
+
+## The chair connected and fully off. After a power-off it reports state 1 while it returns
+## upright, which is waited for; state 2 or 3 means someone switched it on.
+# rs:chair.rs:136
+def wait_off inout c:Chair wait_s:f64 -> Res[View]
+  mut t0 = c.now
+  while true
+    mut v = wait_connected c 600.0?
+    if not v.powered_on
+      return Ok v
+    check_pinch v?
+    if v.running_state >= 2
+      return hands_off "the chair is on although this run left it off: someone may be using it"
+    if (c.now - t0) > wait_s
+      return abort "the chair did not finish switching off within $wait_s s"
+    c.sleep 3.0?
+
+## Body scan: nobody is in the chair, so it times out after about 110 s. The adjust prompt
+## that follows is skipped. True once the program itself is running.
+# rs:chair.rs:156
+def wait_scan inout c:Chair pid:i64 -> Res[bool]
+  mut t0 = c.now
+  mut last_skip = f64.NEG_INFINITY
+  while (c.now - t0) < SCAN_LIMIT_S
+    mut v = c.view?
+    check_pinch v?
+    mut wall = c.now - t0
+    if ((v.adjust_countdown > 0) and (wall >= 6.0)) and ((c.now - last_skip) >= 8.0)
+      send c ChairCommand.SkipShoulderAdjust?
+      last_skip = c.now
+    if (((((wall >= 6.0) and (v.running_state >= 2)) and not v.paused) and (v.scanning == 0)) and (v.adjust_countdown == 0)) and (v.program == pid)
+      return Ok true
+    if (wall >= 20.0) and not v.powered_on
+      return Ok false
+    c.sleep 1.0?
+  Ok false
+
+## A snapshot that reads back as `v`, for simulated chairs.
+# rs:chair.rs:182
+def snapshot_of v:View -> AppSnapshot
+  mut s = AppSnapshot_default
+  s.connection = rs_compat.if_else v.connected BleConnectionState.Connected BleConnectionState.Disconnected
+  s.link_quality.rx_frames = v.rx_frames
+  s.status.powered_on = v.powered_on
+  s.status.running_state = v.running_state
+  s.status.auto_program_id = v.program
+  s.status.paused = v.paused
+  s.status.shoulder_scanning = v.scanning
+  s.status.shoulder_adjust_countdown = v.adjust_countdown
+  s.status.remain_seconds = v.remain_s
+  s.status.elapsed_seconds = v.elapsed_s
+  s.status.pinch.back = v.pinch
+  s.capture_run.active = v.recording
+  s.routine_run.active = v.routine
+  s.status.mechs.upper_track = v.upper_track
+  s.status.mechs.lower_track = v.lower_track
+  s.status.mechs.backrest = v.backrest
+  s.status.mechs.legrest = v.legrest
+  s
+
+# --- mod tests (rs:chair.rs:205) ---
+# use super::*
+# rs:chair.rs:209
+def a_view_survives_the_round_trip_through_a_snapshot -> i64
+  mut v = View
+    connected: true
+    rx_frames: 9
+    powered_on: true
+    running_state: 3
+    program: 7
+    paused: true
+    scanning: 2
+    adjust_countdown: 4
+    remain_s: 1234
+    elapsed_s: 56
+    pinch: true
+    recording: true
+    routine: true
+    upper_track: 150
+    lower_track: 40
+    backrest: 70
+    legrest: 200
+  assert_eq_macro (View_from (snapshot_of v)) v
+  assert_eq_macro (View_from (snapshot_of View_default)) View_default
+

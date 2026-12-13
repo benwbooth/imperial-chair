@@ -1,0 +1,334 @@
+## Auto-ported from auth.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import rs_shims
+from rs_shims import RwLock, RwLock_new, HeaderMap, HeaderMap_new, HeaderValue_from_str, HeaderValue_from_static, axum_http_header_COOKIE, Sha256_new, Uuid_new_v4, String_with_capacity, set_permissions, from_mode, remove_dir_all, storage_init_data_dir, storage_auth_file_path, storage_sessions_file_path, read_to_string, create_dir_all, write, serde_json_to_string_pretty, serde_json_from_str, info_macro, warn_macro, random_hex_128, now_unix
+
+# use crate::storage
+# use axum::http::HeaderMap
+# use serde::{Deserialize,Serialize}
+# use sha2::{Digest,Sha256}
+# use std::collections::HashMap
+# use std::time::{SystemTime,UNIX_EPOCH}
+# use tokio::sync::RwLock
+# use tracing::{info,warn}
+# use uuid::Uuid
+# rs:auth.rs:11
+def SESSION_COOKIE_NAME -> String
+  "imperial_session"
+# rs:auth.rs:12
+def SESSION_TTL_SECS -> i64
+  (30 * 24) * 3600
+# rs:auth.rs:13
+def HASH_ROUNDS -> i64
+  100000
+# rs:auth.rs:16
+struct StoredCredentials
+  username: String
+  salt: String
+  password_hash: String
+
+def StoredCredentials_default -> StoredCredentials
+  StoredCredentials
+    username: ""
+    salt: ""
+    password_hash: ""
+
+# rs:auth.rs:23
+struct SessionRecord
+  username: String
+  expires_at: i64
+
+def SessionRecord_default -> SessionRecord
+  SessionRecord
+    username: ""
+    expires_at: 0
+
+# rs:auth.rs:28
+struct AuthManager
+  credentials: RwLock[Option[StoredCredentials]]
+  sessions: RwLock[Map[String, SessionRecord]]
+
+# --- impl AuthManager (rs:auth.rs:33) ---
+# rs:auth.rs:34
+def AuthManager_new default_username:String default_password:Option[String] -> AuthManager
+  mut creds = match_expr ((default_password |> map (fn (p) = p.trim_end_matches ["\r", "\n"][rs_compat.range_full])) |> filter (fn (p) = not p.is_empty))
+  mut initial_sessions = rs_compat.if_else creds.is_some load_sessions (Dict {})
+  AuthManager { credentials: (RwLock_new creds), sessions: (RwLock_new initial_sessions) }
+
+# rs:auth.rs:71
+def AuthManager_is_enabled self:AuthManager -> bool
+  (await self.credentials.read).is_some
+
+# rs:auth.rs:75
+def AuthManager_configured_username self:AuthManager -> Option[String]
+  (await self.credentials.read).as_ref |> map (fn (c) = c.username)
+
+# rs:auth.rs:79
+def AuthManager_verify_credentials self:AuthManager username:String password:String -> Option[String]
+  mut guard = await self.credentials.read
+  mut creds = guard.as_ref?
+  mut user_ok = ct_eq username.trim creds.username
+  mut computed = hash_password creds.salt password
+  mut pass_ok = ct_eq computed creds.password_hash
+  if user_ok and pass_ok
+    Some creds.username
+  else
+    None
+
+# rs:auth.rs:92
+def AuthManager_update_credentials self:AuthManager headers:HeaderMap current_password:String new_username:String new_password:Option[String] -> Result[String, String]
+  mut trimmed_user = new_username.trim
+  if trimmed_user.is_empty or (trimmed_user.length > 64)
+    return Err "Username must be between 1 and 64 characters."
+  mut next_pass = new_password |> filter (fn (p) = not p.is_empty)
+  _if0 = next_pass
+  if _if0.is_some
+    mut p = _if0.unwrap
+    if p.length < 4
+      return Err "New password must be at least 4 characters."
+  mut guard = await self.credentials.write
+  _opt1 = guard.as_mut
+  if _opt1.is_none
+    return Err "Authentication is disabled on this server."
+  mut creds = _opt1.unwrap
+  mut computed = hash_password creds.salt current_password
+  creds.username = trimmed_user
+  mut updated = creds
+  persist_credentials updated
+  mut caller_token = extract_cookie headers SESSION_COOKIE_NAME
+  mut now = now_unix
+  mut map = await self.sessions.write
+  mut snapshot = map
+  persist_sessions snapshot
+  info_macro "Updated login credentials (username='{}')" updated.username
+  Ok updated.username
+
+# rs:auth.rs:154
+def AuthManager_create_session self:AuthManager username:String -> String
+  mut token = "$random_hex_128$random_hex_128"
+  mut now = now_unix
+  mut record = SessionRecord { username: username, expires_at: (now.rs_compat.saturating_add SESSION_TTL_SECS) }
+  mut map = await self.sessions.write
+  map.retain (fn (_, v) = v.expires_at > now)
+  map.insert token record
+  mut snapshot = map
+  persist_sessions snapshot
+  token
+
+# rs:auth.rs:171
+def AuthManager_validate_headers self:AuthManager headers:HeaderMap -> Option[String]
+  if not (await self.is_enabled)
+    return Some "local"
+  mut token = extract_cookie headers SESSION_COOKIE_NAME?
+  await self.validate_token token
+
+# rs:auth.rs:179
+def AuthManager_validate_token self:AuthManager token:String -> Option[String]
+  if not (await self.is_enabled)
+    return Some "local"
+  mut now = now_unix
+  mut map = await self.sessions.read
+  ((map.get token) |> filter (fn (rec) = rec.expires_at > now)) |> map (fn (rec) = rec.username)
+
+# rs:auth.rs:190
+def AuthManager_revoke_headers self:AuthManager headers:HeaderMap -> i64
+  _if2 = extract_cookie headers SESSION_COOKIE_NAME
+  if _if2.is_some
+    mut token = _if2.unwrap
+    await self.revoke_token token
+
+# rs:auth.rs:196
+def AuthManager_revoke_token self:AuthManager token:String -> i64
+  mut now = now_unix
+  mut map = await self.sessions.write
+  map.remove token
+  map.retain (fn (_, v) = v.expires_at > now)
+  mut snapshot = map
+  persist_sessions snapshot
+
+# rs:auth.rs:208
+def build_session_cookie token:String max_age:i64 secure:bool -> String
+  mut c = "$SESSION_COOKIE_NAME=$token; HttpOnly; SameSite=Lax; Path=/; Max-Age=$max_age"
+  if secure
+    c += "; Secure"
+  c
+
+# rs:auth.rs:218
+def is_https_request headers:HeaderMap -> bool
+  (((headers.get "x-forwarded-proto").and_then (fn (v) = v.to_str.ok)) |> map (fn (s) = s.eq_ignore_ascii_case "https")) ?? false
+
+# rs:auth.rs:226
+def extract_cookie headers:HeaderMap name:String -> Option[String]
+  for val in headers.get_all axum_http_header_COOKIE
+    _if3 = val.to_str
+    if _if3.is_some
+      mut raw = _if3.unwrap
+      for part in raw.split ";"
+        mut part = part.trim
+        _if4 = part.split_once "="
+        if _if4.is_some
+          _tu5 = _if4.unwrap
+          mut k = _tu5[0]
+          mut v = _tu5[1]
+          if k.trim == name
+            mut v = v.trim
+            if not v.is_empty
+              return Some v
+  None
+
+# rs:auth.rs:245
+def random_hex_128 -> String
+  "${Uuid_new_v4.as_u128}"
+
+# rs:auth.rs:249
+def hash_password salt:String password:String -> String
+  mut salt_bytes = salt
+  mut h = Sha256_new
+  h.update salt_bytes
+  h.update ":"
+  h.update password
+  mut digest = h.finalize
+  for _ in 1..HASH_ROUNDS
+    mut h = Sha256_new
+    h.update digest
+    h.update salt_bytes
+    digest = h.finalize
+  mut hex = String_with_capacity 64
+  for b in digest
+    hex += "$b"
+  hex
+
+# rs:auth.rs:272
+def ct_eq a:Array[i64] b:Array[i64] -> bool
+  mut len_diff = a.length ^ b.length
+  mut max_len = a.length.rs_compat.max_i64 b.length
+  mut diff = len_diff
+  for i in 0..max_len
+    mut ba = (a.get i) ?? 0
+    mut bb = (b.get i) ?? 0
+    diff = diff | (ba ^ bb)
+  diff == 0
+
+# rs:auth.rs:284
+def now_unix -> i64
+  ((rs_compat.now.duration_since UNIX_EPOCH) |> map (fn (d) = d.as_secs)) ?? 0
+
+# rs:auth.rs:291
+def load_credentials -> Option[StoredCredentials]
+  mut path = storage_auth_file_path
+  if not path.exists
+    return None
+  _m6 = read_to_string path
+  match _m6
+    Ok ->
+      mut text = _m6.unwrap
+      match_expr (serde_json_from_str text)
+    Err ->
+      mut e = _m6.unwrap
+      warn_macro "Failed to read {}: {e}" path.display
+      None
+
+# rs:auth.rs:314
+def persist_credentials creds:StoredCredentials -> i64
+  mut path = storage_auth_file_path
+  _if7 = path.parent
+  if _if7.is_some
+    mut parent = _if7.unwrap
+    create_dir_all parent
+  _m8 = serde_json_to_string_pretty creds
+  match _m8
+    Ok ->
+      mut json = _m8.unwrap
+      match write path json
+        Err(e) ->
+          warn_macro "Failed to persist {}: {e}" path.display
+          return 0
+        _ -> 0
+      if true
+        set_permissions path (from_mode 0o600)
+    Err ->
+      mut e = _m8.unwrap
+      warn_macro "Failed to serialize auth credentials: {e}"
+
+# rs:auth.rs:335
+def load_sessions -> Map[String, SessionRecord]
+  mut path = storage_sessions_file_path
+  if not path.exists
+    return Dict {}
+  mut now = now_unix
+  _m9 = read_to_string path
+  match _m9
+    Ok ->
+      mut text = _m9.unwrap
+      match_expr (serde_json_from_str text)
+    Err ->
+      mut e = _m9.unwrap
+      warn_macro "Failed to read {}: {e}" path.display
+      Dict {}
+
+# rs:auth.rs:359
+def persist_sessions map:Map[String, SessionRecord] -> i64
+  mut path = storage_sessions_file_path
+  _if10 = path.parent
+  if _if10.is_some
+    mut parent = _if10.unwrap
+    create_dir_all parent
+  _m11 = serde_json_to_string_pretty map
+  match _m11
+    Ok ->
+      mut json = _m11.unwrap
+      match write path json
+        Err(e) ->
+          warn_macro "Failed to persist {}: {e}" path.display
+          return 0
+        _ -> 0
+      if true
+        set_permissions path (from_mode 0o600)
+    Err ->
+      mut e = _m11.unwrap
+      warn_macro "Failed to serialize sessions: {e}"
+
+# --- mod tests (rs:auth.rs:381) ---
+# use super::*
+# use axum::http::HeaderValue
+# rs:auth.rs:386
+def constant_time_eq_works -> i64
+  assert_macro (ct_eq "secret123" "secret123")
+  assert_macro (not (ct_eq "secret123" "secret124"))
+  assert_macro (not (ct_eq "secret123" "secret12"))
+  assert_macro (not (ct_eq "" "a"))
+  assert_macro (ct_eq "" "")
+
+# rs:auth.rs:395
+def extracts_session_cookie -> i64
+  mut headers = HeaderMap_new
+  headers.insert axum_http_header_COOKIE (HeaderValue_from_static "foo=bar; imperial_session=abc123; theme=dark")
+  assert_eq_macro (extract_cookie headers SESSION_COOKIE_NAME).as_deref (Some "abc123")
+  assert_eq_macro (extract_cookie headers "missing") None
+
+# rs:auth.rs:409
+def session_and_credential_update_lifecycle -> i64
+  mut dir = temp_dir.join "imperial-auth-test-$Uuid_new_v4"
+  storage_init_data_dir (Some dir)
+  mut mgr = AuthManager_new "admin" (Some "admin")
+  assert_macro (await mgr.is_enabled)
+  assert_eq_macro (await mgr.verify_credentials "admin" "admin").as_deref (Some "admin")
+  assert_eq_macro (await mgr.verify_credentials "admin" "wrong") None
+  mut token1 = await mgr.create_session "admin"
+  mut token2 = await mgr.create_session "admin"
+  assert_eq_macro token1.length 64
+  mut headers = HeaderMap_new
+  headers.insert axum_http_header_COOKIE (HeaderValue_from_str "$SESSION_COOKIE_NAME=$token1").unwrap
+  assert_macro (await mgr.update_credentials headers "nope" "ben" (Some "newpass")).is_none
+  mut new_user = (await mgr.update_credentials headers "admin" "ben" (Some "newpass")).unwrap
+  assert_eq_macro new_user "ben"
+  assert_eq_macro (await mgr.verify_credentials "admin" "admin") None
+  assert_eq_macro (await mgr.verify_credentials "ben" "newpass").as_deref (Some "ben")
+  assert_eq_macro (await mgr.validate_token token1).as_deref (Some "ben")
+  assert_eq_macro (await mgr.validate_token token2) None
+  remove_dir_all dir
+

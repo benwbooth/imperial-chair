@@ -1,0 +1,18 @@
+## TrackRange shared by position.ben and routine.ben
+import rs_compat
+
+struct TrackRange
+  min: i64
+  max: i64
+
+def TrackRange_default -> TrackRange
+  TrackRange { min: 0, max: 0 }
+
+def TrackRange_new a:i64 b:i64 -> TrackRange
+  TrackRange { min: (a.rs_compat.min_i64 b), max: (a.rs_compat.max_i64 b) }
+
+def TrackRange_span self:TrackRange -> i64
+  self.max.rs_compat.saturating_sub self.min
+
+def TrackRange_center self:TrackRange -> i64
+  self.min + (self.span / 2)

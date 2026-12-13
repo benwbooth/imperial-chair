@@ -1,0 +1,493 @@
+## Auto-ported from recline.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import commands
+import status
+
+## Steering the recline (backrest and legrest) to a recorded pose.
+## 
+## Built-in programs move both actuators through a dozen or more poses, and the status frame
+## reports where each one is (bytes 10 and 11, 0..=200). A routine stage can carry such a
+## pose; this module turns "where it is" and "where it should be" into the same actuator keys
+## a person would hold on the remote, and lets go of them again.
+## 
+## How the keys behave, measured on the chair (docs/status-frame.md, "Recline keys and
+## replay"; `imperial-probe recline-keys` and `recline-coupling`, 2026-12-01):
+## - Legrest: 0x2E20 raises byte 11, 0x2E21 lowers it, about 12 units/s; 0x2E22 stops it
+## within a frame, after which it coasts 1–3 units.
+## - Backrest: 0x2E11 reclines (byte 10 rises), 0x2E10 brings it upright, 7–8 units/s. The
+## first recline after power-on is preceded by a lead-in of about 24 s in which the backrest
+## stands still (byte 48 bits 0–1 are set throughout).
+## - A backrest key carries the legrest along (recline raises it, upright lowers it), but
+## only until the legrest gets a key of its own: a legrest key or a legrest STOP sent after
+## the backrest key makes the legrest do exactly that while the backrest carries on.
+## - Every key latches, and the chair stops the motor itself at the end of the travel.
+## 
+## So the two actuators are driven at the same time, each to its own target, and whenever a
+## backrest key goes out the legrest's own command is sent right after it. Every move ends by
+## itself: on reaching the target, when nothing has moved for a few seconds, or after a fixed
+## time, whichever comes first.
+# use serde::{Deserialize,Serialize}
+# use crate::commands::{ActuatorAxis,ActuatorDirection,ChairCommand}
+# use crate::status::ChairStatus
+## A recline pose in the chair's own units: status bytes 10 and 11, 0 (upright / legs down)
+## to 200 (flat / legs raised).
+# rs:recline.rs:34
+struct ReclinePose
+  backrest: i64
+  legrest: i64
+
+def ReclinePose_default -> ReclinePose
+  ReclinePose
+    backrest: 0
+    legrest: 0
+
+# --- impl ReclinePose (rs:recline.rs:39) ---
+# rs:recline.rs:40
+def MAX -> i64
+  200
+# rs:recline.rs:42
+def ReclinePose_new backrest:i64 legrest:i64 -> ReclinePose
+  ReclinePose { backrest: (backrest.rs_compat.min_i64 ReclinePose.MAX), legrest: (legrest.rs_compat.min_i64 ReclinePose.MAX) }
+
+# rs:recline.rs:47
+def ReclinePose_pct self:ReclinePose -> Array[i64]
+  [ReclinePose_to_pct self.backrest, ReclinePose_to_pct self.legrest]
+
+# rs:recline.rs:51
+def ReclinePose_from_pct backrest:i64 legrest:i64 -> ReclinePose
+  mut raw = fn (p) = (p.rs_compat.min_i64 100 * ReclinePose.MAX) / 100
+  ReclinePose_new (raw backrest) (raw legrest)
+
+# rs:recline.rs:56
+def ReclinePose_to_pct raw:i64 -> i64
+  ((raw.rs_compat.min_i64 ReclinePose.MAX * 100) + (ReclinePose.MAX / 2)) / ReclinePose.MAX
+
+## Within this many units of the target an actuator is left where it is. The built-ins' own
+## resting positions scatter by about 3.
+# rs:recline.rs:63
+def RECLINE_TOLERANCE -> i64
+  5
+## After a stop the actuator coasts; nothing is judged until it has come to rest.
+# rs:recline.rs:65
+def SETTLE_MS -> i64
+  800
+## Moves per target before an actuator is left alone (one move plus corrections).
+# rs:recline.rs:67
+def MAX_ATTEMPTS -> i64
+  3
+# rs:recline.rs:70
+enum Dir
+  Increase
+  Decrease
+
+## One actuator being brought to its target.
+# rs:recline.rs:77
+struct Axis
+  axis: ActuatorAxis
+  lead: i64
+  stall_ms: i64
+  max_ms: i64
+  target: Option[i64]
+  held: Option[Dir]
+  started_ms: i64
+  last_progress_ms: i64
+  last_pos: i64
+  released_ms: Option[i64]
+  attempts: i64
+  settled: bool
+
+def Axis_default -> Axis
+  Axis
+    lead: 0
+    stall_ms: 0
+    max_ms: 0
+    target: None
+    held: None
+    started_ms: 0
+    last_progress_ms: 0
+    last_pos: 0
+    released_ms: None
+    attempts: 0
+    settled: false
+
+# --- impl Axis (rs:recline.rs:95) ---
+# rs:recline.rs:96
+def Axis_new axis:ActuatorAxis lead:i64 stall_ms:i64 max_ms:i64 -> Axis
+  Axis
+    axis: axis
+    lead: lead
+    stall_ms: stall_ms
+    max_ms: max_ms
+    target: None
+    held: None
+    started_ms: 0
+    last_progress_ms: 0
+    last_pos: 0
+    released_ms: None
+    attempts: 0
+    settled: false
+
+# rs:recline.rs:113
+def Axis_key self:Axis dir:Dir -> ChairCommand
+  mut direction = match_expr [self.axis, dir]
+  ChairCommand.Actuator { axis: self.axis, direction: direction }
+
+# rs:recline.rs:125
+def Axis_stop_cmd self:Axis -> ChairCommand
+  ChairCommand.Actuator { axis: self.axis, direction: ActuatorDirection.Stop }
+
+# rs:recline.rs:129
+def Axis_set_target inout self:Axis target:Option[i64] -> i64
+  if self.target != target
+    self.target = target
+    self.retry
+
+# rs:recline.rs:136
+def Axis_retry inout self:Axis -> i64
+  self.attempts = 0
+  self.settled = false
+
+# rs:recline.rs:142
+def Axis_current_cmd self:Axis -> ChairCommand
+  _m0 = self.held
+  match _m0
+    Some ->
+      mut dir = _m0.unwrap
+      self.key dir
+    None -> self.stop_cmd
+
+# rs:recline.rs:149
+def Axis_release inout self:Axis t_ms:i64 -> Option[ChairCommand]
+  self.held.take |> map fn (_)
+    self.released_ms = Some t_ms
+    self.stop_cmd
+
+# rs:recline.rs:157
+def Axis_finished self:Axis -> bool
+  (self.target.is_none or self.settled) or (self.held.is_none and (self.attempts >= MAX_ATTEMPTS))
+
+# rs:recline.rs:163
+def Axis_update inout self:Axis t_ms:i64 pos:i64 activity:bool may_start:bool -> Option[ChairCommand]
+  _opt1 = self.target
+  if _opt1.is_none
+    return self.release t_ms
+  mut target = _opt1.unwrap
+  mut err = target - pos
+  _m2 = self.held
+  match _m2
+    Some ->
+      mut dir = _m2.unwrap
+      if (pos != self.last_pos) or activity
+        self.last_pos = pos
+        self.last_progress_ms = t_ms
+      mut reached = match_expr dir
+      mut stalled = t_ms.rs_compat.saturating_sub self.last_progress_ms > self.stall_ms
+      mut overdue = t_ms.rs_compat.saturating_sub self.started_ms > self.max_ms
+      if (reached or stalled) or overdue
+        if not reached
+          self.attempts = MAX_ATTEMPTS
+        return self.release t_ms
+      None
+    None ->
+      if (self.settled or (self.attempts >= MAX_ATTEMPTS)) or not may_start
+        return None
+      if self.released_ms.is_some_and (fn (r) = t_ms.rs_compat.saturating_sub r < SETTLE_MS)
+        return None
+      if err.abs <= RECLINE_TOLERANCE
+        self.settled = true
+        return None
+      mut dir = rs_compat.if_else (err > 0) Dir.Increase Dir.Decrease
+      self.held = Some dir
+      self.attempts += 1
+      self.started_ms = t_ms
+      self.last_progress_ms = t_ms
+      self.last_pos = pos
+      Some (self.key dir)
+
+## Brings the chair to a stage's recline pose and holds no key once it is there. Lives for a
+## whole routine: a stage with the same pose as the one before costs nothing.
+# rs:recline.rs:215
+struct ReclineSteering
+  back: Axis
+  legs: Axis
+
+# --- impl ReclineSteering (rs:recline.rs:220) ---
+# rs:recline.rs:221
+def ReclineSteering_default -> ReclineSteering
+  ReclineSteering_new
+
+# --- impl ReclineSteering (rs:recline.rs:226) ---
+# rs:recline.rs:227
+def ReclineSteering_new -> ReclineSteering
+  ReclineSteering { back: (Axis_new ActuatorAxis.Backrest 2 6000 75000), legs: (Axis_new ActuatorAxis.Footrest 3 3000 30000) }
+
+# rs:recline.rs:239
+def ReclineSteering_set_target inout self:ReclineSteering t_ms:i64 pose:Option[ReclinePose] -> Array[ChairCommand]
+  self.back.set_target (pose |> map (fn (p) = p.backrest.rs_compat.min_i64 ReclinePose.MAX))
+  self.legs.set_target (pose |> map (fn (p) = p.legrest.rs_compat.min_i64 ReclinePose.MAX))
+  if pose.is_none
+    return self.halt t_ms
+  []
+
+# rs:recline.rs:248
+def ReclineSteering_target self:ReclineSteering -> Option[ReclinePose]
+  Some (ReclinePose { backrest: self.back.target?, legrest: self.legs.target? })
+
+# rs:recline.rs:253
+def ReclineSteering_is_active self:ReclineSteering -> bool
+  self.is_moving or not (self.back.finished and self.legs.finished)
+
+# rs:recline.rs:257
+def ReclineSteering_is_moving self:ReclineSteering -> bool
+  self.back.held.is_some or self.legs.held.is_some
+
+# rs:recline.rs:262
+def ReclineSteering_held self:ReclineSteering -> Array[bool]
+  [self.back.held.is_some, self.legs.held.is_some]
+
+# rs:recline.rs:267
+def ReclineSteering_halt inout self:ReclineSteering t_ms:i64 -> Array[ChairCommand]
+  [self.back.release t_ms, self.legs.release t_ms].flatten
+
+# rs:recline.rs:273
+def ReclineSteering_on_status inout self:ReclineSteering t_ms:i64 st:ChairStatus paused:bool -> Array[ChairCommand]
+  mut massaging = (((st.powered_on and (st.running_state >= 2)) and not st.paused) and (st.shoulder_scanning == 0)) and (st.shoulder_adjust_countdown == 0)
+  if (paused or not massaging) or st.pinch.any_triggered
+    return self.halt t_ms
+  mut m = st.mechs
+  mut out = []
+  mut back_cmd = self.back.update t_ms m.backrest m.recline_lead_in true
+  mut back_key_pressed = back_cmd.is_some and self.back.held.is_some
+  out.extend back_cmd
+  mut legs_cmd = self.legs.update t_ms m.legrest false true
+  _m3 = legs_cmd
+  match _m3
+    Some ->
+      mut cmd = _m3.unwrap
+      out.push cmd
+    None ->
+      if back_key_pressed
+        out.push self.legs.current_cmd
+    None ->
+      0
+  out
+
+# --- mod tests (rs:recline.rs:306) ---
+# use super::*
+## A chair that answers the actuator keys the way the probes of 2026-12-01 show.
+# rs:recline.rs:310
+struct Sim
+  back: f64
+  legs: f64
+  back_key: i64
+  legs_own: Option[i64]
+  lead_in: f64
+  back_limit: f64
+  log: Array[i64]
+  legs_seen: Array[f64]
+
+def Sim_default -> Sim
+  Sim
+    back: 0.0
+    legs: 0.0
+    back_key: 0
+    legs_own: None
+    lead_in: 0.0
+    back_limit: 0.0
+    log: []
+    legs_seen: []
+
+# --- impl Sim (rs:recline.rs:324) ---
+# rs:recline.rs:325
+def Sim_new back:f64 legs:f64 -> Sim
+  Sim
+    back: back
+    legs: legs
+    back_key: 0
+    legs_own: (Some 0)
+    lead_in: 0.0
+    back_limit: 200.0
+    log: []
+    legs_seen: [legs, legs]
+
+# rs:recline.rs:338
+def Sim_apply inout self:Sim cmd:ChairCommand -> i64
+  mut code = cmd.to_key_code.unwrap
+  self.log.push code
+  _m4 = code
+  match _m4
+    0x2E11 -> [self.back_key, self.legs_own] = [1, None]
+    0x2E10 -> [self.back_key, self.legs_own] = [-1, None]
+    0x2E12 ->
+      self.back_key = 0
+      self.legs_own.get_or_insert 0
+    0x2E20 -> self.legs_own = Some 1
+    0x2E21 -> self.legs_own = Some -1
+    0x2E22 -> self.legs_own = Some 0
+    _ ->
+      mut other = _m4
+      panic_macro "unexpected key {other:04x}"
+
+# rs:recline.rs:356
+def Sim_step inout self:Sim dt:f64 -> ChairStatus
+  mut legs_dir = self.legs_own ?? self.back_key
+  mut back_dir = self.back_key
+  mut lead_in = false
+  if (self.back_key == 1) and (self.lead_in > 0.0)
+    self.lead_in -= dt
+    lead_in = true
+    back_dir = 0
+  mut back_before = self.back
+  self.back = (self.back + (((back_dir as f64) * 7.4) * dt)).rs_compat.clamp_i64 0.0 self.back_limit
+  if self.back == back_before
+    back_dir = 0
+  self.legs = (self.legs + (((legs_dir as f64) * 12.0) * dt)).rs_compat.clamp_i64 0.0 200.0
+  self.legs_seen = [self.legs_seen[0].rs_compat.min_i64 self.legs, self.legs_seen[1].rs_compat.max_i64 self.legs]
+  mut d = array_repeat 0 128
+  d[24] = 0x13
+  d[27] = 0x08
+  d[72] = 0xFF
+  d[10] = self.back.round
+  d[11] = self.legs.round
+  mut flag = fn (dir) = match_expr dir
+  d[48] = ((flag back_dir << 2) | (flag legs_dir << 4)) | lead_in
+  (ChairStatus_decode_standard_payload d).unwrap
+
+# rs:recline.rs:388
+def Sim_run inout self:Sim inout steer:ReclineSteering t0_ms:i64 max_s:f64 -> f64
+  mut dt = 0.16
+  mut t = 0.0
+  while t < max_s
+    mut st = self.step dt
+    for cmd in steer.on_status (t0_ms + (t * 1000.0)) st false
+      self.apply cmd
+    t += dt
+    if not steer.is_active and (t > 1.0)
+      break
+  t
+
+# rs:recline.rs:404
+def Sim_at_rest self:Sim -> bool
+  (self.back_key == 0) and (self.legs_own == Some 0)
+
+# rs:recline.rs:409
+def near a:f64 b:i64 -> bool
+  (a - (b as f64)).abs <= ((RECLINE_TOLERANCE as f64) + 0.5)
+
+# rs:recline.rs:414
+def both_actuators_travel_together_to_the_pose -> i64
+  mut sim = Sim_new 70.0 200.0
+  mut steer = ReclineSteering_new
+  assert_macro (steer.set_target 0 (Some (ReclinePose_new 200 5))).is_empty
+  mut took = sim.run steer 0 120.0
+  assert_macro (near sim.back 200 and near sim.legs 5) "ended at {:.0}/{:.0}" sim.back sim.legs
+  assert_macro (not steer.is_moving and not steer.is_active)
+  assert_macro sim.at_rest "no key left held"
+  assert_eq_macro sim.log [0x2E11, 0x2E21, 0x2E22, 0x2E12]
+  assert_macro (took < 22.0) "took {took:.0} s"
+
+# rs:recline.rs:430
+def a_pose_already_held_sends_nothing -> i64
+  mut sim = Sim_new 71.0 198.0
+  mut steer = ReclineSteering_new
+  steer.set_target 0 (Some (ReclinePose_new 69 200))
+  sim.run steer 0 10.0
+  assert_macro sim.log.is_empty "{:04x?}" sim.log
+  steer.set_target 10000 (Some (ReclinePose_new 69 200))
+  assert_macro (not steer.is_active)
+
+# rs:recline.rs:442
+def legrest_stays_put_while_only_the_backrest_moves -> i64
+  mut sim = Sim_new 130.0 97.0
+  mut steer = ReclineSteering_new
+  steer.set_target 0 (Some (ReclinePose_new 179 97))
+  sim.run steer 0 60.0
+  assert_macro (near sim.back 179) "ended at {:.0}" sim.back
+  assert_eq_macro sim.log [0x2E11, 0x2E22, 0x2E12]
+  assert_macro ((sim.legs_seen[1] - sim.legs_seen[0]) < 3.0) "legrest wandered {:?}" sim.legs_seen
+  assert_macro sim.at_rest
+
+# rs:recline.rs:455
+def the_lead_in_is_waited_out_and_the_legrest_is_not_carried_past_its_target -> i64
+  mut sim = Sim_new 0.0 0.0
+  sim.lead_in = 24.0
+  mut steer = ReclineSteering_new
+  steer.set_target 0 (Some (ReclinePose_new 100 20))
+  sim.run steer 0 120.0
+  assert_macro (near sim.back 100 and near sim.legs 20) "ended at {:.0}/{:.0}" sim.back sim.legs
+  assert_macro sim.at_rest
+  assert_eq_macro sim.log [0x2E11, 0x2E20, 0x2E22, 0x2E12] "one backrest move, not a stall and retry"
+  assert_macro (sim.legs_seen[1] <= 26.0) "legrest went up to {:.0}" sim.legs_seen[1]
+
+# rs:recline.rs:470
+def a_backrest_that_stops_short_is_released_and_left_alone -> i64
+  mut sim = Sim_new 70.0 200.0
+  sim.back_limit = 130.0
+  mut steer = ReclineSteering_new
+  steer.set_target 0 (Some (ReclinePose_new 200 200))
+  mut took = sim.run steer 0 120.0
+  assert_macro ((sim.back - 130.0).abs < 1.0)
+  assert_eq_macro sim.log [0x2E11, 0x2E22, 0x2E12] "one try, then the key is released for good"
+  assert_macro (took < 18.0) "gave up after {took:.0} s, 6 s after the last movement"
+  assert_macro (not steer.is_active)
+  steer.set_target 200000 (Some (ReclinePose_new 70 200))
+  assert_macro steer.is_active
+
+# rs:recline.rs:487
+def pause_pinch_and_clearing_the_target_release_the_keys -> i64
+  for case in 0..3
+    mut sim = Sim_new 70.0 200.0
+    mut steer = ReclineSteering_new
+    steer.set_target 0 (Some (ReclinePose_new 200 5))
+    mut st = sim.step 0.16
+    for cmd in steer.on_status 0 st false
+      sim.apply cmd
+    assert_eq_macro steer.held [true, true]
+    mut st = sim.step 0.16
+    mut cmds = match_expr case
+    mut codes = cmds |> map (fn (c) = c.to_key_code.unwrap)
+    assert_eq_macro codes [0x2E12, 0x2E22] "case {case}"
+    assert_macro (not steer.is_moving)
+
+# rs:recline.rs:514
+def nothing_is_sent_while_the_chair_is_still_scanning -> i64
+  mut sim = Sim_new 130.0 158.0
+  mut steer = ReclineSteering_new
+  steer.set_target 0 (Some (ReclinePose_new 70 200))
+  for i in 0..40
+    mut st = sim.step 0.16
+    st.shoulder_scanning = 1
+    st.shoulder_adjust_countdown = 10
+    assert_macro (steer.on_status (i * 160) st false).is_empty
+  assert_macro steer.is_active "still due once the scan is over"
+  sim.run steer 7000 60.0
+  assert_macro (near sim.back 70 and near sim.legs 200) "ended at {:.0}/{:.0}" sim.back sim.legs
+
+# rs:recline.rs:530
+def a_new_pose_mid_move_turns_the_actuator_round -> i64
+  mut sim = Sim_new 70.0 200.0
+  mut steer = ReclineSteering_new
+  steer.set_target 0 (Some (ReclinePose_new 200 200))
+  mut t = 0
+  while t < 5000
+    mut st = sim.step 0.16
+    for cmd in steer.on_status t st false
+      sim.apply cmd
+    t += 160
+  assert_macro (sim.back > 95.0)
+  steer.set_target t (Some (ReclinePose_new 70 200))
+  sim.run steer t 60.0
+  assert_macro (near sim.back 70 and near sim.legs 200) "ended at {:.0}/{:.0}" sim.back sim.legs
+  assert_eq_macro sim.log [0x2E11, 0x2E22, 0x2E12, 0x2E10, 0x2E22, 0x2E12]
+  assert_macro sim.at_rest
+
+# rs:recline.rs:553
+def percentages_round_trip -> i64
+  assert_eq_macro (ReclinePose_new 69 200).pct [35, 100]
+  assert_eq_macro (ReclinePose_from_pct 35 100) (ReclinePose_new 70 200)
+  assert_eq_macro (ReclinePose_new 250 250) (ReclinePose_new 200 200)
+

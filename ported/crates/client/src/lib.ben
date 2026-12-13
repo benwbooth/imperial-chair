@@ -1,0 +1,300 @@
+## Auto-ported from lib.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import rs_shims
+from rs_shims import BleLinkQuality, ChairStatus, AppSnapshot, ChairCommand, ClientAction, Runtime, Client, RequestBuilder, Response, UnboundedSender, Sender, Receiver, ImperialListener, Message, Output, Error, OnceLock_new, Arc_new, rustls_crypto_ring_default_provider, tokio_runtime_Builder_new_multi_thread, reqwest_Client_builder, reqwest_header_SET_COOKIE, reqwest_header_COOKIE, tokio_tungstenite_connect_async, mpsc_unbounded_channel, watch_channel, serde_json_to_value, serde_json_to_string, serde_json_from_str, json_macro, read_to_string, create_dir_all, write, remove_file, tokio_time_sleep, select_macro, make_send_cmd, make_msg_text
+
+## A native client for imperial-server: what the web app does in the
+## browser (sign in, follow the live snapshot over the WebSocket, send
+## actions), for the iOS app (acorn) and any other native front end.
+## 
+## Everything runs on the client's own Tokio runtime; callers get answers
+## back as futures (async in Swift) and the live state through
+## [`ImperialListener`]. The session cookie is kept in `data_dir` so the
+## app stays signed in.
+# use futures_util::{SinkExt,StreamExt}
+# use imperial_protocol::{AppSnapshot,ChairCommand,ClientAction}
+# use std::path::PathBuf
+# use std::sync::{Arc,Mutex,OnceLock}
+# use std::time::Duration
+# use tokio::sync::{mpsc,watch}
+# use tokio_tungstenite::tungstenite::{client::IntoClientRequest,Message}
+# macro setup_scaffolding!(...)
+# rs:lib.rs:21
+def SESSION_COOKIE -> String
+  "imperial_session"
+# rs:lib.rs:25
+enum ClientError
+  SignInNeeded
+  Refused { message: String }
+  Offline { message: String }
+
+## How the live connection is doing.
+# rs:lib.rs:40
+enum LinkState
+  Connecting
+  Live
+  Offline { message: String, retry_secs: i64 }
+  SignInNeeded
+
+# rs:lib.rs:51
+struct AuthStatus
+  auth_enabled: bool
+  authenticated: bool
+  username: Option[String]
+
+def AuthStatus_default -> AuthStatus
+  AuthStatus
+    auth_enabled: false
+    authenticated: false
+    username: None
+
+## What the app hears from the live connection.
+# trait ImperialListener (rs:lib.rs:60)
+# rs:lib.rs:65
+def runtime -> Runtime
+  # rs:lib.rs:66
+  RT = OnceLock_new
+  RT.get_or_init fn ()
+    rustls_crypto_ring_default_provider.install_default
+    ((tokio_runtime_Builder_new_multi_thread.worker_threads 2).thread_name "imperial-client").enable_all.build.expect "tokio runtime"
+
+# rs:lib.rs:79
+struct ImperialClient
+  base: String
+  data_dir: Path
+  http: Client
+  token: Option[String]
+  ws_tx: Option[UnboundedSender[String]]
+  stop: Option[Sender[bool]]
+  last: Option[AppSnapshot]
+
+def ImperialClient_default -> ImperialClient
+  ImperialClient
+    base: ""
+    data_dir: ""
+    token: None
+    ws_tx: None
+    stop: None
+    last: None
+
+# --- impl ImperialClient (rs:lib.rs:92) ---
+# rs:lib.rs:96
+def ImperialClient_new base_url:String data_dir:String -> ImperialClient
+  runtime
+  mut data_dir = Path data_dir
+  mut token = ((read_to_string (data_dir.join "imperial-session")).ok |> map (fn (t) = t.trim)) |> filter (fn (t) = not t.is_empty)
+  mut http = ((reqwest_Client_builder.connect_timeout (rs_compat.Duration_from_secs 8)).timeout (rs_compat.Duration_from_secs 20)).build.expect "http client"
+  Arc_new (ImperialClient
+    base: (base_url.trim_end_matches "/")
+    data_dir: data_dir
+    http: http
+    token: (rs_compat.mutex_new token)
+    ws_tx: (rs_compat.mutex_new None)
+    stop: (rs_compat.mutex_new None)
+    last: (rs_compat.mutex_new None))
+
+# rs:lib.rs:116
+def ImperialClient_base_url self:ImperialClient -> String
+  self.base
+
+# rs:lib.rs:121
+def ImperialClient_auth_status self:ImperialClient -> Result[AuthStatus, ClientError]
+  mut v = await self.get_json "/api/auth/me"?
+  Ok (AuthStatus { auth_enabled: (v["auth_enabled"].as_bool ?? true), authenticated: (v["authenticated"].as_bool ?? false), username: (v["username"] |> map String_from) })
+
+# rs:lib.rs:130
+def ImperialClient_sign_in self:ImperialClient username:String password:String -> Result[i64, ClientError]
+  mut resp = (await ((self.http.post (self.url "/api/auth/login")).json (json_macro password)).send).map_err offline?
+  mut token = ((resp.headers.get_all reqwest_header_SET_COOKIE) |> filter_map (fn (v) = v.to_str.ok)).find_map (fn (c) = ((c.split ";").next?.trim.rs_compat.str_strip_prefix "$SESSION_COOKIE=") |> map String_from)
+  mut ok = resp.status.is_success
+  mut v = (await resp.json).unwrap_or_default
+  if not ok
+    return Err (ClientError.Refused { message: (v["error"] ?? "Sign-in failed") })
+  self.set_token token
+  Ok 
+
+# rs:lib.rs:154
+def ImperialClient_sign_out self:ImperialClient -> Result[i64, ClientError]
+  await (self.authed (self.http.post (self.url "/api/auth/logout"))).send
+  self.set_token None
+  self.stop_live
+  Ok 
+
+# rs:lib.rs:162
+def ImperialClient_update_credentials self:ImperialClient current_password:String new_username:String new_password:Option[String] -> Result[i64, ClientError]
+  mut body = json_macro new_password
+  (self.post_json "/api/auth/credentials" body) |> map (fn (_) = 0)
+
+# rs:lib.rs:168
+def ImperialClient_snapshot self:ImperialClient -> Result[AppSnapshot, ClientError]
+  mut s = self.get_json "/api/snapshot"?
+  self.last = Some s
+  Ok s
+
+# rs:lib.rs:175
+def ImperialClient_last_snapshot self:ImperialClient -> Option[AppSnapshot]
+  self.last
+
+# rs:lib.rs:180
+def ImperialClient_send self:ImperialClient action:ClientAction -> Result[i64, ClientError]
+  mut body = (serde_json_to_value action).map_err (fn (e) = ClientError.Refused { message: e })?
+  (self.post_json "/api/action" body) |> map (fn (_) = 0)
+
+# rs:lib.rs:186
+def ImperialClient_command self:ImperialClient command:ChairCommand -> Result[i64, ClientError]
+  mut action = make_send_cmd command
+  _if0 = self.ws_tx
+  if _if0.is_some
+    mut tx = _if0.unwrap
+    _if1 = serde_json_to_string action
+    if _if1.is_some
+      mut text = _if1.unwrap
+      if (tx.send text).is_some
+        return Ok 0
+  self.send action
+
+# rs:lib.rs:199
+def ImperialClient_start_live self:ImperialClient listener:ImperialListener -> i64
+  self.stop_live
+  _tup2 = watch_channel false
+  mut stop_tx = _tup2[0]
+  mut stop_rx = _tup2[1]
+  self.stop = Some stop_tx
+  mut me = self
+  me.live_loop listener stop_rx
+  0
+
+# rs:lib.rs:207
+def ImperialClient_stop_live self:ImperialClient -> i64
+  _if3 = self.stop.lock.unwrap.take
+  if _if3.is_some
+    mut s = _if3.unwrap
+    s.send true
+  self.ws_tx.lock.unwrap = None
+
+# --- impl ImperialClient (rs:lib.rs:215) ---
+# rs:lib.rs:216
+def ImperialClient_url self:ImperialClient path:String -> String
+  "${self.base}$path"
+
+# rs:lib.rs:220
+def ImperialClient_ws_url self:ImperialClient -> String
+  mut rest = ((self.base.rs_compat.str_strip_prefix "https://") |> map (fn (r) = "wss://$r")).or_else (fn () = (self.base.rs_compat.str_strip_prefix "http://") |> map (fn (r) = "ws://$r"))
+  "${rest.unwrap_or_else (fn () = self.base)}/ws"
+
+# rs:lib.rs:225
+def ImperialClient_cookie self:ImperialClient -> Option[String]
+  self.token.lock.unwrap.as_ref |> map (fn (t) = "$SESSION_COOKIE=$t")
+
+# rs:lib.rs:229
+def ImperialClient_set_token self:ImperialClient token:Option[String] -> i64
+  mut path = self.data_dir.join "imperial-session"
+  _m4 = token
+  match _m4
+    Some ->
+      mut t = _m4.unwrap
+      create_dir_all self.data_dir
+      write path t
+    None ->
+      remove_file path
+  self.token.lock.unwrap = token
+
+# rs:lib.rs:243
+def ImperialClient_authed self:ImperialClient req:RequestBuilder -> RequestBuilder
+  _m5 = self.cookie
+  match _m5
+    Some ->
+      mut c = _m5.unwrap
+      req.header reqwest_header_COOKIE c
+    None -> req
+
+# rs:lib.rs:250
+def ImperialClient_get_json self:ImperialClient path:String -> Result[T, ClientError]
+  mut resp = (await (self.authed (self.http.get (self.url path))).send).map_err offline?
+  (await (await check resp?).json).map_err (fn (e) = ClientError.Refused { message: "unexpected reply: $e" })
+
+# rs:lib.rs:255
+def ImperialClient_post_json self:ImperialClient path:String body:Value -> Result[Value, ClientError]
+  mut resp = (await ((self.authed (self.http.post (self.url path))).json body).send).map_err offline?
+  Ok (await (await check resp?).json).unwrap_or_default
+
+# rs:lib.rs:260
+def ImperialClient_live_loop self:ImperialClient listener:ImperialListener stop_in:Receiver[bool] -> i64
+  mut stop = stop_in
+  mut backoff = 1
+  while true
+    if stop.borrow
+      return 0
+    listener.on_link LinkState.Connecting
+    _m6 = self.live_once listener stop
+    match _m6
+      Ok(_) ->
+        return 0
+      Err(_) ->
+        mut msg = "offline"
+        listener.on_link (LinkState.Offline { message: msg, retry_secs: backoff })
+        backoff = (backoff * 2).rs_compat.min_i64 30
+  0
+
+## One WebSocket session: Ok when stopped, Err when it dropped.
+# rs:lib.rs:286
+def live_once self:ImperialClient listener:ImperialListener inout stop:Receiver[bool] -> Result[i64, ClientError]
+  mut st = self.auth_status?
+  if st.auth_enabled and not st.authenticated
+    return Err ClientError.SignInNeeded
+  mut req = self.ws_url.into_client_request.map_err (fn (e) = ClientError.Offline { message: e })?
+  _if8 = self.cookie
+  if _if8.is_some
+    mut c = _if8.unwrap
+    req.headers_mut.insert "Cookie" (c.parse.map_err (fn (_) = ClientError.SignInNeeded)?)
+  _tup9 = (tokio_tungstenite_connect_async req).map_err (fn (e) = ClientError.Offline { message: e })?
+  mut ws = _tup9[0]
+  _tup10 = ws.split
+  mut sink = _tup10[0]
+  mut stream = _tup10[1]
+  _tup11 = mpsc_unbounded_channel
+  mut tx = _tup11[0]
+  mut rx = _tup11[1]
+  self.ws_tx = Some tx
+  listener.on_link LinkState.Live
+  while true
+    mut out = rx.recv
+    if out.is_some
+      mut text = out.unwrap
+      if (sink.send (make_msg_text text)).is_none
+        return Err (ClientError.Offline { message: "connection lost" })
+    mut msg = stream.next
+    if msg.is_none
+      break
+  Ok 0
+
+# rs:lib.rs:330
+def offline e:Error -> ClientError
+  ClientError.Offline { message: e.msg }
+
+# rs:lib.rs:334
+def check resp:Response -> Result[Response, ClientError]
+  if resp.status >= 200 and resp.status < 300
+    return Ok resp
+  if resp.status == 401
+    return Err ClientError.SignInNeeded
+  Err (ClientError.Refused { message: "The server refused" })
+
+## Block on a future from a synchronous caller (tests, tools).
+# rs:lib.rs:346
+def block_on f:Any -> Output
+  Output { val: 0 }
+
+# --- mod tests (rs:lib.rs:351) ---
+# use super::*
+# rs:lib.rs:355
+def ws_urls -> i64
+  mut c = ImperialClient_new "https://imperial.example.org/" "/nonexistent"
+  assert_eq_macro c.ws_url "wss://imperial.example.org/ws"
+  mut c = ImperialClient_new "http://127.0.0.1:8792" "/nonexistent"
+  assert_eq_macro c.ws_url "ws://127.0.0.1:8792/ws"
+

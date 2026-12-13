@@ -1,0 +1,241 @@
+## Auto-ported from frame.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Rongtai Standard BLE (`RTMSG` / `RT8801A`) framing, CRC-16/CCITT-FALSE, and stream reassembly.
+## 
+## Warranty-safety invariant:
+## - Only `0x2001` (runtime control & status poll), `0x2003` (read-only board versions),
+## and `0x5106` (read-only hardware info) frames can be constructed.
+## - Firmware upgrade (`0x60xx`), flash program writes (`0x0241`/`0x0242`/`0x0243`), and
+## the Jieli OTA/audio GATT service (`0000ae00`) are explicitly forbidden.
+# rs:frame.rs:9
+def SERVICE_UUID -> String
+  "0000fff0-0000-1000-8000-00805f9b34fb"
+# rs:frame.rs:10
+def WRITE_CHAR_UUID -> String
+  "0000fff1-0000-1000-8000-00805f9b34fb"
+# rs:frame.rs:11
+def NOTIFY_CHAR_UUID -> String
+  "0734594a-a8e7-4b1a-a6b1-cd5243059a57"
+# rs:frame.rs:12
+def FORBIDDEN_OTA_SERVICE_UUID -> String
+  "0000ae00-0000-1000-8000-00805f9b34fb"
+# rs:frame.rs:13
+def MANUFACTURER_COMPANY_ID -> i64
+  0x05D6
+# rs:frame.rs:14
+def MANUFACTURER_MAGIC -> Array[i64]
+  "RTMSG"
+# rs:frame.rs:16
+def HEADER -> Array[i64]
+  [0x55, 0xAA]
+# rs:frame.rs:17
+def TARGET_MAIN -> i64
+  0x01
+# rs:frame.rs:18
+def LOCAL_BLE -> i64
+  0x03
+## Standard runtime control & 128-byte live telemetry poll (`{0x20, 0x01}`).
+# rs:frame.rs:21
+def CMD_STANDARD -> Array[i64]
+  [0x20, 0x01]
+## Read-only subsystem firmware version query (`{0x20, 0x03}`).
+# rs:frame.rs:23
+def CMD_ALL_VERSIONS -> Array[i64]
+  [0x20, 0x03]
+## Read-only hardware model / region base info query (`{0x51, 0x06}`).
+# rs:frame.rs:25
+def CMD_BASE_INFO -> Array[i64]
+  [0x51, 0x06]
+## Compute CRC-16/CCITT-FALSE (`init = 0xFFFF`, `poly = 0x1021`), matching `CrcUtil.crc_16_CCITT_False`.
+# rs:frame.rs:28
+def crc16_ccitt_false bytes:Array[i64] -> i64
+  mut crc: i64 = 0xFFFF
+  for b in bytes
+    for i in 0..8
+      mut bit = ((b >> (7 - i)) & 1) == 1
+      mut c15 = ((crc >> 15) & 1) == 1
+      crc = crc << 1
+      if bit ^ c15
+        crc = crc ^ 0x1021
+  crc
+
+## Warranty-safety allowlist for outgoing frame command IDs.
+# rs:frame.rs:44
+def is_warranty_safe_cmd cmd:Array[i64] -> bool
+  rs_compat.matches_pat cmd
+
+## Build a framed packet `[0x55, 0xAA, target, local, seq, cmd_lo, cmd_hi, len_lo, len_hi, payload..., crc_lo, crc_hi]`.
+# rs:frame.rs:49
+def build_frame target:i64 seq:i64 cmd:Array[i64] payload:Array[i64] -> Array[i64]
+  assert_macro (is_warranty_safe_cmd cmd) "Refusing to build non-allowlisted command {:02X}{:02X}" cmd[0] cmd[1]
+  mut seq = rs_compat.if_else (seq == 0) 1 seq
+  mut len = payload.length
+  mut buf = []
+  buf.extend_from_slice HEADER
+  buf.push target
+  buf.push LOCAL_BLE
+  buf.push seq
+  buf.push cmd[1]
+  buf.push cmd[0]
+  buf.push (len & 0xFF)
+  buf.push ((len >> 8) & 0xFF)
+  buf.extend_from_slice payload
+  mut crc = crc16_ccitt_false buf
+  buf.push (crc & 0xFF)
+  buf.push ((crc >> 8) & 0xFF)
+  buf
+
+## Build a read-only `0x2001` status poll (zero payload — never modifies chair state).
+# rs:frame.rs:75
+def build_status_poll seq:i64 -> Array[i64]
+  build_frame TARGET_MAIN seq CMD_STANDARD []
+
+## Build a read-only `0x2003` subsystem version query.
+# rs:frame.rs:80
+def build_version_query seq:i64 -> Array[i64]
+  build_frame TARGET_MAIN seq CMD_ALL_VERSIONS []
+
+## Build a read-only `0x5106` hardware model/region info query.
+# rs:frame.rs:85
+def build_base_info_query seq:i64 -> Array[i64]
+  build_frame TARGET_MAIN seq CMD_BASE_INFO []
+
+## Boards the vendor app itself sends the read-only `0x5106` info query to
+## (`StandardConstant.getBoardModelByAddr`): main, tablet UI, leg unit, upper and lower back
+## mech, armrest key panel, health sensor.
+# rs:frame.rs:92
+def INFO_QUERY_BOARDS -> Array[i64]
+  [0x01, 0x0F, 0xA2, 0xA4, 0xA6, 0xAF, 0xC4]
+## Build a read-only `0x5106` firmware-info query for one board. Returns `None` for any
+## address outside [`INFO_QUERY_BOARDS`]: nothing else is ever addressed.
+# rs:frame.rs:96
+def build_board_info_query target:i64 seq:i64 -> Option[Array[i64]]
+  (INFO_QUERY_BOARDS.contains target).then (fn () = build_frame target seq CMD_BASE_INFO [])
+
+## Build a standard runtime `0x2001` key command packet (2-byte little-endian key code).
+# rs:frame.rs:103
+def build_key_command seq:i64 key_code:i64 -> Array[i64]
+  build_frame TARGET_MAIN seq CMD_STANDARD key_code.to_le_bytes
+
+# rs:frame.rs:108
+struct DecodedFrame
+  target: i64
+  source: i64
+  seq: i64
+  cmd: Array[i64]
+  raw_cmd: Array[i64]
+  payload: Array[i64]
+  raw: Array[i64]
+
+def DecodedFrame_default -> DecodedFrame
+  DecodedFrame
+    target: 0
+    source: 0
+    seq: 0
+    cmd: []
+    raw_cmd: []
+    payload: []
+    raw: []
+
+## Reassembles potentially fragmented BLE notifications into CRC-verified `0x55 0xAA` frames.
+# rs:frame.rs:121
+struct FrameReassembler
+  buf: Array[i64]
+
+def FrameReassembler_default -> FrameReassembler
+  FrameReassembler
+    buf: []
+
+# --- impl FrameReassembler (rs:frame.rs:125) ---
+# rs:frame.rs:126
+def FrameReassembler_new -> FrameReassembler
+  FrameReassembler { buf: [] }
+
+# rs:frame.rs:130
+def FrameReassembler_push inout self:FrameReassembler chunk:Array[i64] -> Array[DecodedFrame]
+  self.buf.extend_from_slice chunk
+  if self.buf.length > 4096
+    mut drain = self.buf.length - 1024
+    self.buf.drain (0..drain)
+  mut frames = []
+  while true
+    _opt0 = (self.buf.windows 2).position (fn (w) = w == HEADER)
+    if _opt0.is_none
+      if self.buf.last == Some HEADER[0]
+        self.buf.drain (0..(self.buf.length - 1))
+      else
+        self.buf.clear
+      break
+    mut pos = _opt0.unwrap
+    if pos > 0
+      self.buf.drain (0..pos)
+    if self.buf.length < 11
+      break
+    mut payload_len = u16_from_le_bytes [self.buf[7], self.buf[8]]
+    if payload_len > 1024
+      self.buf.drain (0..2)
+      continue
+    mut total_len = (9 + payload_len) + 2
+    if self.buf.length < total_len
+      break
+    mut candidate = self.buf[0:total_len]
+    mut expected_crc = crc16_ccitt_false candidate[0:(total_len - 2)]
+    mut got_crc = u16_from_le_bytes [candidate[total_len - 2], candidate[total_len - 1]]
+    if expected_crc == got_crc
+      mut raw_cmd = [candidate[6], candidate[5]]
+      mut cmd = [raw_cmd[0] & 0x7F, raw_cmd[1]]
+      frames.push (DecodedFrame
+        target: candidate[2]
+        source: candidate[3]
+        seq: candidate[4]
+        cmd: cmd
+        raw_cmd: raw_cmd
+        payload: candidate[9:9 + payload_len].to_vec
+        raw: candidate.to_vec)
+      self.buf.drain (0..total_len)
+    else
+      self.buf.drain (0..2)
+  frames
+
+# rs:frame.rs:193
+def bytes_to_hex bytes:Array[i64] -> String
+  (bytes |> map (fn (b) = "$b")).join " "
+
+# --- mod tests (rs:frame.rs:202) ---
+# use super::*
+# rs:frame.rs:206
+def matches_live_captured_poll_frames -> i64
+  assert_eq_macro (build_status_poll 1) [0x55, 0xaa, 0x01, 0x03, 0x01, 0x01, 0x20, 0x00, 0x00, 0xae, 0x58]
+  assert_eq_macro (build_version_query 2) [0x55, 0xaa, 0x01, 0x03, 0x02, 0x03, 0x20, 0x00, 0x00, 0x14, 0x5b]
+  assert_eq_macro (build_base_info_query 4) [0x55, 0xaa, 0x01, 0x03, 0x04, 0x06, 0x51, 0x00, 0x00, 0xec, 0xc5]
+
+# rs:frame.rs:222
+def reassembles_live_rt8801a_status_frame -> i64
+  mut hex = "55aa03010101a080000000000000000a00ae460000000000000000000000000000001000000000700000000000000000000000000000000000000000000000000000020000010000000000000000000000000000000000000000000000000000000000000000000000d53d0000731d641c00712521445312121b00601a000000c095a4420300000000816f"
+  mut bytes = ((0..hex.length).step_by 2) |> map (fn (i) = (u8_from_str_radix hex[i:i + 2] 16).unwrap)
+  mut r = FrameReassembler_new
+  mut out = []
+  for chunk in bytes.chunks 20
+    out.extend (r.push chunk)
+  assert_eq_macro out.length 1
+  assert_eq_macro out[0].target LOCAL_BLE
+  assert_eq_macro out[0].source TARGET_MAIN
+  assert_eq_macro out[0].cmd CMD_STANDARD
+  assert_eq_macro out[0].payload.length 128
+
+# --- mod board_query_tests (rs:frame.rs:243) ---
+# use super::*
+# rs:frame.rs:247
+def info_queries_only_go_to_boards_the_vendor_app_queries -> i64
+  mut pkt = (build_board_info_query 0xA6 7).unwrap
+  assert_eq_macro pkt[0:9] [0x55, 0xAA, 0xA6, LOCAL_BLE, 7, 0x06, 0x51, 0, 0]
+  assert_eq_macro pkt.length 11
+  assert_eq_macro (build_board_info_query TARGET_MAIN 1).unwrap (build_base_info_query 1)
+  for other in [0x00, 0x13, 0x40, 0xA8, 0xC0, 0xFF]
+    assert_macro (build_board_info_query other 1).is_none "0x{other:02X}"
+

@@ -1,0 +1,1144 @@
+## Pure-BenLang BenUI Companion Window for Ultra Imperial Chair Controller.
+## Uses declarative Hearth/Arbor UI widgets + Liquid Glass menus & sheets.
+import string
+import ui
+import vulkan
+import chair_proto
+import server
+from ui import Color, El, Theme, UiTree
+from chair_proto import AutoProgramMeta, TechMeta, Routine, RoutineStep
+from server import ImperialState
+
+struct UiViewState
+  active_tab: String
+  scroll_y: i64
+  selected_mech: String
+  inspect_prog_id: i64
+  view_routine_id: String
+  quick_menu_open: bool
+  hovered_action: String
+  toast_msg: String
+
+def ui_view_state_new -> UiViewState
+  UiViewState {
+    active_tab: "home",
+    scroll_y: 0,
+    selected_mech: "upper",
+    inspect_prog_id: 0,
+    view_routine_id: "",
+    quick_menu_open: false,
+    hovered_action: "",
+    toast_msg: ""
+  }
+
+def c_bg -> Color
+  Color { r: 16, g: 19, b: 27, a: 255 }
+
+def c_topbar -> Color
+  Color { r: 22, g: 26, b: 36, a: 255 }
+
+def c_sidebar -> Color
+  Color { r: 19, g: 22, b: 31, a: 255 }
+
+def c_card -> Color
+  Color { r: 27, g: 32, b: 45, a: 245 }
+
+def c_subcard -> Color
+  Color { r: 20, g: 25, b: 36, a: 235 }
+
+def c_border -> Color
+  Color { r: 52, g: 62, b: 84, a: 255 }
+
+def c_fg -> Color
+  Color { r: 240, g: 243, b: 250, a: 255 }
+
+def c_muted -> Color
+  Color { r: 148, g: 160, b: 184, a: 255 }
+
+def c_accent -> Color
+  Color { r: 14, g: 165, b: 233, a: 255 }
+
+def c_teal -> Color
+  Color { r: 20, g: 184, b: 166, a: 255 }
+
+def c_danger -> Color
+  Color { r: 220, g: 53, b: 69, a: 255 }
+
+def c_warn -> Color
+  Color { r: 217, g: 119, b: 6, a: 255 }
+
+def c_btn -> Color
+  Color { r: 42, g: 49, b: 66, a: 255 }
+
+def c_green -> Color
+  Color { r: 34, g: 197, b: 94, a: 255 }
+
+def pill_btn label:String action:String active:bool w:i64=0 h:i64=30 -> El
+  mut bg = c_btn
+  mut prim = false
+  if active
+    bg = c_accent
+    prim = true
+  ui.ui_Button text=label width=w height=h pad=12 radius=(h / 2) size=12 primary=prim has_bg=true bg=bg has_fg=true fg=c_fg action=action
+
+def seg_btn label:String action:String active:bool -> El
+  mut bg = Color { r: 35, g: 41, b: 56, a: 255 }
+  if active
+    bg = c_teal
+  ui.ui_Button text=label width=0 height=28 pad=10 radius=9 size=12 primary=active has_bg=true bg=bg has_fg=true fg=c_fg action=action
+
+def badge_pill text:String bg:Color fg:Color -> El
+  ui.ui_Button text=text width=0 height=22 pad=9 radius=11 size=11 has_bg=true bg=bg has_fg=true fg=fg action=""
+
+def sidebar_tab label:String badge:String tab_id:String active_tab:String -> El
+  is_act = tab_id == active_tab
+  mut bg = Color { r: 0, g: 0, b: 0, a: 0 }
+  mut fg = c_muted
+  mut is_bold = false
+  if is_act
+    bg = Color { r: 14, g: 165, b: 233, a: 52 }
+    fg = c_fg
+    is_bold = true
+  mut kids: Array[El] = [
+    ui.ui_Label text=label size=13 bold=is_bold height=24 flex=1 fg=fg action="tab:$tab_id"
+  ]
+  if not badge.is_empty
+    mut bbg = Color { r: 38, g: 45, b: 62, a: 255 }
+    mut bfg = c_muted
+    if is_act
+      bbg = Color { r: 14, g: 165, b: 233, a: 90 }
+      bfg = c_fg
+    kids.push (badge_pill badge bbg bfg)
+  ui.ui_Row spacing=6 pad=8 height=34 radius=10 has_bg=is_act bg=bg action="tab:$tab_id" children=kids
+
+def build_signal_bars bars:i64 -> El
+  mut c1 = Color { r: 64, g: 72, b: 90, a: 255 }
+  mut c2 = c1
+  mut c3 = c1
+  mut c4 = c1
+  if bars >= 1
+    c1 = c_green
+  if bars >= 2
+    c2 = c_green
+  if bars >= 3
+    c3 = c_green
+  if bars >= 4
+    c4 = c_green
+  ui.ui_Row spacing=2 pad=0 width=28 height=16 children=[
+    ui.ui_Column spacing=0 pad=0 width=4 children=[ui.ui_Spacer 1, ui.ui_Row spacing=0 pad=0 height=5 width=4 radius=2 has_bg=true bg=c1],
+    ui.ui_Column spacing=0 pad=0 width=4 children=[ui.ui_Spacer 1, ui.ui_Row spacing=0 pad=0 height=8 width=4 radius=2 has_bg=true bg=c2],
+    ui.ui_Column spacing=0 pad=0 width=4 children=[ui.ui_Spacer 1, ui.ui_Row spacing=0 pad=0 height=11 width=4 radius=2 has_bg=true bg=c3],
+    ui.ui_Column spacing=0 pad=0 width=4 children=[ui.ui_Spacer 1, ui.ui_Row spacing=0 pad=0 height=14 width=4 radius=2 has_bg=true bg=c4]
+  ]
+
+def build_topbar st:ImperialState vs:UiViewState -> El
+  mut dot_col = c_muted
+  mut conn_lbl = "Chair Disconnected"
+  if st.connection == "demo"
+    dot_col = c_teal
+    conn_lbl = "Demo Simulator · ${st.link_quality.rssi_dbm} dBm · ${st.link_quality.rtt_ms}ms"
+  elif st.connection == "connected"
+    dot_col = c_green
+    conn_lbl = "${st.hardware_info.model} · ${st.link_quality.rssi_dbm} dBm · ${st.link_quality.rtt_ms}ms"
+  elif st.connection == "scanning"
+    dot_col = c_accent
+    conn_lbl = "Scanning BLE (0000fff0)..."
+
+  mut safety_lbl = "Control Unlocked"
+  mut safety_bg = c_teal
+  if st.read_only
+    safety_lbl = "Read-Only Lock"
+    safety_bg = c_warn
+
+  mut menu_bg = c_btn
+  if vs.quick_menu_open
+    menu_bg = c_accent
+
+  ui.ui_Row spacing=10 pad=10 height=54 has_bg=true bg=c_topbar action="window:drag" children=[
+    ui.ui_Button text="●" width=24 height=24 pad=2 radius=12 size=13 has_bg=true bg=(Color { r: 30, g: 36, b: 50, a: 255 }) has_fg=true fg=dot_col action="tab:device",
+    ui.ui_Column spacing=1 pad=0 width=290 children=[
+      ui.ui_Row spacing=8 pad=0 height=20 children=[
+        ui.ui_Label text="Ultra Imperial" size=15 bold=true height=20 width=112 fg=c_fg,
+        build_signal_bars st.link_quality.bars
+      ],
+      ui.ui_Label text=conn_lbl size=11 height=15 fg=c_muted
+    ],
+    ui.ui_Spacer 1,
+    ui.ui_Button text="Quick Menu ⌄" width=122 height=30 pad=10 radius=15 size=12 primary=vs.quick_menu_open has_bg=true bg=menu_bg has_fg=true fg=c_fg action="btn:toggle_quick_menu",
+    ui.ui_Button text=safety_lbl width=128 height=30 pad=10 radius=15 size=12 primary=false has_bg=true bg=safety_bg has_fg=true fg=c_fg action="btn:toggle_read_only",
+    ui.ui_Button text="STOP" width=76 height=30 pad=10 radius=15 size=12 primary=true has_bg=true bg=c_danger has_fg=true fg=c_fg action="btn:EmergencyStop",
+    ui.ui_ChromeButtons
+  ]
+
+def build_sidebar st:ImperialState vs:UiViewState -> El
+  s = st.status
+  up_pct = chair_proto.upper_track_pct s.mechs.upper_track
+  lo_pct = chair_proto.lower_track_pct s.mechs.lower_track
+  mut pwr_lbl = "Power On"
+  mut pwr_bg = c_teal
+  if s.powered_on
+    pwr_lbl = "Power Off"
+    pwr_bg = c_accent
+
+  ui.ui_Column spacing=6 pad=12 width=198 has_bg=true bg=c_sidebar children=[
+    ui.ui_Label text="NAVIGATION" size=10 bold=true height=16 fg=c_muted,
+    sidebar_tab "Home" "" "home" vs.active_tab,
+    sidebar_tab "Auto Programs" "12" "auto" vs.active_tab,
+    sidebar_tab "Manual Syner-D" "" "manual" vs.active_tab,
+    sidebar_tab "Routines" "${st.routines.length}" "routines" vs.active_tab,
+    sidebar_tab "Chair & BLE" "" "device" vs.active_tab,
+    ui.ui_Spacer 1,
+    ui.ui_Card pad=10 spacing=6 radius=12 bg=c_subcard border=c_border children=[
+      ui.ui_Label text="LIVE TELEMETRY" size=10 bold=true height=14 fg=c_muted,
+      ui.ui_Row spacing=6 pad=0 height=18 children=[
+        ui.ui_Label text="Remaining" size=11 height=18 fg=c_muted,
+        ui.ui_Spacer 1,
+        ui.ui_Label text=(chair_proto.format_mmss s.remain_seconds) size=12 bold=true mono=true height=18 fg=c_fg
+      ],
+      ui.ui_Row spacing=6 pad=0 height=18 children=[
+        ui.ui_Label text="Upper Track" size=11 height=18 fg=c_muted,
+        ui.ui_Spacer 1,
+        ui.ui_Label text="$up_pct%" size=11 bold=true height=18 fg=c_accent
+      ],
+      ui.ui_Progress value=up_pct height=5,
+      ui.ui_Row spacing=6 pad=0 height=18 children=[
+        ui.ui_Label text="Lower Track" size=11 height=18 fg=c_muted,
+        ui.ui_Spacer 1,
+        ui.ui_Label text="$lo_pct%" size=11 bold=true height=18 fg=c_teal
+      ],
+      ui.ui_Progress value=lo_pct height=5
+    ],
+    ui.ui_Button text=pwr_lbl width=0 height=32 pad=10 radius=16 size=12 primary=true has_bg=true bg=pwr_bg has_fg=true fg=c_fg action="btn:power"
+  ]
+
+def build_banners st:ImperialState -> Array[El]
+  mut out: Array[El] = []
+  if chair_proto.pinch_any_triggered st.status.pinch
+    out.push (ui.ui_Card pad=10 spacing=6 radius=12 bg=(Color { r: 127, g: 29, b: 29, a: 220 }) border=c_danger children=[
+      ui.ui_Row spacing=8 pad=0 height=24 children=[
+        ui.ui_Label text="PINCH SAFETY SENSOR TRIGGERED — Clear backrest and legrest!" size=12 bold=true height=22 fg=c_fg flex=1,
+        pill_btn "Clear Demo" "btn:toggle_pinch_demo" false 90 24
+      ]
+    ])
+  if st.read_only
+    out.push (ui.ui_Card pad=10 spacing=6 radius=12 bg=(Color { r: 92, g: 56, b: 14, a: 210 }) border=c_warn children=[
+      ui.ui_Row spacing=8 pad=0 height=26 children=[
+        ui.ui_Label text="Read-Only Safety Mode active — live telemetry streaming, chair writes locked." size=12 height=22 fg=c_fg flex=1,
+        pill_btn "Unlock" "btn:unlock_control" true 76 26
+      ]
+    ])
+  if not st.last_error.is_empty
+    out.push (ui.ui_Card pad=10 spacing=6 radius=12 bg=(Color { r: 110, g: 28, b: 36, a: 220 }) border=c_danger children=[
+      ui.ui_Row spacing=8 pad=0 height=24 children=[
+        ui.ui_Label text=st.last_error size=12 height=22 fg=c_fg flex=1,
+        pill_btn "Dismiss" "btn:clear_error" false 76 24
+      ]
+    ])
+  if st.routine_run.active
+    rr = st.routine_run
+    mut pr_lbl = "Pause"
+    mut pr_act = "btn:pause_routine"
+    if rr.paused
+      pr_lbl = "Resume"
+      pr_act = "btn:resume_routine"
+    out.push (ui.ui_Card pad=10 spacing=6 radius=12 bg=(Color { r: 17, g: 58, b: 64, a: 220 }) border=c_teal children=[
+      ui.ui_Row spacing=8 pad=0 height=28 children=[
+        ui.ui_Label text="${rr.routine_name} · Step ${rr.step_index + 1}/${rr.total_steps}: ${rr.step_title} (${chair_proto.format_mmss rr.step_remaining_secs})" size=12 bold=true height=22 fg=c_fg flex=1,
+        pill_btn pr_lbl pr_act false 72 26,
+        pill_btn "Skip" "btn:next_routine_step" false 58 26,
+        ui.ui_Button text="Stop" width=58 height=26 pad=8 radius=13 size=12 primary=true has_bg=true bg=c_danger has_fg=true fg=c_fg action="btn:stop_routine"
+      ]
+    ])
+  if st.capture_run.active
+    cr = st.capture_run
+    out.push (ui.ui_Card pad=10 spacing=6 radius=12 bg=(Color { r: 46, g: 30, b: 56, a: 220 }) border=c_accent children=[
+      ui.ui_Row spacing=8 pad=0 height=26 children=[
+        ui.ui_Label text="REC ${cr.current_program_name} · ${chair_proto.format_mmss cr.elapsed_secs} · ${cr.frames_recorded} frames · ${cr.phases_detected} phases" size=12 bold=true height=22 fg=c_fg flex=1,
+        ui.ui_Button text="Stop & Save" width=96 height=26 pad=8 radius=13 size=12 primary=true has_bg=true bg=c_danger has_fg=true fg=c_fg action="btn:stop_capture"
+      ]
+    ])
+  out
+
+def build_home_view st:ImperialState -> El
+  s = st.status
+  mut mode_lbl = "Standby"
+  if s.powered_on
+    if s.paused
+      mode_lbl = "Paused"
+    elif s.auto_program_id > 0
+      mode_lbl = "Auto: ${chair_proto.auto_program_display_name s.auto_program_id}"
+    elif s.upper_manual_mode > 0 or s.lower_manual_mode > 0
+      mode_lbl = "Manual Syner-D (${chair_proto.upper_technique_label s.upper_manual_mode})"
+    else
+      mode_lbl = "Ready"
+
+  mut pwr_lbl = "Power On"
+  if s.powered_on
+    pwr_lbl = "Power Off"
+  mut pause_lbl = "Pause"
+  if s.paused
+    pause_lbl = "Resume"
+
+  hero = ui.ui_Card pad=16 spacing=12 radius=14 bg=c_card border=c_border children=[
+    ui.ui_Row spacing=10 pad=0 height=48 children=[
+      ui.ui_Column spacing=4 pad=0 flex=1 children=[
+        ui.ui_Row spacing=6 pad=0 height=22 children=[
+          badge_pill mode_lbl (Color { r: 14, g: 165, b: 233, a: 55 }) c_accent,
+          ui.ui_Spacer 1
+        ],
+        ui.ui_Label text="4D Level ${s.strength_4d} · Zero-G ${s.zero_gravity} · Back Heat ${s.heat_back} · Foot Heat ${s.heat_foot}" size=12 height=18 fg=c_muted
+      ],
+      ui.ui_Column spacing=2 pad=0 width=120 children=[
+        ui.ui_Label text=(chair_proto.format_mmss s.remain_seconds) size=22 bold=true mono=true height=26 align=2 fg=c_fg,
+        ui.ui_Label text="Timer: ${chair_proto.status_timer_minutes s} min" size=11 height=16 align=2 fg=c_muted
+      ]
+    ],
+    ui.ui_Row spacing=10 pad=0 height=34 children=[
+      ui.ui_Button text=pwr_lbl width=0 height=34 pad=14 radius=12 size=13 primary=s.powered_on has_bg=true bg=c_accent has_fg=true fg=c_fg action="btn:power",
+      pill_btn pause_lbl "btn:pause" s.paused 0 34,
+      ui.ui_Button text="Emergency Stop" width=0 height=34 pad=14 radius=12 size=13 primary=true has_bg=true bg=c_danger has_fg=true fg=c_fg action="btn:EmergencyStop"
+    ]
+  ]
+
+  posture_card = ui.ui_Card pad=14 spacing=10 flex=1 radius=14 bg=c_card border=c_border children=[
+    ui.ui_Row spacing=8 pad=0 height=24 children=[
+      ui.ui_Label text="Zero Gravity & Posture" size=14 bold=true height=22 fg=c_fg flex=1,
+      badge_pill "ZG ${s.zero_gravity}" c_subcard c_teal
+    ],
+    ui.ui_Row spacing=6 pad=0 height=30 children=[
+      seg_btn "Upright" "btn:zg:0" (s.zero_gravity == 0),
+      seg_btn "Zero-G 1" "btn:zg:1" (s.zero_gravity == 1),
+      seg_btn "Zero-G 2" "btn:zg:2" (s.zero_gravity == 2)
+    ],
+    ui.ui_Row spacing=8 pad=0 height=18 children=[
+      ui.ui_Label text="Backrest ${s.mechs.backrest / 2}%" size=11 height=18 fg=c_muted flex=1,
+      ui.ui_Label text="Legrest ${s.mechs.legrest / 2}%" size=11 height=18 align=2 fg=c_muted flex=1
+    ],
+    ui.ui_Row spacing=8 pad=0 height=28 children=[
+      pill_btn "Backrest Up" "btn:act:back_up" false 0 28,
+      pill_btn "Backrest Recline" "btn:act:back_down" false 0 28
+    ],
+    ui.ui_Row spacing=8 pad=0 height=28 children=[
+      pill_btn "Footrest Up" "btn:act:foot_up" false 0 28,
+      pill_btn "Footrest Down" "btn:act:foot_down" false 0 28
+    ],
+    ui.ui_Row spacing=8 pad=0 height=28 children=[
+      pill_btn "Mech Up" "btn:act:mech_up" false 0 28,
+      pill_btn "Mech Down" "btn:act:mech_down" false 0 28
+    ]
+  ]
+
+  mut led_lbl = "LED Off"
+  if s.led_on
+    led_lbl = "LED On"
+  mut sleep_lbl = "Sleep Off"
+  if s.sleep_mode
+    sleep_lbl = "Sleep On"
+  mut voice_lbl = "Voice Off"
+  if s.voice_control
+    voice_lbl = "Voice On"
+  mut rock_lbl = "Rocking Off"
+  if s.rocking_chair
+    rock_lbl = "Rocking On"
+
+  comfort_card = ui.ui_Card pad=14 spacing=8 flex=1 radius=14 bg=c_card border=c_border children=[
+    ui.ui_Label text="Quick Comfort & Environment" size=14 bold=true height=22 fg=c_fg,
+    ui.ui_Row spacing=6 pad=0 height=20 children=[
+      ui.ui_Label text="Back Heat" size=12 bold=true height=18 fg=c_fg flex=1,
+      badge_pill "Level ${s.heat_back}" c_subcard c_muted
+    ],
+    ui.ui_Row spacing=6 pad=0 height=28 children=[
+      seg_btn "Off" "btn:heat_back:0" (s.heat_back == 0),
+      seg_btn "1" "btn:heat_back:1" (s.heat_back == 1),
+      seg_btn "2" "btn:heat_back:2" (s.heat_back == 2),
+      seg_btn "3" "btn:heat_back:3" (s.heat_back == 3)
+    ],
+    ui.ui_Row spacing=6 pad=0 height=20 children=[
+      ui.ui_Label text="Foot Heat" size=12 bold=true height=18 fg=c_fg flex=1,
+      badge_pill "Level ${s.heat_foot}" c_subcard c_muted
+    ],
+    ui.ui_Row spacing=6 pad=0 height=28 children=[
+      seg_btn "Off" "btn:heat_foot:0" (s.heat_foot == 0),
+      seg_btn "1" "btn:heat_foot:1" (s.heat_foot == 1),
+      seg_btn "2" "btn:heat_foot:2" (s.heat_foot == 2),
+      seg_btn "3" "btn:heat_foot:3" (s.heat_foot == 3)
+    ],
+    ui.ui_Row spacing=6 pad=0 height=20 children=[
+      ui.ui_Label text="Speaker Volume" size=12 bold=true height=18 fg=c_fg flex=1,
+      badge_pill "${s.volume}" c_subcard c_muted
+    ],
+    ui.ui_Row spacing=5 pad=0 height=28 children=[
+      seg_btn "Mute" "btn:vol:0" (s.volume == 0),
+      seg_btn "2" "btn:vol:2" (s.volume == 2),
+      seg_btn "4" "btn:vol:4" (s.volume == 4),
+      seg_btn "6" "btn:vol:6" (s.volume == 6),
+      seg_btn "8" "btn:vol:8" (s.volume == 8),
+      seg_btn "9" "btn:vol:9" (s.volume == 9)
+    ],
+    ui.ui_Row spacing=6 pad=0 height=28 children=[
+      pill_btn led_lbl "btn:led" s.led_on 0 28,
+      pill_btn sleep_lbl "btn:sleep" s.sleep_mode 0 28
+    ],
+    ui.ui_Row spacing=6 pad=0 height=28 children=[
+      pill_btn voice_lbl "btn:voice" s.voice_control 0 28,
+      pill_btn rock_lbl "btn:rocking" s.rocking_chair 0 28
+    ]
+  ]
+
+  ui.ui_Column spacing=12 pad=0 children=[
+    hero,
+    ui.ui_Row spacing=12 pad=0 children=[posture_card, comfort_card]
+  ]
+
+def build_auto_card p:AutoProgramMeta active_pid:i64 -> El
+  is_act = active_pid == p.id
+  mut card_bg = c_subcard
+  mut card_bd = c_border
+  mut launch_lbl = "Launch"
+  if is_act
+    card_bg = Color { r: 16, g: 52, b: 74, a: 245 }
+    card_bd = c_accent
+    launch_lbl = "Running"
+  ui.ui_Card pad=10 spacing=5 flex=1 radius=12 bg=card_bg border=card_bd action="btn:inspect_auto:${p.id}" children=[
+    ui.ui_Row spacing=6 pad=0 height=22 children=[
+      ui.ui_Label text=p.name size=13 bold=true height=20 fg=c_fg flex=1,
+      badge_pill p.category (Color { r: 38, g: 46, b: 64, a: 255 }) c_accent
+    ],
+    ui.ui_WrapLabel text=p.subtitle size=11 fg=c_muted,
+    ui.ui_Row spacing=6 pad=0 height=26 children=[
+      pill_btn launch_lbl "btn:auto:${p.id}" is_act 86 24,
+      pill_btn "Inspect" "btn:inspect_auto:${p.id}" false 74 24
+    ]
+  ]
+
+def build_auto_view st:ImperialState vs:UiViewState -> El
+  s = st.status
+  progs = chair_proto.all_auto_programs
+  mut prog_rows: Array[El] = []
+  mut i: i64 = 0
+  while i < progs.length
+    mut row_cards: Array[El] = []
+    mut j: i64 = 0
+    while j < 3 and (i + j) < progs.length
+      row_cards.push (build_auto_card progs[i + j] s.auto_program_id)
+      j += 1
+    prog_rows.push (ui.ui_Row spacing=10 pad=0 children=row_cards)
+    i += 3
+
+  mut cap_rows: Array[El] = []
+  for c in st.captures
+    cap_rows.push (ui.ui_Card pad=10 spacing=4 radius=10 bg=c_subcard border=c_border children=[
+      ui.ui_Row spacing=8 pad=0 height=26 children=[
+        ui.ui_Label text="${c.program_name} (${c.duration_secs}s · ${c.sample_count} frames · ${c.stage_count} stages)" size=12 bold=true height=20 fg=c_fg flex=1,
+        pill_btn "Rebuild Routine" "btn:rebuild_cap:${c.id}" false 116 24,
+        pill_btn "Del" "btn:del_cap:${c.id}" false 46 24
+      ]
+    ])
+
+  mut autorec_lbl = "Auto-Rec: OFF"
+  if st.capture_run.auto_passive
+    autorec_lbl = "Auto-Rec: ON"
+  tmins = chair_proto.status_timer_minutes s
+  mut cols: Array[El] = [
+    ui.ui_Card pad=14 spacing=10 radius=14 bg=c_card border=c_border children=[
+      ui.ui_Row spacing=8 pad=0 height=24 children=[
+        ui.ui_Label text="12 Ultra Imperial Auto Programs" size=15 bold=true height=22 fg=c_fg flex=1,
+        badge_pill "Firmware Presets" c_subcard c_teal
+      ],
+      ui.ui_Column spacing=10 pad=0 children=prog_rows
+    ],
+    ui.ui_Card pad=14 spacing=8 radius=14 bg=c_card border=c_border children=[
+      ui.ui_Row spacing=8 pad=0 height=28 children=[
+        ui.ui_Label text="Telemetry Capture & Routine Extractor" size=14 bold=true height=22 fg=c_fg flex=1,
+        pill_btn autorec_lbl "btn:toggle_auto_cap" st.capture_run.auto_passive 114 26,
+        pill_btn "Manual Record" "btn:start_passive_cap" false 112 26,
+        pill_btn "Batch 12" "btn:start_batch_cap" true 86 26,
+        pill_btn "Map Airbags" "btn:start_probe_airbags" false 104 26
+      ]
+    ]
+  ]
+  for cr in cap_rows
+    cols.push cr
+  cols.push (ui.ui_Row spacing=12 pad=0 children=[
+    ui.ui_Card pad=12 spacing=8 flex=1 radius=14 bg=c_card border=c_border children=[
+      ui.ui_Row spacing=6 pad=0 height=22 children=[
+        ui.ui_Label text="Session Duration" size=13 bold=true height=20 fg=c_fg flex=1,
+        badge_pill "${tmins} min" c_subcard c_muted
+      ],
+      ui.ui_Row spacing=6 pad=0 height=28 children=[
+        seg_btn "10 min" "btn:timer:10" (tmins == 10),
+        seg_btn "20 min" "btn:timer:20" (tmins == 20),
+        seg_btn "30 min" "btn:timer:30" (tmins == 30)
+      ]
+    ],
+    ui.ui_Card pad=12 spacing=8 flex=1 radius=14 bg=c_card border=c_border children=[
+      ui.ui_Row spacing=6 pad=0 height=22 children=[
+        ui.ui_Label text="Maximum 4D Intensity" size=13 bold=true height=20 fg=c_fg flex=1,
+        badge_pill "Level ${s.strength_4d}" c_subcard c_muted
+      ],
+      ui.ui_Row spacing=5 pad=0 height=28 children=[
+        seg_btn "Off" "btn:4d:0" (s.strength_4d == 0),
+        seg_btn "1" "btn:4d:1" (s.strength_4d == 1),
+        seg_btn "2" "btn:4d:2" (s.strength_4d == 2),
+        seg_btn "3" "btn:4d:3" (s.strength_4d == 3),
+        seg_btn "4" "btn:4d:4" (s.strength_4d == 4),
+        seg_btn "5" "btn:4d:5" (s.strength_4d == 5)
+      ]
+    ]
+  ])
+  ui.ui_Column spacing=12 pad=0 children=cols
+
+def build_manual_view st:ImperialState vs:UiViewState -> El
+  s = st.status
+  up_pct = chair_proto.upper_track_pct s.mechs.upper_track
+  lo_pct = chair_proto.lower_track_pct s.mechs.lower_track
+
+  mut tech_rows: Array[El] = []
+  if vs.selected_mech == "lower"
+    ltechs = chair_proto.all_lower_techniques
+    mut li: i64 = 0
+    while li < ltechs.length
+      mut rbtns: Array[El] = []
+      mut lj: i64 = 0
+      while lj < 2 and (li + lj) < ltechs.length
+        lt = ltechs[li + lj]
+        rbtns.push (seg_btn lt.label "btn:lower_tech:${lt.code}" (s.lower_manual_mode == lt.code))
+        lj += 1
+      tech_rows.push (ui.ui_Row spacing=6 pad=0 height=28 children=rbtns)
+      li += 2
+  else
+    utechs = chair_proto.all_upper_techniques
+    mut ui_idx: i64 = 0
+    while ui_idx < utechs.length
+      mut rbtns: Array[El] = []
+      mut uj: i64 = 0
+      while uj < 3 and (ui_idx + uj) < utechs.length
+        ut = utechs[ui_idx + uj]
+        rbtns.push (seg_btn ut.label "btn:upper_tech:${ut.code}" (s.upper_manual_mode == ut.code))
+        uj += 1
+      tech_rows.push (ui.ui_Row spacing=6 pad=0 height=28 children=rbtns)
+      ui_idx += 3
+
+  mut cur_focus = s.upper_focus_zone
+  mut cur_speed = s.upper_speed
+  if vs.selected_mech == "lower"
+    cur_focus = s.lower_focus_zone
+    cur_speed = s.lower_speed
+
+  mut up_knd_lbl = "idle"
+  mut up_knd_col = c_muted
+  if s.mechs.upper_kneading
+    up_knd_lbl = "● kneading"
+    up_knd_col = c_teal
+  mut lo_knd_lbl = "idle"
+  mut lo_knd_col = c_muted
+  if s.mechs.lower_kneading
+    lo_knd_lbl = "● kneading"
+    lo_knd_col = c_teal
+
+  mut left_kids: Array[El] = [
+    ui.ui_Label text="Infinity Control · Syner-D Dual Mech" size=14 bold=true height=22 fg=c_fg,
+    ui.ui_Row spacing=8 pad=0 height=20 children=[
+      ui.ui_Label text="Upper Mech ($up_pct%)" size=12 bold=true height=18 fg=c_fg flex=1,
+      badge_pill up_knd_lbl c_subcard up_knd_col
+    ],
+    ui.ui_Progress value=up_pct height=6,
+    ui.ui_Row spacing=8 pad=0 height=20 children=[
+      ui.ui_Label text="Lower Mech ($lo_pct%)" size=12 bold=true height=18 fg=c_fg flex=1,
+      badge_pill lo_knd_lbl c_subcard lo_knd_col
+    ],
+    ui.ui_Progress value=lo_pct height=6,
+    ui.ui_Row spacing=6 pad=0 height=28 children=[
+      seg_btn "Upper Mech" "btn:mech:upper" (vs.selected_mech == "upper"),
+      seg_btn "Lower Mech" "btn:mech:lower" (vs.selected_mech == "lower"),
+      seg_btn "Both Sync" "btn:mech:both" (vs.selected_mech == "both")
+    ]
+  ]
+  for tr in tech_rows
+    left_kids.push tr
+  left_kids.push (ui.ui_Row spacing=6 pad=0 height=20 children=[
+    ui.ui_Label text="Focus Zone" size=12 bold=true height=18 fg=c_fg flex=1,
+    badge_pill "Up:${s.upper_focus_zone} · Low:${s.lower_focus_zone}" c_subcard c_muted
+  ])
+  left_kids.push (ui.ui_Row spacing=6 pad=0 height=28 children=[
+    seg_btn "Whole" "btn:focus:1" (cur_focus == 1),
+    seg_btn "Partial" "btn:focus:2" (cur_focus == 2),
+    seg_btn "Point" "btn:focus:3" (cur_focus == 3),
+    pill_btn "Up" "btn:act:mech_up" false 46 28,
+    pill_btn "Down" "btn:act:mech_down" false 62 28
+  ])
+  left_kids.push (ui.ui_Row spacing=6 pad=0 height=20 children=[
+    ui.ui_Label text="Roller Width" size=12 bold=true height=18 fg=c_fg flex=1
+  ])
+  left_kids.push (ui.ui_Row spacing=6 pad=0 height=28 children=[
+    seg_btn "Narrow" "btn:width:1" (s.width_level == 1),
+    seg_btn "Medium" "btn:width:2" (s.width_level == 2),
+    seg_btn "Wide" "btn:width:3" (s.width_level == 3)
+  ])
+  left_kids.push (ui.ui_Row spacing=6 pad=0 height=20 children=[
+    ui.ui_Label text="Mech Speed" size=12 bold=true height=18 fg=c_fg flex=1,
+    badge_pill "Up:${s.upper_speed} · Low:${s.lower_speed}" c_subcard c_muted
+  ])
+  left_kids.push (ui.ui_Row spacing=5 pad=0 height=28 children=[
+    seg_btn "1" "btn:speed:1" (cur_speed == 1),
+    seg_btn "2" "btn:speed:2" (cur_speed == 2),
+    seg_btn "3" "btn:speed:3" (cur_speed == 3),
+    seg_btn "4" "btn:speed:4" (cur_speed == 4),
+    seg_btn "5" "btn:speed:5" (cur_speed == 5)
+  ])
+  left_kids.push (ui.ui_Row spacing=6 pad=0 height=20 children=[
+    ui.ui_Label text="4D Depth Intensity" size=12 bold=true height=18 fg=c_fg flex=1,
+    badge_pill "Level ${s.strength_4d}" c_subcard c_muted
+  ])
+  left_kids.push (ui.ui_Row spacing=5 pad=0 height=28 children=[
+    seg_btn "Off" "btn:4d:0" (s.strength_4d == 0),
+    seg_btn "1" "btn:4d:1" (s.strength_4d == 1),
+    seg_btn "2" "btn:4d:2" (s.strength_4d == 2),
+    seg_btn "3" "btn:4d:3" (s.strength_4d == 3),
+    seg_btn "4" "btn:4d:4" (s.strength_4d == 4),
+    seg_btn "5" "btn:4d:5" (s.strength_4d == 5)
+  ])
+
+  left_col = ui.ui_Card pad=14 spacing=8 flex=1 radius=14 bg=c_card border=c_border children=left_kids
+
+  mut air_rows: Array[El] = [
+    ui.ui_Row spacing=8 pad=0 height=26 children=[
+      ui.ui_Label text="Airbag Compression Zones" size=14 bold=true height=22 fg=c_fg flex=1,
+      ui.ui_Button text="All Off" width=68 height=26 pad=8 radius=13 size=11 primary=true has_bg=true bg=c_danger has_fg=true fg=c_fg action="btn:air_all_off"
+    ]
+  ]
+  zone_keys = ["all", "shoulder", "arm", "back", "hips", "leg", "foot"]
+  zone_names = ["All Airbags", "Shoulder", "Arms", "Back", "Hips / Seat", "Calves / Legs", "Feet"]
+  zone_vals = [s.air_all_level, s.air_shoulder_level, s.air_arm_level, s.air_back_level, s.air_hip_level, s.air_leg_level, s.air_foot_level]
+  zone_live = [
+    chair_proto.live_airbags_any s.air_live,
+    s.air_live.shoulder, s.air_live.shoulder, s.air_live.back, s.air_live.hips, s.air_live.calf_leg, s.air_live.foot
+  ]
+  mut zi: i64 = 0
+  while zi < zone_keys.length
+    zk = zone_keys[zi]
+    zn = zone_names[zi]
+    zv = zone_vals[zi]
+    zl = zone_live[zi]
+    mut hdr_kids: Array[El] = [ui.ui_Label text=zn size=12 bold=true height=18 fg=c_fg flex=1]
+    if zl
+      hdr_kids.push (badge_pill "● inflating" (Color { r: 17, g: 68, b: 68, a: 255 }) c_teal)
+    hdr_kids.push (badge_pill "$zv" c_subcard c_muted)
+    air_rows.push (ui.ui_Row spacing=6 pad=0 height=20 children=hdr_kids)
+    air_rows.push (ui.ui_Row spacing=4 pad=0 height=26 children=[
+      seg_btn "Off" "btn:air:$zk:0" (zv == 0),
+      seg_btn "1" "btn:air:$zk:1" (zv == 1),
+      seg_btn "2" "btn:air:$zk:2" (zv == 2),
+      seg_btn "3" "btn:air:$zk:3" (zv == 3),
+      seg_btn "4" "btn:air:$zk:4" (zv == 4),
+      seg_btn "5" "btn:air:$zk:5" (zv == 5)
+    ])
+    zi += 1
+
+  right_col = ui.ui_Column spacing=12 pad=0 flex=1 children=[
+    ui.ui_Card pad=14 spacing=6 radius=14 bg=c_card border=c_border children=air_rows,
+    ui.ui_Card pad=14 spacing=8 radius=14 bg=c_card border=c_border children=[
+      ui.ui_Label text="Rollers & Heat" size=14 bold=true height=22 fg=c_fg,
+      ui.ui_Row spacing=6 pad=0 height=20 children=[
+        ui.ui_Label text="Foot Rollers (Reflexology)" size=12 bold=true height=18 fg=c_fg flex=1,
+        badge_pill "${s.foot_roller_speed}" c_subcard c_muted
+      ],
+      ui.ui_Row spacing=5 pad=0 height=26 children=[
+        seg_btn "Off" "btn:foot_roll:0" (s.foot_roller_speed == 0),
+        seg_btn "1" "btn:foot_roll:1" (s.foot_roller_speed == 1),
+        seg_btn "2" "btn:foot_roll:2" (s.foot_roller_speed == 2),
+        seg_btn "3" "btn:foot_roll:3" (s.foot_roller_speed == 3)
+      ],
+      ui.ui_Row spacing=6 pad=0 height=20 children=[
+        ui.ui_Label text="Calf Rollers & Oscillation" size=12 bold=true height=18 fg=c_fg flex=1,
+        badge_pill "${s.calf_roller_speed}" c_subcard c_muted
+      ],
+      ui.ui_Row spacing=5 pad=0 height=26 children=[
+        seg_btn "Off" "btn:calf_roll:0" (s.calf_roller_speed == 0),
+        seg_btn "1" "btn:calf_roll:1" (s.calf_roller_speed == 1),
+        seg_btn "2" "btn:calf_roll:2" (s.calf_roller_speed == 2),
+        seg_btn "3" "btn:calf_roll:3" (s.calf_roller_speed == 3)
+      ]
+    ]
+  ]
+
+  ui.ui_Row spacing=12 pad=0 children=[left_col, right_col]
+
+def build_routines_view st:ImperialState vs:UiViewState -> El
+  if not vs.view_routine_id.is_empty
+    idx = server.find_routine_by_id st.routines vs.view_routine_id
+    if idx >= 0
+      r = st.routines[idx]
+      is_bi = chair_proto.is_builtin_routine_id r.id
+      mut step_cards: Array[El] = []
+      mut si: i64 = 0
+      while si < r.steps.length
+        st_step = r.steps[si]
+        mins = (st_step.duration_secs + 59) / 60
+        mut mode_txt = "Manual Syner-D: ${chair_proto.upper_technique_label st_step.upper_technique}"
+        if st_step.is_auto
+          mode_txt = "Auto Program: ${chair_proto.auto_program_display_name st_step.program_id}"
+        step_cards.push (ui.ui_Card pad=12 spacing=6 radius=12 bg=c_subcard border=c_border children=[
+          ui.ui_Row spacing=8 pad=0 height=22 children=[
+            ui.ui_Label text="Stage ${si + 1}: ${st_step.title}" size=13 bold=true height=20 fg=c_fg flex=1,
+            badge_pill "${mins} min" c_card c_teal
+          ],
+          ui.ui_Label text="$mode_txt · Speed ${st_step.speed}/5 · 4D ${st_step.strength_4d}/5" size=12 height=18 fg=c_muted,
+          ui.ui_Label text="Zero-G ${st_step.zero_gravity} · Back Heat ${st_step.heat_back}/3 · Airbags ${st_step.air_all}/5 · Foot Rollers ${st_step.foot_rollers}/3" size=11 height=16 fg=c_muted
+        ])
+        si += 1
+      mut act_kids: Array[El] = [
+        pill_btn "← Back" "btn:view_routine_back" false 80 28,
+        pill_btn "Run Routine" "btn:run_routine:${r.id}" true 110 28,
+        pill_btn "Clone Copy" "btn:clone_routine:${r.id}" false 100 28
+      ]
+      if not is_bi
+        act_kids.push (pill_btn "Fit 15m" "btn:scale_routine:${r.id}:15" false 72 28)
+        act_kids.push (pill_btn "Fit 30m" "btn:scale_routine:${r.id}:30" false 72 28)
+      mut rbadge = "Custom"
+      if is_bi
+        rbadge = "Built-in · Read-Only"
+      return ui.ui_Card pad=14 spacing=10 radius=14 bg=c_card border=c_border children=[
+        ui.ui_Row spacing=8 pad=0 height=28 children=[
+          ui.ui_Label text=r.name size=16 bold=true height=24 fg=c_fg flex=1,
+          badge_pill rbadge c_subcard c_accent,
+          badge_pill (chair_proto.format_mmss (chair_proto.routine_total_secs r)) c_subcard c_teal
+        ],
+        ui.ui_WrapLabel text=r.description size=12 fg=c_muted,
+        ui.ui_Row spacing=8 pad=0 height=30 children=act_kids,
+        ui.ui_Column spacing=8 pad=0 children=step_cards
+      ]
+
+  mut cards: Array[El] = []
+  for r in st.routines
+    is_bi = chair_proto.is_builtin_routine_id r.id
+    total = chair_proto.format_mmss (chair_proto.routine_total_secs r)
+    mut chip_rows: Array[El] = []
+    mut si: i64 = 0
+    while si < r.steps.length
+      mut rchips: Array[El] = []
+      mut sj: i64 = 0
+      while sj < 2 and (si + sj) < r.steps.length
+        st_step = r.steps[si + sj]
+        mins = (st_step.duration_secs + 59) / 60
+        rchips.push (badge_pill "${si + sj + 1}. ${st_step.title} (${mins}m)" c_card c_muted)
+        sj += 1
+      chip_rows.push (ui.ui_Row spacing=6 pad=0 height=22 children=rchips)
+      si += 2
+
+    mut btns: Array[El] = [
+      pill_btn "Run Routine" "btn:run_routine:${r.id}" (st.routine_run.routine_id == r.id) 104 28,
+      pill_btn "View Program" "btn:view_routine:${r.id}" false 108 28,
+      pill_btn "Clone" "btn:clone_routine:${r.id}" false 74 28
+    ]
+    if not is_bi
+      btns.push (pill_btn "Fit 20m" "btn:scale_routine:${r.id}:20" false 74 28)
+      btns.push (ui.ui_Button text="Delete" width=70 height=28 pad=8 radius=14 size=12 primary=false has_bg=true bg=c_danger has_fg=true fg=c_fg action="btn:del_routine:${r.id}")
+    mut rkind = "Custom"
+    if is_bi
+      rkind = "Built-in"
+    mut rcard_kids: Array[El] = [
+      ui.ui_Row spacing=8 pad=0 height=24 children=[
+        ui.ui_Label text=r.name size=14 bold=true height=22 fg=c_fg flex=1,
+        badge_pill rkind c_card c_accent,
+        badge_pill total c_card c_teal
+      ],
+      ui.ui_WrapLabel text=r.description size=12 fg=c_muted
+    ]
+    for cr in chip_rows
+      rcard_kids.push cr
+    rcard_kids.push (ui.ui_Row spacing=8 pad=0 height=28 children=btns)
+    cards.push (ui.ui_Card pad=12 spacing=8 radius=12 bg=c_subcard border=c_border children=rcard_kids)
+
+  ui.ui_Card pad=14 spacing=10 radius=14 bg=c_card border=c_border children=[
+    ui.ui_Row spacing=8 pad=0 height=28 children=[
+      ui.ui_Label text="Custom Choreographed Routines" size=15 bold=true height=22 fg=c_fg flex=1,
+      pill_btn "+ Clone Morning" "btn:clone_auto_routine:1" true 132 28
+    ],
+    ui.ui_WrapLabel text="Multi-stage timed sequences executed safely in pure BenLang — inspect built-ins or clone and scale to any session window." size=12 fg=c_muted,
+    ui.ui_Column spacing=10 pad=0 children=cards
+  ]
+
+def build_device_view st:ImperialState -> El
+  mut dev_rows: Array[El] = []
+  for d in st.discovered_devices
+    dev_rows.push (ui.ui_Row spacing=8 pad=6 height=34 radius=10 has_bg=true bg=c_subcard children=[
+      ui.ui_Label text="${d.name} (${d.address}) · ${d.rssi} dBm" size=12 height=20 fg=c_fg flex=1,
+      pill_btn "Connect" "btn:connect:${d.address}" (st.connected_address == d.address) 80 26
+    ])
+
+  mut scan_lbl = "Scan BLE"
+  if st.connection == "scanning"
+    scan_lbl = "Scanning..."
+  ble_card = ui.ui_Card pad=14 spacing=8 flex=1 radius=14 bg=c_card border=c_border children=[
+    ui.ui_Row spacing=8 pad=0 height=28 children=[
+      ui.ui_Label text="Bluetooth LE Connection" size=14 bold=true height=22 fg=c_fg flex=1,
+      pill_btn scan_lbl "btn:scan" true 94 28
+    ],
+    ui.ui_WrapLabel text="Target: ${st.connected_device_name} (${st.connected_address}) · ${st.link_quality.label} (${st.link_quality.rx_frames} rx frames)" size=12 fg=c_muted,
+    ui.ui_Column spacing=6 pad=0 children=dev_rows,
+    ui.ui_Row spacing=8 pad=0 height=28 children=[
+      pill_btn "Query Firmware (0x5106)" "btn:query_fw" false 176 28,
+      pill_btn "Disconnect" "btn:disconnect" false 96 28
+    ]
+  ]
+
+  guard_card = ui.ui_Card pad=14 spacing=5 flex=1 radius=14 bg=c_card border=c_border children=[
+    ui.ui_Row spacing=8 pad=0 height=24 children=[
+      ui.ui_Label text="Warranty-Safe Guardrails" size=14 bold=true height=22 fg=c_fg flex=1,
+      badge_pill "Active" (Color { r: 20, g: 83, b: 45, a: 255 }) c_green
+    ],
+    ui.ui_WrapLabel text="• GATT service 0000fff0 (fff1 write / 0734594a notify) only" size=11 fg=c_muted,
+    ui.ui_WrapLabel text="• Jieli OTA/audio service 0000ae00 hard-blocked in protocol" size=11 fg=c_muted,
+    ui.ui_WrapLabel text="• Firmware upgrade (0x60xx) & flash write (0x0241-43) blocked" size=11 fg=c_muted,
+    ui.ui_WrapLabel text="• Only verified 0x2001 runtime & 0x2003/0x5106 read queries" size=11 fg=c_muted,
+    ui.ui_WrapLabel text="• 16 pinch-safety sensors monitored continuously" size=11 fg=c_muted
+  ]
+
+  mut fw_rows: Array[El] = []
+  for b in st.board_firmware
+    fw_rows.push (ui.ui_Row spacing=8 pad=2 height=22 children=[
+      ui.ui_Label text=b.name size=12 height=18 fg=c_fg flex=1,
+      badge_pill "${b.app_size_kb} KB" c_subcard c_muted,
+      badge_pill "v${b.version}" c_subcard c_accent
+    ])
+
+  hw_card = ui.ui_Card pad=14 spacing=6 flex=1 radius=14 bg=c_card border=c_border children=[
+    ui.ui_Row spacing=8 pad=0 height=24 children=[
+      ui.ui_Label text="Hardware & Subsystems" size=14 bold=true height=22 fg=c_fg flex=1,
+      badge_pill "${st.hardware_info.model}" c_subcard c_accent
+    ],
+    ui.ui_Column spacing=4 pad=0 children=fw_rows
+  ]
+
+  p_names = chair_proto.pinch_sensor_names
+  p_flags = chair_proto.pinch_sensor_flags st.status.pinch
+  mut p_rows: Array[El] = []
+  mut pi: i64 = 0
+  while pi < p_names.length
+    mut row_chips: Array[El] = []
+    mut pj: i64 = 0
+    while pj < 4 and (pi + pj) < p_names.length
+      mut pbg = c_subcard
+      mut pfg = c_muted
+      if p_flags[pi + pj]
+        pbg = c_danger
+        pfg = c_fg
+      row_chips.push (ui.ui_Button text=p_names[pi + pj] width=0 height=24 pad=6 radius=8 size=11 has_bg=true bg=pbg has_fg=true fg=pfg action="btn:toggle_pinch_demo")
+      pj += 1
+    p_rows.push (ui.ui_Row spacing=6 pad=0 height=24 children=row_chips)
+    pi += 4
+
+  pinch_card = ui.ui_Card pad=14 spacing=8 flex=1 radius=14 bg=c_card border=c_border children=[
+    ui.ui_Row spacing=8 pad=0 height=24 children=[
+      ui.ui_Label text="Pinch Safety Sensors (16)" size=14 bold=true height=22 fg=c_fg flex=1,
+      pill_btn "Test Trigger" "btn:toggle_pinch_demo" (chair_proto.pinch_any_triggered st.status.pinch) 96 24
+    ],
+    ui.ui_Column spacing=6 pad=0 children=p_rows
+  ]
+
+  mut pkt_lines: Array[El] = []
+  mut idx: i64 = st.recent_packets.length - 1
+  mut shown: i64 = 0
+  while idx >= 0 and shown < 10
+    p = st.recent_packets[idx]
+    mut pcol = c_accent
+    if p.direction == "TX"
+      pcol = c_teal
+    pkt_lines.push (ui.ui_Label text="[${p.direction}] ${p.summary} | ${p.hex}" size=11 mono=true height=16 fg=pcol)
+    idx -= 1
+    shown += 1
+
+  pkt_card = ui.ui_Card pad=14 spacing=6 radius=14 bg=c_card border=c_border children=[
+    ui.ui_Row spacing=8 pad=0 height=22 children=[
+      ui.ui_Label text="Live Protocol Packet Log (0x55 0xAA CRC-16)" size=14 bold=true height=20 fg=c_fg flex=1,
+      badge_pill "${st.recent_packets.length} frames" c_subcard c_muted
+    ],
+    ui.ui_Column spacing=3 pad=0 children=pkt_lines
+  ]
+
+  ui.ui_Column spacing=12 pad=0 children=[
+    ui.ui_Row spacing=12 pad=0 children=[ble_card, guard_card],
+    ui.ui_Row spacing=12 pad=0 children=[hw_card, pinch_card],
+    pkt_card
+  ]
+
+def build_auto_inspector_sheet st:ImperialState pid:i64 -> El
+  p = chair_proto.auto_program_by_id pid
+  is_run = st.status.auto_program_id == pid
+  mut run_lbl = "Launch on Chair"
+  if is_run
+    run_lbl = "Running on Chair"
+  ui.ui_Sheet children=[
+    ui.ui_Card pad=18 spacing=12 width=520 radius=16 bg=(Color { r: 22, g: 26, b: 38, a: 248 }) border=(Color { r: 255, g: 255, b: 255, a: 60 }) children=[
+      ui.ui_Row spacing=8 pad=0 height=28 children=[
+        ui.ui_Label text=p.name size=18 bold=true height=24 fg=c_fg flex=1,
+        badge_pill p.category c_subcard c_accent,
+        pill_btn "Close" "btn:inspect_close" false 70 26
+      ],
+      ui.ui_WrapLabel text=p.subtitle size=12 fg=c_muted,
+      ui.ui_Card pad=12 spacing=6 radius=12 bg=c_subcard border=c_border children=[
+        ui.ui_Label text="Target Zones: ${p.target_zones}" size=12 height=18 fg=c_fg,
+        ui.ui_Label text="Techniques: ${p.techniques}" size=12 height=18 fg=c_fg,
+        ui.ui_Label text="Intensity: ${p.intensity} · Default ${p.default_mins} min · BLE 0x${chair_proto.hex_byte ((p.ble_code >> 8) & 255)}${chair_proto.hex_byte (p.ble_code & 255)}" size=12 height=18 fg=c_teal
+      ],
+      ui.ui_Row spacing=10 pad=0 height=32 children=[
+        pill_btn run_lbl "btn:auto:${p.id}" true 144 32,
+        pill_btn "Clone to Custom Routine" "btn:clone_auto_routine:${p.id}" false 178 32
+      ]
+    ]
+  ]
+
+def glass_menu_item label:String action:String -> El
+  ui.ui_Button text="  $label" width=0 height=28 pad=10 radius=8 size=12 primary=false has_bg=true bg=(Color { r: 255, g: 255, b: 255, a: 16 }) has_fg=true fg=c_fg action=action
+
+def build_quick_menu win_w:i64 -> El
+  mx = win_w - 438
+  glass_bg = Color { r: 20, g: 24, b: 34, a: 248 }
+  glass_rim = Color { r: 255, g: 255, b: 255, a: 62 }
+  panel = ui.ui_Card pad=8 spacing=4 width=236 radius=12 bg=glass_bg border=glass_rim children=[
+    glass_menu_item "Launch Morning (Auto #1)" "menu:auto_morning",
+    glass_menu_item "Zero-G 1 Recline" "menu:zg1",
+    glass_menu_item "Zero-G 2 Deep Recline" "menu:zg2",
+    ui.ui_Divider,
+    glass_menu_item "Start Telemetry Capture" "menu:start_cap",
+    glass_menu_item "Query Firmware (0x5106)" "menu:query_fw",
+    glass_menu_item "Simulate Pinch Trigger" "menu:pinch"
+  ]
+  ui.ui_Popup x=mx y=52 width=236 dismiss_action="menu:close" children=[panel]
+
+def build_base_tree st:ImperialState vs:UiViewState win_w:i64 win_h:i64 -> UiTree
+  mut content_kids = build_banners st
+  if vs.active_tab == "home"
+    content_kids.push (build_home_view st)
+  elif vs.active_tab == "auto"
+    content_kids.push (build_auto_view st vs)
+  elif vs.active_tab == "manual"
+    content_kids.push (build_manual_view st vs)
+  elif vs.active_tab == "routines"
+    content_kids.push (build_routines_view st vs)
+  else
+    content_kids.push (build_device_view st)
+
+  body = ui.ui_Row spacing=0 pad=0 flex=1 children=[
+    build_sidebar st vs,
+    ui.ui_Scroll scroll_y=vs.scroll_y pad=16 spacing=12 flex=1 children=content_kids
+  ]
+
+  root = ui.ui_Column spacing=0 pad=0 flex=1 has_bg=true bg=c_bg children=[
+    build_topbar st vs,
+    body
+  ]
+  ui.ui_build_themed root ui.hearth_dark win_w win_h
+
+def build_overlay_tree st:ImperialState vs:UiViewState win_w:i64 win_h:i64 -> UiTree
+  mut kids: Array[El] = [ui.ui_Spacer 1]
+  if vs.inspect_prog_id > 0
+    kids.push (build_auto_inspector_sheet st vs.inspect_prog_id)
+  if vs.quick_menu_open
+    kids.push (build_quick_menu win_w)
+  root = ui.ui_Column spacing=0 pad=0 flex=1 children=kids
+  ui.ui_build_themed root ui.hearth_dark win_w win_h
+
+def has_overlay vs:UiViewState -> bool
+  vs.inspect_prog_id > 0 or vs.quick_menu_open
+
+def render_ui_frame canvas:i64 st:ImperialState vs:UiViewState win_w:i64 win_h:i64 -> ()
+  base_tree = build_base_tree st vs win_w win_h
+  ui.ui_render_tree_hovered canvas base_tree vs.hovered_action
+  if has_overlay vs
+    ## Flush base quads & text before drawing Liquid Glass overlay so text underneath stays behind glass
+    vulkan.batch_flush canvas
+    ov_tree = build_overlay_tree st vs win_w win_h
+    ui.ui_render_tree_hovered canvas ov_tree vs.hovered_action
+
+def hit_test_ui st:ImperialState vs:UiViewState win_w:i64 win_h:i64 mx:i64 my:i64 -> String
+  if has_overlay vs
+    ov_tree = build_overlay_tree st vs win_w win_h
+    ov_act = ui.ui_hit_test ov_tree mx my
+    if not ov_act.is_empty
+      return ov_act
+  base_tree = build_base_tree st vs win_w win_h
+  ui.ui_hit_test base_tree mx my
+
+def handle_ui_action inout st:ImperialState inout vs:UiViewState act:String -> bool
+  if act.is_empty
+    return false
+  if act == "window:close"
+    return true
+  if act == "window:minimize"
+    ui.ui_window_minimize
+    return false
+  if act == "window:maximize"
+    ui.ui_window_toggle_maximize
+    return false
+  if act == "window:drag"
+    ui.ui_window_start_move
+    return false
+  if act == "menu:close" or act == "popup:close"
+    vs.quick_menu_open = false
+    return false
+  if act == "btn:toggle_quick_menu"
+    vs.quick_menu_open = not vs.quick_menu_open
+    return false
+
+  if act.starts_with "menu:"
+    vs.quick_menu_open = false
+    if act == "menu:auto_morning"
+      _ = server.state_apply_action st "auto_prog" "" "" 1
+    elif act == "menu:zg1"
+      _ = server.state_apply_action st "zero_g" "" "" 1
+    elif act == "menu:zg2"
+      _ = server.state_apply_action st "zero_g" "" "" 2
+    elif act == "menu:start_cap"
+      _ = server.state_apply_action st "start_passive_capture" "" "" 0
+    elif act == "menu:query_fw"
+      _ = server.state_apply_action st "query_firmware" "" "" 0
+    elif act == "menu:pinch"
+      _ = server.state_apply_action st "toggle_pinch_demo" "" "" 0
+    return false
+
+  if act.starts_with "tab:"
+    vs.active_tab = act[4:]
+    vs.scroll_y = 0
+    vs.inspect_prog_id = 0
+    vs.view_routine_id = ""
+    return false
+
+  if act == "btn:toggle_read_only"
+    mut ro = "true"
+    if st.read_only
+      ro = "false"
+    _ = server.state_apply_action st "set_read_only" ro "" 0
+  elif act == "btn:unlock_control"
+    _ = server.state_apply_action st "set_read_only" "false" "" 0
+  elif act == "btn:EmergencyStop" or act == "btn:estop"
+    _ = server.state_apply_action st "emergency_stop" "" "" 0
+  elif act == "btn:clear_error"
+    _ = server.state_apply_action st "clear_error" "" "" 0
+  elif act == "btn:power"
+    _ = server.state_apply_action st "power" "" "" 0
+  elif act == "btn:pause"
+    _ = server.state_apply_action st "pause" "" "" 0
+  elif act == "btn:led"
+    _ = server.state_apply_action st "led" "" "" 0
+  elif act == "btn:sleep"
+    _ = server.state_apply_action st "sleep" "" "" 0
+  elif act == "btn:voice"
+    _ = server.state_apply_action st "voice" "" "" 0
+  elif act == "btn:rocking"
+    _ = server.state_apply_action st "rocking" "" "" 0
+  elif act == "btn:scan"
+    _ = server.state_apply_action st "scan" "" "" 0
+  elif act == "btn:disconnect"
+    _ = server.state_apply_action st "disconnect" "" "" 0
+  elif act == "btn:query_fw"
+    _ = server.state_apply_action st "query_firmware" "" "" 0
+  elif act == "btn:toggle_pinch_demo"
+    _ = server.state_apply_action st "toggle_pinch_demo" "" "" 0
+  elif act == "btn:toggle_auto_cap"
+    mut en = "true"
+    if st.capture_run.auto_passive
+      en = "false"
+    _ = server.state_apply_action st "set_auto_capture" en "" 0
+  elif act == "btn:start_passive_cap"
+    _ = server.state_apply_action st "start_passive_capture" "" "" 0
+  elif act == "btn:stop_capture"
+    _ = server.state_apply_action st "stop_capture" "" "" 0
+  elif act == "btn:start_batch_cap"
+    _ = server.state_apply_action st "start_batch_capture" "" "" 0
+  elif act == "btn:start_probe_airbags"
+    _ = server.state_apply_action st "start_probe_airbags" "" "" 0
+  elif act == "btn:pause_routine"
+    _ = server.state_apply_action st "pause_routine" "" "" 0
+  elif act == "btn:resume_routine"
+    _ = server.state_apply_action st "resume_routine" "" "" 0
+  elif act == "btn:stop_routine"
+    _ = server.state_apply_action st "stop_routine" "" "" 0
+  elif act == "btn:next_routine_step"
+    _ = server.state_apply_action st "next_routine_step" "" "" 0
+  elif act == "btn:air_all_off"
+    _ = server.state_apply_action st "airbag_all_off" "" "" 0
+  elif act == "btn:inspect_close"
+    vs.inspect_prog_id = 0
+  elif act == "btn:view_routine_back"
+    vs.view_routine_id = ""
+  elif act.starts_with "btn:zg:"
+    v = string.parse_i64 act[7:] 0
+    _ = server.state_apply_action st "zero_g" "" "" v
+  elif act.starts_with "btn:act:"
+    _ = server.state_apply_action st "actuator" act[8:] "" 0
+  elif act.starts_with "btn:heat_back:"
+    v = string.parse_i64 act[14:] 0
+    _ = server.state_apply_action st "heat" "back" "" v
+  elif act.starts_with "btn:heat_foot:"
+    v = string.parse_i64 act[14:] 0
+    _ = server.state_apply_action st "heat" "foot" "" v
+  elif act.starts_with "btn:vol:"
+    v = string.parse_i64 act[8:] 0
+    _ = server.state_apply_action st "volume" "" "" v
+  elif act.starts_with "btn:inspect_auto:"
+    vs.inspect_prog_id = string.parse_i64 act[15:] 1
+  elif act.starts_with "btn:auto:"
+    v = string.parse_i64 act[9:] 1
+    _ = server.state_apply_action st "auto_prog" "" "" v
+  elif act.starts_with "btn:timer:"
+    v = string.parse_i64 act[10:] 20
+    _ = server.state_apply_action st "timer" "" "" v
+  elif act.starts_with "btn:4d:"
+    v = string.parse_i64 act[7:] 3
+    _ = server.state_apply_action st "strength_4d" "" "" v
+  elif act.starts_with "btn:mech:"
+    vs.selected_mech = act[9:]
+  elif act.starts_with "btn:upper_tech:"
+    v = string.parse_i64 act[15:] 1
+    _ = server.state_apply_action st "upper_tech" "" "" v
+  elif act.starts_with "btn:lower_tech:"
+    v = string.parse_i64 act[15:] 1
+    _ = server.state_apply_action st "lower_tech" "" "" v
+  elif act.starts_with "btn:focus:"
+    v = string.parse_i64 act[10:] 1
+    _ = server.state_apply_action st "focus_zone" vs.selected_mech "" v
+  elif act.starts_with "btn:width:"
+    v = string.parse_i64 act[10:] 2
+    _ = server.state_apply_action st "width" "" "" v
+  elif act.starts_with "btn:speed:"
+    v = string.parse_i64 act[10:] 3
+    _ = server.state_apply_action st "speed" vs.selected_mech "" v
+  elif act.starts_with "btn:air:"
+    parts = act.split ":"
+    if parts.length >= 4
+      v = string.parse_i64 parts[3] 0
+      _ = server.state_apply_action st "airbag_level" parts[2] "" v
+  elif act.starts_with "btn:foot_roll:"
+    v = string.parse_i64 act[14:] 0
+    _ = server.state_apply_action st "foot_rollers" "" "" v
+  elif act.starts_with "btn:calf_roll:"
+    v = string.parse_i64 act[14:] 0
+    _ = server.state_apply_action st "calf_rollers" "" "" v
+  elif act.starts_with "btn:connect:"
+    _ = server.state_apply_action st "connect" act[12:] "" 0
+  elif act.starts_with "btn:run_routine:"
+    _ = server.state_apply_action st "start_routine" act[16:] "" 0
+  elif act.starts_with "btn:view_routine:"
+    vs.view_routine_id = act[17:]
+  elif act.starts_with "btn:clone_routine:"
+    _ = server.state_apply_action st "clone_routine" act[18:] "" 0
+  elif act.starts_with "btn:del_routine:"
+    _ = server.state_apply_action st "delete_routine" act[16:] "" 0
+  elif act.starts_with "btn:clone_auto_routine:"
+    v = string.parse_i64 act[23:] 1
+    _ = server.state_apply_action st "clone_auto_routine" "" "" v
+    vs.inspect_prog_id = 0
+    vs.active_tab = "routines"
+  elif act.starts_with "btn:scale_routine:"
+    parts = act.split ":"
+    if parts.length >= 4
+      mins = string.parse_i64 parts[3] 20
+      _ = server.state_apply_action st "scale_routine" parts[2] "" mins
+  elif act.starts_with "btn:del_cap:"
+    _ = server.state_apply_action st "delete_capture" act[12:] "" 0
+  elif act.starts_with "btn:rebuild_cap:"
+    _ = server.state_apply_action st "rebuild_capture" act[16:] "" 0
+    vs.active_tab = "routines"
+  false

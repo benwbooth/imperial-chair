@@ -1,0 +1,241 @@
+## Auto-ported from main.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import libc
+import rs_shims
+from rs_shims import ActuatorAxis, AppSnapshot, ClientAction, ClientError, Stop, Res, ImperialClient, Row, Files, Start, Ending, AtomicBool, c_int, Cli_parse, ImperialClient_new, recordings_default_root, recordings_load_all, Files_under, Duration_from_secs_f64, sleep, array_repeat, String_from_utf8_lossy, block_on, var_os, Path, session_run_probe, stop_outside, stop_abort, client_signin_needed, recline_axes
+
+## imperial-probe: command-line tools for measurements on the chair, and for reading what
+## was recorded. The ones that touch the chair sign in to imperial-server and send actions
+## like the web app does, so the server stays the one place that talks to the chair.
+# mod audit
+# mod chair
+# mod extras
+# mod marks
+# mod probes
+# mod recordings
+# mod rerun
+# mod session
+# use chair::{Chair,Res,Stop}
+# use clap::{Args,Parser,Subcommand}
+# use imperial_client::{block_on,ClientError,ImperialClient}
+# use imperial_protocol::{ActuatorAxis,AppSnapshot,ClientAction}
+# use rerun::Plan
+# use session::{Ending,Files,Session,Start}
+# use std::path::PathBuf
+# use std::sync::atomic::{AtomicBool,Ordering}
+# use std::sync::Arc
+# use std::time::{Duration,Instant,SystemTime,UNIX_EPOCH}
+# rs:main.rs:27
+struct Cli
+  url: String
+  user: String
+  password: String
+  command: Command
+
+def Cli_default -> Cli
+  Cli
+    url: ""
+    user: ""
+    password: ""
+
+# rs:main.rs:41
+enum Command
+  Rerun { programs: Array[i64], minutes: i64, check: bool, captures: Option[Path] }
+  Judge { files: Array[Path], minutes: i64 }
+  AuditBits { all: bool, lower: bool, byte: Array[i64], data: Recordings }
+  BuiltinExtras { manual: bool, data: Recordings }
+  Marks { capture: Path, marks: Path, dump: Option[String], every: i64 }
+  Track { skip_actuators: bool, settings: bool, attach: bool, out: ProbeFiles }
+  Calibrate { out: ProbeFiles }
+  Handoff { program: i64, out: ProbeFiles }
+  Position { out: ProbeFiles }
+  ReclineKeys { skip_session: bool, out: ProbeFiles }
+  ReclineCoupling { out: ProbeFiles }
+  SteeringCheck { out: ProbeFiles }
+  ReclineCheck { out: ProbeFiles }
+
+## Which recordings an analysis reads.
+# rs:main.rs:166
+struct Recordings
+  root: Option[Path]
+  keep_copies: bool
+
+def Recordings_default -> Recordings
+  Recordings
+    root: None
+    keep_copies: false
+
+# --- impl Recordings (rs:main.rs:175) ---
+# rs:main.rs:176
+def Recordings_load self:Recordings -> Array[Row]
+  recordings_load_all (self.root.unwrap_or_else recordings_default_root) self.keep_copies
+
+## Where a chair probe writes its marks and finds its recording.
+# rs:main.rs:183
+struct ProbeFiles
+  root: Option[Path]
+
+def ProbeFiles_default -> ProbeFiles
+  ProbeFiles
+    root: None
+
+# --- impl ProbeFiles (rs:main.rs:189) ---
+# rs:main.rs:190
+def ProbeFiles_files self:ProbeFiles -> Files
+  Files_under (self.root.unwrap_or_else recordings_default_root)
+
+## Set by SIGTERM / SIGINT; every wait checks it.
+# rs:main.rs:196
+def STOP -> AtomicBool
+  rs_compat.atomic_new false
+# rs:main.rs:198
+def on_signal _:c_int -> i64
+  STOP.store true 0
+
+## Sleep in short slices so a stop from outside is noticed within a moment.
+# rs:main.rs:203
+def nap secs:f64 -> Result[i64, Stop]
+  mut until = rs_compat.now + Duration_from_secs_f64 (secs.rs_compat.max_i64 0.0)
+  while true
+    if STOP.load 0
+      return Err (stop_outside)
+    mut left = until.saturating_duration_since rs_compat.now
+    if left.is_zero
+      return Ok 0
+    sleep (left.rs_compat.min_i64 (rs_compat.Duration_from_millis 100))
+  Ok 0
+
+## The local time, formatted by `strftime`.
+# rs:main.rs:218
+def local_time format:String -> String
+  _opt0 = rs_compat.default_new format
+  if _opt0.is_none
+    return ""
+  mut format = _opt0.unwrap
+  mut buf = array_repeat 0 64
+  mut n = libc.strftime buf.as_mut_ptr.cast buf.length format.as_ptr (rs_compat.zeroed)
+  (String_from_utf8_lossy buf[0:n]).into_owned
+
+# rs:main.rs:232
+def epoch_s -> i64
+  ((rs_compat.now.duration_since UNIX_EPOCH) |> map (fn (d) = d.as_secs)) ?? 0
+
+## The real chair, by way of imperial-server.
+# rs:main.rs:237
+struct Server
+  client: ImperialClient
+  user: String
+  password: String
+  started: Instant
+
+def Server_default -> Server
+  Server
+    user: ""
+    password: ""
+
+# --- impl Server (rs:main.rs:244) ---
+# rs:main.rs:247
+def Server_call inout self:Server refusal_is_an_answer:bool what:Any -> Result[i64, Stop]
+  mut t0 = rs_compat.now
+  mut said = false
+  while true
+    mut err = match_expr (what self.client)
+    if t0.elapsed > rs_compat.Duration_from_secs 600
+      return Err (stop_abort "server not answering for 600 s: $err")
+    if not said and not (err == client_signin_needed)
+      self.log "   the server did not answer ($err); trying again"
+      said = true
+    nap (rs_compat.if_else (err == client_signin_needed) 0.5 5.0)?
+    block_on (self.client.sign_in self.user self.password)
+  Ok 0
+
+# --- impl Server (rs:main.rs:270) ---
+# rs:main.rs:271
+def Server_snapshot inout self:Server -> Result[AppSnapshot, Stop]
+  (self.call false (fn (c) = block_on c.snapshot))
+
+# rs:main.rs:276
+def Server_act inout self:Server action:ClientAction -> Result[i64, Stop]
+  match self.call true (fn (c) = block_on (c.send action))
+    Err(why) ->
+      self.log "   not accepted: $action -> $why"
+    _ -> 0
+  Ok 0
+
+# rs:main.rs:283
+def Server_now self:Server -> f64
+  self.started.elapsed.as_secs_f64
+
+# rs:main.rs:287
+def Server_epoch_ms self:Server -> i64
+  ((rs_compat.now.duration_since UNIX_EPOCH) |> map (fn (d) = d.as_millis)) ?? 0
+
+# rs:main.rs:291
+def Server_sleep inout self:Server secs:f64 -> Res[i64]
+  nap secs
+
+# rs:main.rs:295
+def Server_log inout self:Server msg:String -> i64
+  print ("" + (local_time "%H:%M:%S") + " $msg")
+
+# rs:main.rs:300
+def home -> Path
+  Path (var_os "HOME").unwrap_or_default
+
+## One chair probe: its name in the file names, how it starts and ends, and what it does.
+# rs:main.rs:305
+struct Probe
+  name: String
+  start: Start
+  ending: Ending
+  out: ProbeFiles
+  body: Any
+
+def Probe_default -> Probe
+  Probe
+    name: ""
+
+# --- impl Probe (rs:main.rs:313) ---
+# rs:main.rs:314
+def Probe_new name:String out:ProbeFiles body:Any -> i64
+
+# rs:main.rs:317
+def stopping inout self:Any axes:Array[ActuatorAxis] -> Self
+  self.ending.stop_axes = axes.to_vec
+  self
+
+# rs:main.rs:321
+def with_routine inout self:Any id:String -> Self
+  self.ending.routine_id = Some id
+  self
+
+# rs:main.rs:327
+def connect_probe url:String user:String password:String -> Server
+  mut state_dir = (((var_os "XDG_STATE_HOME") |> map Path).unwrap_or_else (fn () = home.join ".local/state")).join "imperial-probe"
+  Server
+    client: (ImperialClient_new url state_dir.to_string_lossy.into_owned)
+    user: user
+    password: password
+    started: rs_compat.now
+
+# rs:main.rs:327
+def main -> i64
+  mut cli = Cli_parse
+  # rs:main.rs:338
+  RECLINE_AXES = recline_axes
+  mut probe = match_expr cli.command
+  mut chair = connect_probe cli.url cli.user cli.password
+  mut files = probe.out.files
+  _m1 = session_run_probe chair probe.name (Some files) probe.start probe.ending probe.body
+  match _m1
+    Ok(_) ->
+      0
+    Err(_) ->
+      print "probe stopped"
+      exit 1
+  0
+

@@ -1,0 +1,988 @@
+## Auto-ported from rerun.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Record every built-in program at full rate, each from a cold start (chair EMPTY, about
+## six hours).
+## 
+## The Nov 28 recordings were made back to back with the chair left on, so no program but
+## the first had its own body scan, and they hold a frame only every 0.6-5 s. This runs
+## each program on its own: power on, start it, let the scan time out, record every frame
+## until the chair switches itself off at the end of the timer, power off, wait, next.
+## 
+## Demo (199) is left out. It does not massage an empty chair: both after a finished scan
+## (Nov 28) and from a cold start (Dec 1 trial) the chair reclined to about 100/157 and then
+## sat still with the timer frozen. From a cold start it does not even begin a body scan.
+## 
+## It is meant to run unattended:
+## - it refuses to start if the chair is already on (someone may be using it), and stops
+## for good, sending the chair nothing more, if a pinch sensor triggers, a program ends
+## early (the remote was used) or the chair is found on when it should be off;
+## - stopping it from outside (SIGTERM, as `systemctl stop` sends) switches the chair off
+## on the way out;
+## - it rides out a restart of the server (waits for it, signs in again, records the rest
+## of the program and repeats that program at the end);
+## - a program that never got past the scan, stopped advancing, or whose recording does
+## not show it running for its full length is repeated once at the end.
+## 
+## Everything the run does to the chair goes through [`Chair`], so the tests drive the same
+## code with a simulated chair and clock.
+# use crate::chair::{abort,check_pinch,hands_off,send,wait_connected,wait_off,wait_scan,Chair,Res,Stop,View}
+# use imperial_protocol::{auto_program_name,ChairCommand,ClientAction}
+# use std::path::{Path,PathBuf}
+## The programs recorded when none are named.
+# rs:rerun.rs:32
+def PROGRAMS -> Array[i64]
+  [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+## What the chair's timer key accepts, in minutes.
+# rs:rerun.rs:34
+def TIMERS -> Array[i64]
+  [10, 15, 20, 25, 30]
+## After power off: the chair returns upright and the motors rest.
+# rs:rerun.rs:36
+def REST_BETWEEN_S -> f64
+  90.0
+## A running program whose timer has not moved for this long is stuck.
+# rs:rerun.rs:38
+def STALL_S -> f64
+  180.0
+## Give up on a program after this long without the Bluetooth link.
+# rs:rerun.rs:40
+def LINK_LOST_S -> f64
+  300.0
+## One program's outcome.
+# rs:rerun.rs:43
+struct Outcome
+  ok: bool
+  note: String
+
+def Outcome_default -> Outcome
+  Outcome
+    ok: false
+    note: ""
+
+## Watch the program until the chair ends it. Returns what went wrong, or `None`.
+# rs:rerun.rs:49
+def follow inout c:Chair pid:i64 minutes:i64 -> Res[Option[String]]
+  mut limit = (c.now + ((minutes as f64) * 60.0)) + 300.0
+  mut gone_since: Option[f64] = None
+  mut lost_since: Option[f64] = None
+  mut trouble: Option[String] = None
+  mut last_remain: Option[i64] = None
+  mut last_tick = c.now
+  mut last_note = c.now
+  while true
+    if c.now >= limit
+      return Ok (trouble.r_or (Some "still running 5 min past its time"))
+    c.sleep 2.0?
+    mut v = c.view?
+    mut now = c.now
+    if not v.connected
+      mut since = lost_since.get_or_insert now
+      if (now - since) > LINK_LOST_S
+        return Ok (Some "the Bluetooth link was gone for $LINK_LOST_S s")
+      last_tick = now
+      continue
+    lost_since = None
+    check_pinch v?
+    if not v.recording
+      if trouble.is_none
+        c.log "   the recording stopped (server restart?); recording the rest and repeating this program later"
+      trouble = Some "interrupted by a server restart"
+      if v.powered_on
+        c.act (ClientAction.SetReadOnly { read_only: false })?
+        c.act ClientAction.StartPassiveCapture?
+    mut running = (v.powered_on and (v.running_state >= 2)) and (v.program == pid)
+    if running
+      gone_since = None
+      if last_remain != Some v.remain_s
+        last_remain = Some v.remain_s
+        last_tick = now
+      elif (last_remain == Some 0) and ((now - last_tick) > 20.0)
+        return Ok trouble
+      elif (now - last_tick) > STALL_S
+        return Ok (Some "the timer stopped at ${v.remain_s} s left")
+    else
+      mut since = gone_since.get_or_insert now
+      if (now - since) >= 12.0
+        _if0 = [last_remain, trouble]
+        if (_if0[0].is_some) and (_if0[1].is_none)
+          mut left = _if0[0].unwrap
+          if left > 30
+            return hands_off "the program ended with $left s left: someone may be at the chair"
+        return Ok trouble
+    if (now - last_note) >= 300.0
+      last_note = now
+      c.log "   ... ${v.remain_s / 60}:${v.remain_s % 60} left, upper ${v.upper_track} lower ${v.lower_track} back ${v.backrest} legs ${v.legrest}"
+
+## One program from a cold start, as far as the chair goes: returns what went wrong, or
+## `None`. The recording it made is judged afterwards from the saved file.
+# rs:rerun.rs:126
+def run_on_chair inout c:Chair pid:i64 minutes:i64 -> Res[Option[String]]
+  mut v = wait_off c 300.0?
+  if v.recording or v.routine
+    return abort "a recording or routine is already running"
+  c.act (ClientAction.SetReadOnly { read_only: false })?
+  c.act ClientAction.StartPassiveCapture?
+  c.sleep 1.0?
+  send c (ChairCommand.Power { on: true })?
+  c.sleep 6.0?
+  send c (ChairCommand.AutoProgram { program_id: pid })?
+  send c (ChairCommand.SessionTimer { minutes: minutes })?
+  mut t0 = c.now
+  mut scanned = wait_scan c pid?
+  mut v = c.view?
+  c.log ("   scan " + (rs_compat.if_else scanned "done" "NOT finished") + " after ${c.now - t0} s; remaining ${v.remain_s} s, elapsed ${v.elapsed_s} s")
+  mut trouble = rs_compat.if_else scanned (follow c pid minutes?) (Some "the program never got past the body scan")
+  c.act ClientAction.StopCapture?
+  c.sleep 1.5?
+  if c.view?.running_state >= 2
+    send c (ChairCommand.Power { on: false })?
+  c.act (ClientAction.SetReadOnly { read_only: true })?
+  Ok trouble
+
+## Leave things tidy however the run ended: chair off (unless told to keep hands off),
+## recording stopped, app read-only again. Never fails; says what it could not do.
+# rs:rerun.rs:176
+def tidy_up inout c:Chair hands_off:bool -> i64
+  mut result = fn ()
+    mut v = c.view?
+    if ((v.running_state >= 2) and not hands_off) and not v.pinch
+      c.act (ClientAction.SetReadOnly { read_only: false })?
+      c.act (ClientAction.SendCommand { command: (ChairCommand.Power { on: false }) })?
+    c.act ClientAction.StopCapture?
+    c.act (ClientAction.SetReadOnly { read_only: true })
+  match result
+    Err e ->
+      c.log "could not tidy up: $e"
+    _ -> 0
+
+## What a recording shows of the program really running.
+# rs:rerun.rs:195
+struct Measured
+  ran_min: f64
+  gap_ms: i64
+  longest_gap_s: f64
+  positions: i64
+
+def Measured_default -> Measured
+  Measured
+    ran_min: 0.0
+    gap_ms: 0
+    longest_gap_s: 0.0
+    positions: 0
+
+## `[(t_ms, 128 bytes)]` from a saved recording's `raw_frames`.
+## 
+## After the server has reconnected to the chair within one process it receives every
+## notification twice (seen 2026-12-01: identical frames 0-1 ms apart from the reconnect
+## on). The chair answers one poll with one frame and polls are 150 ms apart, so an
+## identical frame within 30 ms is such a copy and is dropped here.
+# rs:rerun.rs:211
+def frames_of recording:Value -> Array[Tuple[i64, Array[i64]]]
+  mut out: Array[Tuple[i64, Array[i64]]] = []
+  for f in (recording["raw_frames"].as_array |> map Vec_as_slice).unwrap_or_default
+    _opt1 = [f[0].as_u64, f[1]]
+    if (_opt1[0].is_none) or (_opt1[1].is_none)
+      continue
+    mut t = _opt1[0].unwrap
+    mut hex = _opt1[1].unwrap
+    if hex.length != 256
+      continue
+    _opt2 = (0..128) |> map (fn (i) = (u8_from_str_radix hex[(2 * i):(2 * i) + 2] 16).ok)
+    if _opt2.is_none
+      continue
+    mut bytes = _opt2.unwrap
+    _if3 = out.last
+    if _if3.is_some
+      _tu4 = _if3.unwrap
+      mut pt = _tu4[0]
+      mut pb = _tu4[1]
+      if (t.rs_compat.saturating_sub pt < 30) and (pb == bytes)
+        continue
+    out.push [t, bytes]
+  out
+
+# rs:rerun.rs:231
+def load_frames path:Path -> Array[Tuple[i64, Array[i64]]]
+  (((read path).ok.and_then (fn (b) = (serde_json_from_slice b).ok)) |> map (fn (v) = frames_of v)).unwrap_or_default
+
+## Only frames in which the chair reports this program in massage with the scan behind it
+## count (byte 16 the program, byte 24 state 3, byte 26 bits 0-2 = 7, byte 27 bits 0-2 = 0,
+## byte 6 = 0; see docs/status-frame.md), so a chair that sat idle or never left the scan
+## measures as nothing.
+# rs:rerun.rs:243
+def measure frames:Array[Tuple[i64, Array[i64]]] pid:i64 -> Measured
+  mut live = frames |> filter (fn (_, d) = ((((d[16] == pid) and ((d[24] & 0x0F) == 3)) and ((d[26] & 7) == 7)) and ((d[27] & 7) == 0)) and (d[6] == 0))
+  if live.length < 10
+    return Measured
+      ran_min: 0.0
+      gap_ms: 0
+      longest_gap_s: 0.0
+      positions: 0
+  mut gaps: Array[i64] = (live.windows 2) |> map (fn (w) = w[1][0].rs_compat.saturating_sub w[0][0])
+  mut ran_ms = (gaps |> filter (fn (g) = g <= 10000)).sum
+  mut longest = gaps.max ?? 0
+  gaps.sort_unstable
+  mut distinct = fn (i) = (live |> map (fn (_, d) = d[i])).length
+  Measured
+    ran_min: ((ran_ms as f64) / 60000.0)
+    gap_ms: gaps[gaps.length / 2]
+    longest_gap_s: ((longest as f64) / 1000.0)
+    positions: (distinct 8 + distinct 9)
+
+## Whether a recording is good, and a line about it. `trouble` is what went wrong while it
+## ran, if anything.
+# rs:rerun.rs:266
+def judge name:String m:Measured minutes:i64 trouble:Option[String] -> Outcome
+  mut want = minutes.rs_compat.saturating_sub 4
+  mut problems: Array[String] = trouble |> map String_from
+  if m.ran_min < (want as f64)
+    problems.push "shorter than the $want min wanted"
+  if (m.gap_ms == 0) or (m.gap_ms > 300)
+    problems.push "not at full rate"
+  if m.longest_gap_s > 60.0
+    problems.push "has a hole"
+  if m.positions < 20
+    problems.push "the mechs hardly moved"
+  mut note = "$name: ran ${m.ran_min} min, a frame every ${m.gap_ms} ms, longest gap ${m.longest_gap_s} s, ${m.positions} mech positions"
+  if not problems.is_empty
+    note += "; "
+    note += problems.join ", "
+  Outcome { ok: problems.is_empty, note: note }
+
+## The newest saved recording of this program started at or after `since_s` (epoch seconds,
+## which is what the file names carry: `auto-<program>-<started>.json`).
+# rs:rerun.rs:294
+def recording_for captures:Path pid:i64 since_s:i64 -> Option[Path]
+  mut prefix = "auto-$pid-"
+  mut best: Option[Tuple[i64, Path]] = None
+  for entry in (read_dir captures).ok?.flatten
+    mut name = entry.file_name.to_string_lossy.into_owned
+    _opt5 = ((name.rs_compat.str_strip_prefix prefix).and_then (fn (r) = r.rs_compat.str_strip_suffix ".json")).and_then (fn (s) = s.parse.ok)
+    if _opt5.is_none
+      continue
+    mut started = _opt5.unwrap
+    if ((started + 5) >= since_s) and best.as_ref.map_or true (fn (b, _) = started > b)
+      best = Some [started, entry.path]
+  best |> map (fn (_, p) = p)
+
+## The newest saved recording started at or after `since_s`, whatever it holds (the
+## server names a recording after the first program it sees: `auto-<program>-<started>`).
+# rs:rerun.rs:311
+def newest_recording captures:Path since_s:i64 -> Option[Path]
+  mut best: Option[Tuple[i64, Path]] = None
+  for entry in (read_dir captures).ok?.flatten
+    mut name = entry.file_name.to_string_lossy.into_owned
+    _opt6 = ((name.rs_compat.str_strip_suffix ".json").and_then (fn (s) = s.rsplit_once "-")).and_then (fn (_, s) = s.parse.ok)
+    if _opt6.is_none
+      continue
+    mut started = _opt6.unwrap
+    if ((started + 5) >= since_s) and best.as_ref.map_or true (fn (b, _) = started > b)
+      best = Some [started, entry.path]
+  best |> map (fn (_, p) = p)
+
+## Find the recording a program left, keep a copy, and judge it.
+# rs:rerun.rs:326
+def check_recording captures:Path keep:Path pid:i64 since_s:i64 minutes:i64 trouble:Option[String] -> Outcome
+  _opt7 = recording_for captures pid since_s
+  if _opt7.is_none
+    mut note = "no recording was saved"
+    _if8 = trouble
+    if _if8.is_some
+      mut t = _if8.unwrap
+      note += "; $t"
+    return Outcome { ok: false, note: note }
+  mut path = _opt7.unwrap
+  mut name = (path.file_name |> map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_default
+  mut out = judge name (measure (load_frames path) pid) minutes trouble
+  match (create_dir_all keep).and_then (fn (_) = (copy path (keep.join name)) |> map (fn (_) = ))
+    Err e ->
+      out.note += "; no copy kept ($e)"
+    _ -> 0
+  out
+
+# rs:rerun.rs:344
+struct Plan
+  programs: Array[i64]
+  minutes: i64
+  captures: Path
+  keep: Path
+
+def Plan_default -> Plan
+  Plan
+    programs: []
+    minutes: 0
+    captures: ""
+    keep: ""
+
+# --- impl Plan (rs:rerun.rs:353) ---
+# rs:rerun.rs:355
+def Plan_check self:Plan -> Result[i64, String]
+  if not (TIMERS.contains self.minutes)
+    return Err "the chair's timer takes $TIMERS minutes"
+  mut unknown = self.programs |> filter (fn (p) = not (PROGRAMS.contains p))
+  if not unknown.is_empty
+    return Err "not recorded by this tool: $unknown (Demo, 199, does not massage an empty chair)"
+  Ok 
+
+# rs:rerun.rs:366
+def Plan_estimate_min self:Plan -> i64
+  self.programs.length * (self.minutes + 4)
+
+## Say what would be done and how the chair looks. Returns the view, or why not to start.
+# rs:rerun.rs:372
+def preflight inout c:Chair plan:Plan wait_for_link:bool -> Res[View]
+  mut v = rs_compat.if_else wait_for_link (wait_connected c 600.0?) c.view?
+  mut names = plan.programs |> map (fn (p) = auto_program_name p)
+  mut est = plan.estimate_min
+  c.log ("plan: " + (names.join ", ") + ", ${plan.minutes} min each, about ${est / 60} h ${est % 60} min")
+  c.log ("chair: " + (rs_compat.if_else v.connected "connected" "NOT connected") + ", powered ${v.powered_on}, recording ${v.recording}, routine ${v.routine}, pose ${v.backrest}/${v.legrest}")
+  Ok v
+
+## Run the plan. `epoch_s` reads the wall clock (the recordings' file names carry it).
+## Returns each program's outcome, in plan order, for the summary.
+# rs:rerun.rs:392
+def run inout c:Chair plan:Plan epoch_s:Any -> Array[Tuple[i64, Outcome]]
+  mut results: Array[Tuple[i64, Outcome]] = []
+  mut stopped: Option[Stop] = None
+  mut again: Array[i64] = []
+  for round in 1..=2
+    mut queue = rs_compat.if_else (round == 1) plan.programs again
+    for pid in queue
+      c.log ("== ${auto_program_name pid} (program $pid)" + (rs_compat.if_else (round == 2) " again" "") + "")
+      mut since_s = epoch_s
+      mut trouble = match_expr (run_on_chair c pid plan.minutes)
+      mut out = check_recording plan.captures plan.keep pid since_s plan.minutes trouble.as_deref
+      c.log ("   " + (rs_compat.if_else out.ok "ok" "NOT GOOD") + ": ${out.note}")
+      if not out.ok and (round == 1)
+        again.push pid
+      results.retain (fn (p, _) = p != pid)
+      results.push [pid, out]
+      c.log "   resting $REST_BETWEEN_S s"
+      match c.sleep REST_BETWEEN_S
+        Err stop ->
+          stopped = Some stop
+          break
+        _ -> 0
+  mut hands_off = match_expr stopped
+  tidy_up c hands_off
+  c.log "summary:"
+  mut summary = []
+  for pid in plan.programs
+    mut out = ((results.rs_compat.str_find (fn (p, _) = p == pid)) |> map (fn (_, o) = o)) ?? Outcome { ok: false, note: "not run" }
+    c.log ("   ${auto_program_name pid} " + (rs_compat.if_else out.ok "ok   " "CHECK") + " ${out.note}")
+    summary.push [pid, out]
+  c.log "copies of the recordings: ${plan.keep.display}"
+  summary
+
+# --- mod tests (rs:rerun.rs:457) ---
+# use super::*
+# use crate::chair::snapshot_of
+# use imperial_protocol::AppSnapshot
+## A chair that follows a script: `script(t, &mut view)` adjusts the default view of a
+## program 3 run that started at t = 0 with a 30 minute timer.
+# rs:rerun.rs:464
+struct Scripted
+  t: f64
+  script: F
+  acts: Array[String]
+  logs: Array[String]
+
+def Scripted_default -> Scripted
+  Scripted
+    t: 0.0
+    acts: []
+    logs: []
+
+# --- impl Scripted[F] (rs:rerun.rs:471) ---
+# rs:rerun.rs:472
+def Scripted[F]_epoch_ms self:Scripted[F] -> i64
+  1800000000000 + (self.t * 1000.0)
+
+# rs:rerun.rs:475
+def Scripted[F]_snapshot inout self:Scripted[F] -> Res[AppSnapshot]
+  mut v = View
+    connected: true
+    rx_frames: 100
+    powered_on: true
+    running_state: 3
+    program: 3
+    remain_s: ((1800.0 - self.t).rs_compat.max_i64 0.0)
+    elapsed_s: self.t
+    recording: true
+  (self.script) self.t v
+  Ok (snapshot_of v)
+
+# rs:rerun.rs:490
+def Scripted[F]_act inout self:Scripted[F] action:ClientAction -> Res[i64]
+  self.acts.push (serde_json_to_string action).unwrap
+  Ok 
+
+# rs:rerun.rs:494
+def Scripted[F]_now self:Scripted[F] -> f64
+  self.t
+
+# rs:rerun.rs:497
+def Scripted[F]_sleep inout self:Scripted[F] secs:f64 -> Res[i64]
+  self.t += secs
+  Ok 
+
+# rs:rerun.rs:501
+def Scripted[F]_log inout self:Scripted[F] msg:String -> i64
+  self.logs.push msg
+
+# rs:rerun.rs:506
+def followed script:Any -> Tuple[f64, Res[Option[String]], Array[String]]
+  mut c = Scripted
+    t: 0.0
+    script: script
+    acts: []
+    logs: []
+  mut r = follow c 3 30
+  [c.t, r, c.acts]
+
+# rs:rerun.rs:512
+def off inout v:View -> i64
+  v.powered_on = false
+  v.running_state = 0
+  v.program = 0
+  v.remain_s = 0
+
+# rs:rerun.rs:520
+def a_program_that_ends_by_itself_is_fine_however_the_chair_reports_it -> i64
+  _tup9 = followed (fn (t, v) = rs_compat.if_else (t >= 1800.0) (off v) 0)
+  mut t = _tup9[0]
+  mut r = _tup9[1]
+  assert_eq_macro r (Ok None)
+  assert_macro ((1810.0..1820.0).contains t) "{t}"
+  _tup10 = followed fn (t, v)
+    if t >= 1800.0
+      v.running_state = 1
+      v.program = 0
+  mut r = _tup10[1]
+  assert_eq_macro r (Ok None)
+  _tup11 = followed fn (t, v)
+    if t >= 1800.0
+      v.running_state = 2
+      v.program = 0
+      v.remain_s = 120
+  mut r = _tup11[1]
+  assert_eq_macro r (Ok None)
+  _tup12 = followed (fn (_, _) = 0)
+  mut t = _tup12[0]
+  mut r = _tup12[1]
+  assert_eq_macro r (Ok None)
+  assert_macro (t < 1830.0) "{t}"
+
+# rs:rerun.rs:549
+def a_frozen_timer_is_cut_short -> i64
+  _tup13 = followed (fn (_, v) = v.remain_s = 600)
+  mut t = _tup13[0]
+  mut r = _tup13[1]
+  assert_eq_macro r (Ok (Some "the timer stopped at 600 s left"))
+  assert_macro (t < 200.0) "{t}"
+
+# rs:rerun.rs:557
+def a_short_link_loss_is_ridden_out_and_a_long_one_ends_the_program -> i64
+  _tup14 = followed fn (t, v)
+    if (500.0..540.0).contains t
+      v.connected = false
+      v.remain_s = 1300
+    if t >= 1800.0
+      off v
+  mut r = _tup14[1]
+  assert_eq_macro r (Ok None)
+  _tup15 = followed (fn (t, v) = v.connected = t < 500.0)
+  mut t = _tup15[0]
+  mut r = _tup15[1]
+  assert_eq_macro r (Ok (Some "the Bluetooth link was gone for 300 s"))
+  assert_macro (t < 810.0) "{t}"
+
+# rs:rerun.rs:574
+def a_server_restart_restarts_the_recording_and_marks_the_program -> i64
+  _tup16 = followed fn (t, v)
+    v.recording = not ((700.0..702.0).contains t)
+    if t >= 1800.0
+      off v
+  mut r = _tup16[1]
+  mut acts = _tup16[2]
+  assert_eq_macro r (Ok (Some "interrupted by a server restart"))
+  assert_eq_macro acts ["{\"action\":\"set_read_only\",\"read_only\":false}", "{\"action\":\"start_passive_capture\"}"]
+
+# rs:rerun.rs:586
+def a_pinch_or_the_remote_stops_the_run_with_hands_off -> i64
+  _tup17 = followed (fn (t, v) = v.pinch = t >= 300.0)
+  mut t = _tup17[0]
+  mut r = _tup17[1]
+  assert_eq_macro r (Err (Stop.Abort { why: "a pinch sensor triggered", hands_off: true }))
+  assert_macro (t <= 302.0)
+  _tup18 = followed fn (t, v)
+    if t >= 400.0
+      v.program = 5
+  mut r = _tup18[1]
+  assert_macro (rs_compat.matches_pat r) "{r:?}"
+  _tup19 = followed fn (t, v)
+    if t >= 400.0
+      off v
+  mut r = _tup19[1]
+  assert_macro (r == Err Stop.Abort { hands_off: true })
+
+# rs:rerun.rs:607
+def a_program_that_never_ends_is_stopped_five_minutes_late -> i64
+  _tup20 = followed (fn (t, v) = v.remain_s = 1800 - (t % 1700))
+  mut t = _tup20[0]
+  mut r = _tup20[1]
+  assert_eq_macro r (Ok (Some "still running 5 min past its time"))
+  assert_macro ((2100.0..2110.0).contains t) "{t}"
+
+## A chair that reacts to what it is sent, timed like the real one on 2026-12-01: 105 s
+## scan, adjust prompt until the skip key, the program for the timer's length, then
+## "resetting" for 25 s and off.
+# rs:rerun.rs:616
+struct Reactive
+  t: f64
+  on_at: Option[f64]
+  program: i64
+  program_at: f64
+  timer_min: i64
+  skipped_at: Option[f64]
+  off_at: Option[f64]
+  recording: bool
+  read_only: bool
+  idle_programs: Array[i64]
+  idle_once: Array[i64]
+  idle_now: bool
+  captures: Option[Path]
+  epoch: Cell[i64]
+  rec_started: i64
+  rec_program: i64
+  outside_at: Option[f64]
+  pinch_at: Option[f64]
+  sent: Array[String]
+  logs: Array[String]
+
+def Reactive_default -> Reactive
+  Reactive
+    t: 0.0
+    on_at: None
+    program: 0
+    program_at: 0.0
+    timer_min: 0
+    skipped_at: None
+    off_at: None
+    recording: false
+    read_only: false
+    idle_programs: []
+    idle_once: []
+    idle_now: false
+    captures: None
+    rec_started: 0
+    rec_program: 0
+    outside_at: None
+    pinch_at: None
+    sent: []
+    logs: []
+
+# --- impl Reactive (rs:rerun.rs:644) ---
+# rs:rerun.rs:645
+def Reactive_new -> Reactive
+  Reactive
+    t: 0.0
+    on_at: None
+    program: 0
+    program_at: 0.0
+    timer_min: 10
+    skipped_at: None
+    off_at: None
+    recording: false
+    read_only: true
+    idle_programs: []
+    idle_once: []
+    idle_now: false
+    captures: None
+    epoch: rs_compat.default_val
+    rec_started: 0
+    rec_program: 0
+    outside_at: None
+    pinch_at: None
+    sent: []
+    logs: []
+
+# rs:rerun.rs:669
+def Reactive_program_end self:Reactive -> Option[f64]
+  self.skipped_at |> map (fn (s) = s + ((self.timer_min as f64) * 60.0))
+
+# rs:rerun.rs:672
+def Reactive_state self:Reactive -> View
+  mut v = View
+    connected: true
+    rx_frames: 100
+    recording: self.recording
+    adjust_countdown: 10
+  _if21 = self.off_at
+  if _if21.is_some
+    mut off = _if21.unwrap
+    if (self.t - off) < 25.0
+      v.powered_on = true
+      v.running_state = 1
+    return v
+  _opt22 = self.on_at
+  if _opt22.is_none
+    return v
+  mut on = _opt22.unwrap
+  v.powered_on = true
+  v.running_state = 2
+  v.remain_s = (120.0 - (self.t - on)).rs_compat.max_i64 0.0
+  if self.program == 0
+    return v
+  v.running_state = 3
+  v.program = self.program
+  v.remain_s = self.timer_min * 60
+  mut in_program = self.t - self.program_at
+  v.elapsed_s = in_program
+  if self.idle_now
+    v.elapsed_s %= 60
+    return v
+  _m23 = self.skipped_at
+  match _m23
+    None ->
+      if in_program < 105.0
+        v.scanning = 1
+    None ->
+      v.scanning = 2
+      v.adjust_countdown = (10.0 - (in_program - 105.0)).rs_compat.max_i64 1.0
+    Some ->
+      mut s = _m23.unwrap
+      v.adjust_countdown = 0
+      v.remain_s = (((self.timer_min as f64) * 60.0) - (self.t - s)).rs_compat.max_i64 0.0
+  v
+
+# rs:rerun.rs:712
+def Reactive_save_recording self:Reactive -> i64
+  _opt24 = self.captures
+  if _opt24.is_none
+    return 0
+  mut dir = _opt24.unwrap
+  mut hex = fn (d) = d |> map (fn (b) = "$b")
+  mut ran_ms = match_expr [self.skipped_at, self.idle_now]
+  mut raw = (0..ran_ms / 180) |> map (fn (i) = json_macro [i * 180, hex (frame self.rec_program (70 + ((i / 20) % 150)) ((i / 30) % 100))])
+  (create_dir_all dir).unwrap
+  mut name = "auto-${self.rec_program}-${self.rec_started}.json"
+  (write (dir.join name) (json_macro raw)).unwrap
+
+# --- impl Reactive (rs:rerun.rs:727) ---
+# rs:rerun.rs:728
+def Reactive_epoch_ms self:Reactive -> i64
+  self.epoch.get * 1000
+
+# rs:rerun.rs:731
+def Reactive_snapshot inout self:Reactive -> Res[AppSnapshot]
+  mut v = self.state
+  v.pinch = self.pinch_at.is_some_and (fn (at) = self.t >= at)
+  Ok (snapshot_of v)
+
+# rs:rerun.rs:736
+def Reactive_act inout self:Reactive action:ClientAction -> Res[i64]
+  _m25 = action
+  match _m25
+    ClientAction.SetReadOnly { read_only } -> self.read_only = read_only
+    ClientAction.StartPassiveCapture ->
+      self.recording = true
+      self.rec_started = self.epoch.get
+      self.rec_program = 0
+    ClientAction.StopCapture ->
+      if self.recording and (self.rec_program != 0)
+        self.save_recording
+      self.recording = false
+    ClientAction.SendCommand { command } ->
+      assert_macro (not self.read_only) "command sent while the app was read-only: {command:?}"
+      self.sent.push "${self.t} ${(serde_json_to_string command).unwrap}"
+      _m26 = command
+      match _m26
+        ChairCommand.Power { on: true } ->
+          self.on_at = Some self.t
+          self.off_at = None
+          self.program = 0
+          self.skipped_at = None
+        ChairCommand.Power { on: false } ->
+          if self.on_at.take.is_some
+            self.off_at = Some self.t
+        ChairCommand.AutoProgram { program_id } ->
+          self.program = program_id
+          self.program_at = self.t
+          self.rec_program = program_id
+          mut once = (self.idle_once.position (fn (p) = p == program_id)) |> map (fn (i) = self.idle_once.remove i)
+          self.idle_now = once.is_some or self.idle_programs.contains program_id
+        ChairCommand.SessionTimer { minutes } -> self.timer_min = minutes
+        ChairCommand.SkipShoulderAdjust ->
+          mut prompt_up = ((self.program != 0) and not self.idle_now) and ((self.t - self.program_at) >= 105.0)
+          if prompt_up and self.skipped_at.is_none
+            self.skipped_at = Some self.t
+        _ ->
+          mut other = _m26
+          panic_macro "unexpected command {other:?}"
+    _ ->
+      mut other = _m25
+      panic_macro "unexpected action {other:?}"
+  Ok 
+
+# rs:rerun.rs:786
+def Reactive_now self:Reactive -> f64
+  self.t
+
+# rs:rerun.rs:789
+def Reactive_sleep inout self:Reactive secs:f64 -> Res[i64]
+  _if27 = self.outside_at |> filter (fn (at) = (self.t + secs) >= at)
+  if _if27.is_some
+    mut at = _if27.unwrap
+    self.t = self.t.rs_compat.max_i64 at
+    self.epoch.set (1800000000 + self.t)
+    return Err Stop.Outside
+  self.t += secs
+  self.epoch.set (1800000000 + self.t)
+  _if28 = [self.program_end, self.on_at]
+  if (_if28[0].is_some) and (_if28[1].is_some)
+    mut r_end = _if28[0].unwrap
+    if self.t >= r_end
+      self.on_at = None
+      self.off_at = Some r_end
+  Ok 
+
+# rs:rerun.rs:807
+def Reactive_log inout self:Reactive msg:String -> i64
+  self.logs.push msg
+
+# rs:rerun.rs:813
+def one_program_from_a_cold_start -> i64
+  mut c = Reactive_new
+  mut trouble = (run_on_chair c 3 30).unwrap
+  assert_eq_macro trouble None "{:?}" c.logs
+  assert_eq_macro c.sent[0] "1 {\"type\":\"power\",\"on\":true}"
+  assert_eq_macro c.sent[1] "7 {\"type\":\"auto_program\",\"program_id\":3}"
+  assert_eq_macro c.sent[2] "8 {\"type\":\"session_timer\",\"minutes\":30}"
+  assert_macro (c.sent[rs_compat.range_from 3].all (fn (s) = s.ends_with "{\"type\":\"skip_shoulder_adjust\"}")) "{:?}" c.sent
+  assert_macro (not c.recording and c.read_only)
+  assert_macro ((1900.0..1960.0).contains c.t) "{}" c.t
+  assert_macro (c.logs[0].starts_with "   scan done after 1") "{:?}" c.logs
+  mut t = c.t
+  mut trouble = (run_on_chair c 4 10).unwrap
+  assert_eq_macro trouble None
+  assert_macro ((c.t - t) > 600.0)
+
+# rs:rerun.rs:835
+def a_program_that_sits_idle_is_given_up_after_the_scan_time -> i64
+  mut c = Reactive_new
+  c.idle_programs = [3]
+  mut trouble = (run_on_chair c 3 30).unwrap
+  assert_eq_macro trouble.as_deref (Some "the program never got past the body scan")
+  assert_macro (c.t < 360.0) "{}" c.t
+  assert_macro (c.sent.last.unwrap.ends_with "{\"type\":\"power\",\"on\":false}") "{:?}" c.sent
+  assert_macro (not c.recording and c.read_only)
+
+# rs:rerun.rs:847
+def a_chair_found_on_is_left_alone -> i64
+  mut c = Reactive_new
+  c.on_at = Some 0.0
+  mut r = run_on_chair c 3 30
+  assert_macro (r == Err Stop.Abort { hands_off: true }) "{r:?}"
+  assert_macro c.sent.is_empty
+  tidy_up c true
+  assert_macro c.sent.is_empty
+
+## A simulated chair that saves recordings, the plan for `programs` on a 10 minute
+## timer, and the wall clock they share.
+# rs:rerun.rs:861
+def rig programs:Array[i64] tag:String -> Tuple[Reactive, Plan, Cell[i64]]
+  mut dir = temp_dir.join "imperial-probe-run-$tag-$id"
+  remove_dir_all dir
+  mut c = Reactive_new
+  c.captures = Some (dir.join "captures")
+  mut epoch = c.epoch
+  epoch.set 1800000000
+  mut plan = Plan
+    programs: programs.to_vec
+    minutes: 10
+    captures: (dir.join "captures")
+    keep: (dir.join "keep")
+  [c, plan, epoch]
+
+# rs:rerun.rs:872
+def sent_count c:Reactive what:String -> i64
+  (c.sent |> filter (fn (s) = s.ends_with what)).count
+
+# rs:rerun.rs:877
+def the_whole_run_records_each_program_and_rests_between -> i64
+  _tup29 = rig [3, 4] "all"
+  mut c = _tup29[0]
+  mut plan = _tup29[1]
+  mut epoch = _tup29[2]
+  mut summary = run c plan (fn () = epoch.get)
+  assert_eq_macro summary.length 2
+  assert_macro (summary.all (fn (_, out) = out.ok)) "{:#?}\n{:#?}" summary c.logs
+  assert_eq_macro (summary |> map (fn (p, _) = p)) [3, 4]
+  assert_eq_macro (sent_count c "{\"type\":\"power\",\"on\":true}") 2
+  assert_eq_macro (sent_count c "{\"type\":\"power\",\"on\":false}") 0
+  assert_macro ((not c.recording and c.read_only) and c.on_at.is_none)
+  assert_eq_macro (read_dir plan.keep).unwrap.count 2
+  assert_macro ((1600.0..1750.0).contains c.t) "{}" c.t
+  (remove_dir_all plan.keep.parent.unwrap).unwrap
+
+# rs:rerun.rs:894
+def a_program_that_fails_is_repeated_once_at_the_end -> i64
+  _tup30 = rig [3, 4] "again"
+  mut c = _tup30[0]
+  mut plan = _tup30[1]
+  mut epoch = _tup30[2]
+  c.idle_once = [3]
+  mut summary = run c plan (fn () = epoch.get)
+  assert_macro (summary.all (fn (_, out) = out.ok)) "{:#?}\n{:#?}" summary c.logs
+  mut starts = c.logs |> filter (fn (l) = l.starts_with "== ")
+  assert_eq_macro starts ["== Neck & Shoulder (program 3)", "== Extension (program 4)", "== Neck & Shoulder (program 3) again"]
+  assert_macro (c.logs.any (fn (l) = l.contains "NOT GOOD" and l.contains "the program never got past the body scan")) "{:#?}" c.logs
+  (remove_dir_all plan.keep.parent.unwrap).unwrap
+  _tup31 = rig [3] "twice"
+  mut c = _tup31[0]
+  mut plan = _tup31[1]
+  mut epoch = _tup31[2]
+  c.idle_programs = [3]
+  mut summary = run c plan (fn () = epoch.get)
+  assert_macro (not summary[0][1].ok)
+  assert_eq_macro (sent_count c "{\"type\":\"auto_program\",\"program_id\":3}") 2
+  assert_macro ((not c.recording and c.read_only) and c.on_at.is_none)
+  (remove_dir_all plan.keep.parent.unwrap).unwrap
+
+# rs:rerun.rs:916
+def a_stop_from_outside_switches_the_chair_off -> i64
+  _tup32 = rig [3, 4] "outside"
+  mut c = _tup32[0]
+  mut plan = _tup32[1]
+  mut epoch = _tup32[2]
+  c.outside_at = Some 400.0
+  mut summary = run c plan (fn () = epoch.get)
+  assert_eq_macro summary[0][1] (Outcome { ok: false, note: "stopped: stopped from outside" })
+  assert_eq_macro summary[1][1] (Outcome { ok: false, note: "not run" })
+  assert_macro (c.sent.last.unwrap.ends_with "{\"type\":\"power\",\"on\":false}") "{:#?}" c.sent
+  assert_macro ((not c.recording and c.read_only) and c.on_at.is_none)
+  assert_macro (c.logs.any (fn (l) = l == "STOPPED from outside")) "{:#?}" c.logs
+  assert_eq_macro (sent_count c "{\"type\":\"power\",\"on\":true}") 1
+  (remove_dir_all plan.keep.parent.unwrap).unwrap
+
+# rs:rerun.rs:931
+def a_stop_during_the_rest_keeps_the_result_of_the_program_just_recorded -> i64
+  _tup33 = rig [3, 4] "rest"
+  mut c = _tup33[0]
+  mut plan = _tup33[1]
+  mut epoch = _tup33[2]
+  c.outside_at = Some 780.0
+  mut summary = run c plan (fn () = epoch.get)
+  assert_macro summary[0][1].ok "{:#?}\n{:#?}" summary c.logs
+  assert_eq_macro summary[1][1].note "not run"
+  assert_macro ((not c.recording and c.read_only) and c.on_at.is_none)
+  (remove_dir_all plan.keep.parent.unwrap).unwrap
+
+# rs:rerun.rs:943
+def a_pinch_stops_the_run_and_the_chair_is_sent_nothing_more -> i64
+  _tup34 = rig [3, 4] "pinch"
+  mut c = _tup34[0]
+  mut plan = _tup34[1]
+  mut epoch = _tup34[2]
+  c.pinch_at = Some 400.0
+  mut summary = run c plan (fn () = epoch.get)
+  assert_eq_macro summary[0][1].note "stopped: a pinch sensor triggered"
+  assert_macro (summary.all (fn (_, out) = not out.ok))
+  assert_eq_macro (sent_count c "{\"type\":\"power\",\"on\":false}") 0
+  assert_macro c.on_at.is_some "the chair was left as it was"
+  assert_macro (not c.recording and c.read_only)
+  assert_macro (c.logs.any (fn (l) = l == "STOPPED: a pinch sensor triggered (sending the chair nothing more)")) "{:#?}" c.logs
+  assert_eq_macro (sent_count c "{\"type\":\"power\",\"on\":true}") 1
+  (remove_dir_all plan.keep.parent.unwrap).unwrap
+
+## A status frame of `pid` in massage after the scan, mechs at `up` / `low`.
+# rs:rerun.rs:961
+def frame pid:i64 up:i64 low:i64 -> Array[i64]
+  mut d = array_repeat 0 128
+  d[16] = pid
+  d[24] = 0x13
+  d[26] = 0x97
+  d[27] = 0x08
+  d[8] = up
+  d[9] = low
+  d
+
+## `minutes` of program 3 at a frame every `step_ms`, the mechs sweeping.
+# rs:rerun.rs:973
+def recording minutes:i64 step_ms:i64 -> Array[Tuple[i64, Array[i64]]]
+  (0..(minutes * 60000) / step_ms) |> map (fn (i) = [i * step_ms, frame 3 (70 + ((i / 20) % 150)) ((i / 30) % 100)])
+
+# rs:rerun.rs:978
+def a_full_rate_recording_of_the_whole_program_passes -> i64
+  mut m = measure (recording 30 180) 3
+  assert_macro (((29.9..30.1).contains m.ran_min and (m.gap_ms == 180)) and (m.positions > 100)) "{m:?}"
+  mut out = judge "auto-3-1.json" m 30 None
+  assert_macro out.ok "{}" out.note
+  assert_macro (judge "x" (measure (recording 10 180) 3) 10 None).ok
+
+# rs:rerun.rs:987
+def recordings_that_do_not_show_the_program_running_fail -> i64
+  mut why = fn (frames, minutes) = judge "x" (measure frames 3) minutes None
+  mut out = why (recording 20 180) 30
+  assert_macro (not out.ok and out.note.ends_with "shorter than the 26 min wanted") "{}" out.note
+  mut out = why (recording 30 600) 30
+  assert_macro (not out.ok and out.note.ends_with "not at full rate") "{}" out.note
+  mut holed = (recording 30 180) |> filter (fn (t, _) = not ((600000..690000).contains t))
+  mut out = why holed 30
+  assert_macro (not out.ok and out.note.ends_with "has a hole") "{}" out.note
+  mut idle = (recording 30 180) |> map fn (t, d)
+    d[26] = 0x90
+    d[27] = 0
+    d[6] = 10
+    [t, d]
+  mut out = why idle 30
+  assert_macro (not out.ok and out.note.contains "ran 0.0 min") "{}" out.note
+  mut parked = (0..10000) |> map (fn (i) = [i * 180, frame 3 98 0])
+  mut out = why parked 30
+  assert_macro (not out.ok and out.note.ends_with "the mechs hardly moved") "{}" out.note
+  mut out = judge "x" (measure (recording 30 180) 3) 30 (Some "interrupted by a server restart")
+  assert_macro (not out.ok and out.note.ends_with "interrupted by a server restart") "{}" out.note
+
+# rs:rerun.rs:1021
+def frames_the_server_stored_twice_count_once -> i64
+  mut hex = fn (d) = d |> map (fn (b) = "$b")
+  mut raw = (recording 10 180).flat_map (fn (t, d) = [json_macro [t, hex d], json_macro [t + 1, hex d]])
+  mut frames = frames_of (json_macro raw)
+  assert_eq_macro frames.length ((10 * 60000) / 180)
+  assert_eq_macro (measure frames 3).gap_ms 180
+  mut still = json_macro ]
+  assert_eq_macro (frames_of still).length 2
+
+# rs:rerun.rs:1036
+def the_newest_recording_since_the_start_is_picked -> i64
+  mut dir = temp_dir.join "imperial-probe-test-$id"
+  (create_dir_all dir).unwrap
+  for name in ["auto-3-1000.json", "auto-3-2000.json", "auto-3-2500.json", "auto-30-3000.json", "auto-3-x.json", "probe-3-9000.json"]
+    (write (dir.join name) "{}").unwrap
+  assert_eq_macro (recording_for dir 3 1900).unwrap.file_name.unwrap "auto-3-2500.json"
+  assert_eq_macro (recording_for dir 3 2504).unwrap.file_name.unwrap "auto-3-2500.json"
+  assert_eq_macro (recording_for dir 3 2600) None
+  mut out = check_recording dir (dir.join "keep") 3 1900 30 None
+  assert_macro (not out.ok and out.note.starts_with "auto-3-2500.json: ran 0.0 min") "{}" out.note
+  assert_macro (dir.join "keep/auto-3-2500.json").exists
+  (remove_dir_all dir).unwrap
+
+# rs:rerun.rs:1052
+def the_plan_refuses_demo_and_odd_timers -> i64
+  mut plan = fn (programs, minutes)
+    Plan
+      programs: programs
+      minutes: minutes
+      captures: PathBuf_new
+      keep: PathBuf_new
+  assert_macro (plan PROGRAMS.to_vec 30).check.is_some
+  assert_eq_macro (plan PROGRAMS.to_vec 30).estimate_min 374
+  assert_macro ((plan [199] 30).check.unwrap_err.contains "Demo")
+  assert_macro (plan [3] 12).check.is_none
+

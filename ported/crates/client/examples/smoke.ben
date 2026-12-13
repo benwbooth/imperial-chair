@@ -1,0 +1,38 @@
+## Auto-ported from smoke.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import "../src/rs_shims"
+import "../src/lib"
+
+## cargo run -p imperial-client --example smoke -- http://127.0.0.1:8792 admin admin
+## Signs in, prints the snapshot's headline, follows the live feed for 5 s.
+# use imperial_client::*
+# use std::sync::Arc
+# rs:smoke.rs:6
+struct Print
+
+# --- impl Print (rs:smoke.rs:7) ---
+# rs:smoke.rs:8
+def Print_on_snapshot self:Print s:AppSnapshot -> i64
+  print "live: ${s.connection} powered=${s.status.powered_on} rssi=${s.link_quality.rssi_dbm}"
+
+# rs:smoke.rs:11
+def Print_on_link self:Print state:LinkState -> i64
+  print "link: $state"
+
+# rs:smoke.rs:16
+def main -> i64
+  mut a = args.skip 1
+  mut dir = temp_dir.join "imperial-client-smoke"
+  mut c = ImperialClient_new a[0] dir.to_string_lossy
+  print "auth: ${c.auth_status}"
+  print "sign in: ${c.sign_in a[1] a[2]}"
+  mut s = (c.snapshot).expect "snapshot"
+  print "snapshot: ${s.connection}, ${s.routines.length} routines, ${s.captures.length} captures"
+  c.start_live (Arc_new Print)
+  sleep (from_secs 5)
+  c.stop_live
+

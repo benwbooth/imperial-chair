@@ -1,0 +1,125 @@
+## Pure-BenLang Infinity Ultra Imperial Controller (BLE/HTTP/WS Server + Probe CLI + BenUI Companion).
+import cli
+import string
+import ui
+import chair_proto
+import server
+import probe
+import ui_app
+
+def print_usage -> i64
+  print "Infinity Ultra Imperial Massage Chair Controller (pure BenLang)"
+  print ""
+  print "Usage: imperial-ben [OPTIONS] [SUBCOMMAND]"
+  print ""
+  print "Server & Companion Options:"
+  print "      --server             Run headless POSIX TCP HTTP + WebSocket API server"
+  print "      --bind <ADDR>        Bind address [default: 127.0.0.1]"
+  print "      --port <PORT>        HTTP/WS port (serves /api/snapshot, /api/action, /ws, /api/auth/*, /api/captures/{id})"
+  print "      --mac <MAC>          Auto-connect BLE chair MAC address"
+  print "      --demo               Use built-in RT8801A demo simulator"
+  print "      --read-only          Start in Read-Only Safety Mode (locks chair writes)"
+  print "      --control            Unlock Control Mode on startup"
+  print "      --static-dir <DIR>   Static SPA directory"
+  print "      --data-dir <DIR>     Data directory for routines, sessions, and captures"
+  print "      --username <USER>    Auth username [default: admin]"
+  print "      --password <PASS>    Auth password"
+  print "      --no-auth            Disable cookie authentication"
+  print "      --tab <TAB>          Initial BenUI tab (home, auto, manual, routines, device)"
+  print "      --quick-menu         Open Liquid Glass Quick Menu on startup"
+  print "  -h, --help               Print help"
+  print ""
+  print "Probe Analysis Subcommands:"
+  print "  rerun | judge | audit-bits | builtin-extras | marks"
+  print ""
+  print "Probe Live Chair Subcommands:"
+  print "  track | calibrate | handoff | position | recline-keys | recline-coupling | steering-check | recline-check"
+  0
+
+def run_main -> i64
+  args = cli_args
+  sub = cli.cli_subcommand args
+
+  if (sub == "--help" or sub == "-h" or (sub.is_empty and ((cli.cli_has_flag args "--help") or (cli.cli_has_flag args "-h"))))
+    return print_usage
+
+  if not sub.is_empty and (probe.is_probe_subcommand sub)
+    return probe.run_probe_subcommand sub args
+
+  bind_addr = cli.cli_flag_value args "--bind" "127.0.0.1"
+  port_str = cli.cli_flag_value args "--port" "0"
+  port = string.parse_i64 port_str 0
+  mac = cli.cli_flag_value args "--mac" ""
+  data_dir = cli.cli_flag_value args "--data-dir" ""
+  username = cli.cli_flag_value args "--username" "admin"
+  password = cli.cli_flag_value args "--password" "imperial"
+  no_auth = cli.cli_has_flag args "--no-auth"
+  is_server = (cli.cli_has_flag args "--server") or (port > 0)
+  mut demo = true
+  if (not mac.is_empty) and (not (cli.cli_has_flag args "--demo"))
+    demo = false
+  mut read_only = cli.cli_has_flag args "--read-only"
+  if cli.cli_has_flag args "--control"
+    read_only = false
+
+  mut st = server.imperial_state_new demo read_only mac data_dir username password no_auth
+
+  if is_server
+    mut bind_port = port
+    if bind_port <= 0
+      bind_port = 3030
+    return server.run_http_server st bind_addr bind_port
+
+  ## BenUI Companion Window (with live Zero Gravity, Airbag, Syner-D, EmergencyStop controls & hit-testing)
+  mut vs = ui_app.ui_view_state_new
+  init_tab = cli.cli_flag_value args "--tab" "home"
+  if not init_tab.is_empty
+    vs.active_tab = init_tab
+  if cli.cli_has_flag args "--quick-menu"
+    vs.quick_menu_open = true
+
+  mut win_w: i64 = 960
+  mut win_h: i64 = 640
+  mut quit = false
+
+  if ui.ui_window_open_app "Ultra Imperial" "imperial-ben" true
+    init_w = ui.ui_window_width
+    init_h = ui.ui_window_height
+    if init_w >= 480 and init_h >= 360
+      win_w = init_w
+      win_h = init_h
+    canvas = ui.ui_canvas_new win_w win_h
+    while not quit
+      ui_app.render_ui_frame canvas st vs win_w win_h
+      _ = ui.ui_window_present canvas
+      ev = ui.ui_window_wait_event_timeout 250
+      if ev < 0
+        quit = true
+      elif ev == 0
+        server.state_tick st
+      elif ev == 1
+        ## Interactive ui_hit_test for btn:*, tab:*, menu:* controls
+        act = ui_app.hit_test_ui st vs win_w win_h ui.ui_mouse_x ui.ui_mouse_y
+        if ui_app.handle_ui_action st vs act
+          quit = true
+      elif ev == 2
+        nw = ui.ui_window_width
+        nh = ui.ui_window_height
+        if nw >= 480 and nh >= 360
+          win_w = nw
+          win_h = nh
+          ui.ui_canvas_resize canvas win_w win_h
+      elif ev == 3
+        vs.scroll_y = vs.scroll_y + ui.ui_scroll_dy
+        if vs.scroll_y < 0
+          vs.scroll_y = 0
+      elif ev == 5
+        vs.hovered_action = ui_app.hit_test_ui st vs win_w win_h ui.ui_mouse_x ui.ui_mouse_y
+      elif ev == 6
+        vs.quick_menu_open = not vs.quick_menu_open
+    return 0
+
+  print "imperial-ben: ready"
+  0
+
+exit (run_main)

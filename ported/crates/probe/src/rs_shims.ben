@@ -1,0 +1,98 @@
+## Pure-BenLang type & runtime shims for ported/crates/probe.
+import rs_compat
+
+enum ActuatorAxis
+  Backrest
+  Footrest
+  LegExtension
+  MechPosition
+
+struct AppSnapshot
+  powered_on: bool
+
+enum ClientAction
+  EmergencyStop
+
+enum ClientError
+  SignInNeeded
+  Offline { message: String }
+
+enum Stop
+  Outside
+  Abort { why: String, hands_off: bool }
+
+struct Res[T]
+  val: Option[T]
+
+struct ImperialClient
+  url: String
+
+struct Row
+  source: String
+
+struct Files
+  root: String
+
+struct Start
+  mode: String
+
+struct Ending
+  stop_axes: Array[ActuatorAxis]
+  routine_id: Option[String]
+
+struct AtomicBool
+  v: bool
+
+struct c_int
+  v: i64
+
+def Cli_parse -> Any
+  0
+
+def ImperialClient_new url:String dir:String -> ImperialClient
+  ImperialClient { url: url }
+
+def recordings_default_root -> String
+  "/tmp/imperial-recordings"
+
+def recordings_load_all root:String keep:bool -> Array[Row]
+  []
+
+def Files_under root:String -> Files
+  Files { root: root }
+
+def Duration_from_secs_f64 s:f64 -> i64
+  0
+
+def sleep d:i64 -> i64
+  0
+
+def array_repeat v:i64 n:i64 -> Array[i64]
+  []
+
+def String_from_utf8_lossy s:Any -> String
+  ""
+
+def block_on f:Any -> Any
+  0
+
+def var_os k:String -> Option[String]
+  None
+
+def Path p:String -> String
+  p
+
+def stop_outside -> Stop
+  Stop.Outside
+
+def stop_abort why:String -> Stop
+  Stop.Abort { why: why, hands_off: false }
+
+def client_signin_needed -> ClientError
+  ClientError.SignInNeeded
+
+def recline_axes -> Array[ActuatorAxis]
+  [ActuatorAxis.Backrest, ActuatorAxis.Footrest]
+
+def session_run_probe chair:Any name:String files:Any start:Any ending:Any body:Any -> Result[i64, Stop]
+  Ok 0

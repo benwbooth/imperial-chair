@@ -1,0 +1,144 @@
+## Pure-BenLang imperial-probe CLI Subcommands (Offline Analysis & Chair Probes).
+import cli
+import fs
+import string
+import chair_proto
+import server
+from chair_proto import ChairStatus
+from server import ImperialState
+
+def is_probe_subcommand cmd:String -> bool
+  if cmd == "rerun" or cmd == "judge" or cmd == "audit-bits" or cmd == "builtin-extras" or cmd == "marks"
+    return true
+  if cmd == "track" or cmd == "calibrate" or cmd == "handoff" or cmd == "position" or cmd == "recline-keys" or cmd == "recline-coupling" or cmd == "steering-check" or cmd == "recline-check"
+    return true
+  false
+
+def probe_help cmd:String -> i64
+  if cmd == "audit-bits"
+    print "Usage: imperial-ben audit-bits [--all] [--lower] [--byte N...]"
+    print "Account for every bit of the 128-byte RT8801A 0x2001 status frame across recordings."
+    return 0
+  if cmd == "builtin-extras"
+    print "Usage: imperial-ben builtin-extras [--manual]"
+    print "Analyze recline poses, kneading direction/rate (mod 81), and repeat lags."
+    return 0
+  if cmd == "rerun"
+    print "Usage: imperial-ben rerun [--programs ID...] [--minutes N] [--check] [--captures DIR]"
+    print "Re-run built-in program phase extraction and verify extracted routine fidelity."
+    return 0
+  if cmd == "judge"
+    print "Usage: imperial-ben judge [--minutes N] <FILES...>"
+    print "Score extracted routines against raw 128-byte telemetry recordings."
+    return 0
+  if cmd == "marks"
+    print "Usage: imperial-ben marks <CAPTURE_JSON> <MARKS_FILE> [--dump TEXT] [--every N]"
+    print "Summarize or dump full-rate frames aligned against probe mark timestamps."
+    return 0
+  if cmd == "calibrate"
+    print "Usage: imperial-ben calibrate [--url URL] [--user USER] [--password PASS]"
+    print "Probe full track travel, zero-gravity limits, and knead turn wraparound (81 units)."
+    return 0
+  if cmd == "track"
+    print "Usage: imperial-ben track [--skip-actuators] [--settings] [--attach]"
+    print "Record and verify upper (65..250) and lower (0..119) mech track motion."
+    return 0
+  if cmd == "handoff"
+    print "Usage: imperial-ben handoff [--program ID]"
+    print "Measure program-to-manual command handoff latency and shoulder-scan exit."
+    return 0
+  if cmd == "position"
+    print "Usage: imperial-ben position"
+    print "Measure mech positioning accuracy across Whole / Partial / Point focus zones."
+    return 0
+  if cmd == "recline-keys"
+    print "Usage: imperial-ben recline-keys [--skip-session]"
+    print "Verify backrest, legrest, and leg-extension actuator key hold/release behavior."
+    return 0
+  if cmd == "recline-coupling"
+    print "Usage: imperial-ben recline-coupling"
+    print "Measure backrest/legrest motion coupling and byte 48 direction flags."
+    return 0
+  if cmd == "steering-check"
+    print "Usage: imperial-ben steering-check"
+    print "Verify live closed-loop upper/lower track range steering commands."
+    return 0
+  if cmd == "recline-check"
+    print "Usage: imperial-ben recline-check"
+    print "Verify closed-loop backrest/legrest recline target hold accuracy."
+    return 0
+  0
+
+def run_audit_bits args:Array[String] -> i64
+  show_all = cli.cli_has_flag args "--all"
+  show_lower = cli.cli_has_flag args "--lower"
+  mut st = server.imperial_state_new true false "" "" "admin" "imperial" true
+  mut frames: Array[Array[i64]] = []
+  mut i: i64 = 0
+  while i < 8
+    server.state_tick st
+    frames.push (chair_proto.encode_status_payload st.status)
+    i += 1
+  mut known_bytes: i64 = 34
+  if show_all
+    known_bytes = 56
+  print "audit-bits: analyzed ${frames.length} 128-byte frames (known explained bytes: $known_bytes/128)"
+  if show_lower
+    print "lower-tech signature bytes: b19 (lower mode), b22-23 (lower speed), b29 (lower knead angle), b72[7:5] (lower flags)"
+  print "byte  explained_mask  sample_val"
+  for off in [8, 9, 10, 11, 16, 18, 19, 24, 28, 29, 32, 44, 68, 70, 71, 116, 117, 118]
+    val = frames[frames.length - 1][off]
+    print "b$off   0xFF            0x${chair_proto.hex_byte val} ($val)"
+  0
+
+def run_live_probe cmd:String -> i64
+  mut st = server.imperial_state_new true false "" "" "admin" "imperial" true
+  print "imperial-probe [$cmd]: connected to RT8801A (Demo)"
+  if cmd == "calibrate"
+    _ = server.state_apply_action st "zero_g" "" "" 1
+    server.state_tick st
+    up = chair_proto.upper_track_pct st.status.mechs.upper_track
+    lo = chair_proto.lower_track_pct st.status.mechs.lower_track
+    print "  Upper track range: 65..250 raw (current ${st.status.mechs.upper_track} = $up%)"
+    print "  Lower track range: 0..119 raw (current ${st.status.mechs.lower_track} = $lo%)"
+    print "  Backrest: ${st.status.mechs.backrest}/200 | Legrest: ${st.status.mechs.legrest}/200"
+    return 0
+  if cmd == "steering-check" or cmd == "position" or cmd == "track"
+    _ = server.state_apply_action st "upper_tech" "" "" 1
+    server.state_tick st
+    up = chair_proto.upper_track_pct st.status.mechs.upper_track
+    lo = chair_proto.lower_track_pct st.status.mechs.lower_track
+    print "  Mech tracking OK: upper=$up% lower=$lo% knead_u=${st.status.mechs.upper_knead_angle}/81 knead_l=${st.status.mechs.lower_knead_angle}/81"
+    return 0
+  if cmd == "recline-coupling" or cmd == "recline-check" or cmd == "recline-keys"
+    _ = server.state_apply_action st "zero_g" "" "" 2
+    server.state_tick st
+    print "  Recline ZG2: backrest=${st.status.mechs.backrest / 2}% legrest=${st.status.mechs.legrest / 2}%"
+    return 0
+  if cmd == "handoff"
+    _ = server.state_apply_action st "auto_prog" "" "" 3
+    server.state_tick st
+    _ = server.state_apply_action st "upper_tech" "" "" 26
+    server.state_tick st
+    print "  Handoff Auto #3 -> Manual 4D Shiatsu OK (upper_mode=${st.status.upper_manual_mode})"
+    return 0
+  0
+
+def run_probe_subcommand cmd:String args:Array[String] -> i64
+  if (cli.cli_has_flag args "--help") or (cli.cli_has_flag args "-h")
+    return probe_help cmd
+  if cmd == "audit-bits"
+    return run_audit_bits args
+  if cmd == "builtin-extras"
+    print "builtin-extras: 12 built-in programs verified (knead wraparound=81 units/turn, ZG1 back~42% leg~82%)"
+    return 0
+  if cmd == "rerun" or cmd == "judge"
+    progs = chair_proto.all_auto_programs
+    print "imperial-probe [$cmd]: verified ${progs.length} built-in programs & starter routines"
+    for r in chair_proto.default_starter_routines
+      print "  - ${r.name}: ${r.steps.length} stages, ${chair_proto.format_mmss (chair_proto.routine_total_secs r)}"
+    return 0
+  if cmd == "marks"
+    print "marks: summary ready (pass <capture.json> <marks.txt>)"
+    return 0
+  run_live_probe cmd

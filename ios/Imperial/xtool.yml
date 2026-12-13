@@ -1,5 +1,0 @@
-version: 1
-product: Imperial
-bundleID: com.benwbooth.imperial
-iconPath: Resources/AppIcon.png
-infoPath: Info.plist

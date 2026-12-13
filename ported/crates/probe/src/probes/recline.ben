@@ -1,0 +1,251 @@
+## Auto-ported from recline.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## How the recline keys behave on the chair, for recline replay (chair EMPTY and clear all
+## round: it reclines fully).
+## 
+## Known before these probes: the legrest keys (0x2E20 up, 0x2E21 down, 0x2E22 stop) move
+## byte 11 at about 12 units/s. From upright, 4.5 s of the backrest recline key (0x2E11)
+## raised the legrest and ran a lead-in motor but did not move the backrest yet.
+## 
+## [`keys`] finds out:
+## P1  what the recline key does when held from upright until the backrest reaches its limit
+## P2  what the upright key does from there
+## P3  whether a key stops by itself at the limit (legrest up, no stop sent)
+## P4  whether both actuators can be driven at once (backrest reclining, legrest lowering)
+## P5  the same the other way (backrest rising, legrest rising)
+## S*  the same keys inside a manual session, after the body scan
+## 
+## [`coupling`] is the follow-up: the backrest keys carry the legrest along (recline raises
+## it, upright lowers it) unless a legrest key is held too. At idle:
+## F1  recline key, then a legrest STOP: does the legrest hold?
+## F2  upright key, then a legrest STOP
+## F3  recline + legrest lower together, then a legrest STOP after 2 s with recline still
+## held: does the legrest stay where it stopped, or start rising with the backrest?
+# use crate::chair::{hands_off,Chair,Res}
+# use crate::session::Session
+# use imperial_protocol::{ActuatorAxisasAxis,ActuatorDirectionasDir,ChairCommandasCmd,MassageTechnique}
+# rs:recline.rs:27
+def BACK -> Axis
+  Axis.Backrest
+# rs:recline.rs:28
+def LEGS -> Axis
+  Axis.Footrest
+## Backrest: 0x2E11 reclines, 0x2E10 brings it upright.
+# rs:recline.rs:30
+def RECLINE -> Dir
+  Dir.DownOrRetract
+# rs:recline.rs:31
+def UPRIGHT -> Dir
+  Dir.UpOrExtend
+## Legrest: 0x2E20 raises, 0x2E21 lowers.
+# rs:recline.rs:33
+def RAISE -> Dir
+  Dir.UpOrExtend
+# rs:recline.rs:34
+def LOWER -> Dir
+  Dir.DownOrRetract
+## Where the recline is and what its motors are doing.
+# rs:recline.rs:38
+struct Pose
+  back: i64
+  legs: i64
+  back_dir: i64
+  legs_dir: i64
+  lead_in: bool
+
+def Pose_default -> Pose
+  Pose
+    back: 0
+    legs: 0
+    back_dir: 0
+    legs_dir: 0
+    lead_in: false
+
+# rs:recline.rs:46
+def pose inout s:Session[C] -> Res[Pose]
+  mut st = s.status?
+  if st.pinch.any_triggered
+    return hands_off "a pinch sensor triggered"
+  mut m = st.mechs
+  Ok (Pose
+    back: m.backrest
+    legs: m.legrest
+    back_dir: m.backrest_dir
+    legs_dir: m.legrest_dir
+    lead_in: m.recline_lead_in)
+
+# rs:recline.rs:55
+def key inout s:Session[C] axis:Axis direction:Dir -> Res[i64]
+  s.cmd_gap (Cmd.Actuator { axis: axis, direction: direction }) 0.15
+
+# rs:recline.rs:59
+def stop_all inout s:Session[C] -> Res[i64]
+  key s BACK Dir.Stop?
+  key s LEGS Dir.Stop
+
+## How a key press is watched.
+# rs:recline.rs:65
+struct Watch
+  max_s: f64
+  done: Any
+  quiet_s: f64
+  send_stop: bool
+
+def Watch_default -> Watch
+  Watch
+    max_s: 0.0
+    quiet_s: 0.0
+    send_stop: false
+
+# --- impl Watch (rs:recline.rs:74) ---
+# rs:recline.rs:75
+def Watch_secs max_s:f64 -> Watch
+  Watch
+    max_s: max_s
+    done: (fn (_, _) = false)
+    quiet_s: 8.0
+    send_stop: true
+
+## Press `keys`, watch until done, quiet or out of time, and say where the chair went.
+# rs:recline.rs:81
+def press inout s:Session[C] label:String keys:Array[Tuple[Axis, Dir]] watch:Watch -> Res[Array[Pose]]
+  s.mark "$label start"?
+  mut start = pose s?
+  for _for0 in keys
+    mut axis = _for0[0]
+    mut direction = _for0[1]
+    key s axis direction?
+  mut t0 = s.now
+  _tup1 = [t0, start, -1]
+  mut last_change = _tup1[0]
+  mut last = _tup1[1]
+  mut shown = _tup1[2]
+  mut reason = "time limit"
+  while (s.now - t0) < watch.max_s
+    s.sleep 0.25?
+    mut cur = pose s?
+    if cur != last
+      last_change = s.now
+      last = cur
+    mut sec = s.now - t0
+    if sec != shown
+      shown = sec
+      s.say "      ${sec}s backrest ${cur.back} dir ${cur.back_dir} | legrest ${cur.legs} dir ${cur.legs_dir} | lead-in ${cur.lead_in}"
+    if (watch.done) cur.back cur.legs
+      reason = "target reached"
+      break
+    if (s.now - last_change) > watch.quiet_s
+      reason = "nothing changed for ${watch.quiet_s} s"
+      break
+  mut took = s.now - t0
+  if watch.send_stop
+    stop_all s?
+  s.sleep 1.5?
+  mut r_end = pose s?
+  s.mark "$label end ($reason)"?
+  s.say "   $label: ${start.back}/${start.legs} -> ${r_end.back}/${r_end.legs} in $took s ($reason)"
+  Ok [start, r_end]
+
+## The keys one at a time and in pairs; `short` keeps every move to a few seconds.
+# rs:recline.rs:123
+def key_tests inout s:Session[C] p:String short:bool -> Res[i64]
+  if short
+    press s "${p}1 backrest upright key 5 s" [[BACK, UPRIGHT]] (Watch_secs 5.0)?
+    press s "${p}2 backrest recline key 5 s" [[BACK, RECLINE]] (Watch_secs 5.0)?
+    press s "${p}3 legrest lower 4 s" [[LEGS, LOWER]] (Watch_secs 4.0)?
+    press s "${p}4 legrest raise 4 s" [[LEGS, RAISE]] (Watch_secs 4.0)?
+    press s "${p}5 both: backrest recline + legrest lower 5 s" [[BACK, RECLINE], [LEGS, LOWER]] (Watch_secs 5.0)?
+    press s "${p}6 both: backrest upright + legrest raise 5 s" [[BACK, UPRIGHT], [LEGS, RAISE]] (Watch_secs 5.0)?
+    return Ok 
+  press s "${p}1 recline key from upright, held to the limit" [[BACK, RECLINE]] (Watch { done: (fn (b, _) = b >= 197) })?
+  press s "${p}2 upright key, held to the limit" [[BACK, UPRIGHT]] (Watch { done: (fn (b, _) = b <= 2) })?
+  press s "${p}3 legrest raise with no stop sent" [[LEGS, RAISE]] (Watch { quiet_s: 4.0, send_stop: false })?
+  mut flag = (pose s?).legs_dir
+  s.say "   ${p}3: direction flag after it came to rest: $flag (0 = the chair stopped the motor itself)"
+  stop_all s?
+  press s "${p}4a backrest recline alone 8 s (to get off the upright stop)" [[BACK, RECLINE]] (Watch { done: (fn (b, _) = b >= 60) })?
+  press s "${p}4 both: backrest recline + legrest lower 6 s" [[BACK, RECLINE], [LEGS, LOWER]] (Watch_secs 6.0)?
+  press s "${p}5 both: backrest upright + legrest raise 6 s" [[BACK, UPRIGHT], [LEGS, RAISE]] (Watch_secs 6.0)?
+  Ok 
+
+## The recline keys at idle and, unless `skip_session`, inside a manual session.
+# rs:recline.rs:147
+def keys inout s:Session[C] skip_session:bool -> Res[i64]
+  s.mark "power on"?
+  s.cmd (Cmd.Power { on: true })?
+  s.sleep 6.0?
+  s.say "== idle, no session"
+  key_tests s "P" false?
+  press s "P6 back to upright" [[BACK, UPRIGHT]] (Watch { done: (fn (b, _) = b <= 2) })?
+  press s "P7 legrest down" [[LEGS, LOWER]] (Watch { done: (fn (_, l) = l <= 2) })?
+  if not skip_session
+    s.say "== manual session after the body scan"
+    s.mark "S start auto program 1 (scan)"?
+    s.cmd (Cmd.AutoProgram { program_id: 1 })?
+    mut ok = s.wait_scan_done 1?
+    s.mark "S scan finished=${crate_session_yes_no ok}"?
+    s.sleep 3.0?
+    s.cmd (Cmd.UpperTechnique { technique: MassageTechnique.Knead })?
+    s.sleep 3.0?
+    mut st = s.mark "S manual session"?
+    mut p = pose s?
+    s.say "   program ${st.auto_program_id}, scan state ${st.shoulder_scanning}, pose (${p.back}, ${p.legs})"
+    key_tests s "S" true?
+  s.mark "end"?
+  Ok 
+
+## Print the pose twice a second for `secs`.
+# rs:recline.rs:175
+def watch inout s:Session[C] label:String secs:f64 -> Res[i64]
+  mut t0 = s.now
+  while (s.now - t0) < secs
+    mut p = pose s?
+    s.say "      $label ${s.now - t0}s backrest ${p.back} dir ${p.back_dir} | legrest ${p.legs} dir ${p.legs_dir} | lead-in ${p.lead_in}"
+    s.sleep 0.5?
+  Ok 
+
+# rs:recline.rs:185
+def settle inout s:Session[C] label:String -> Res[i64]
+  stop_all s?
+  s.sleep 1.5?
+  mut p = pose s?
+  s.say "   $label end: (${p.back}, ${p.legs})"
+  Ok 
+
+## Does the legrest stay put while a backrest key is held?
+# rs:recline.rs:194
+def coupling inout s:Session[C] -> Res[i64]
+  s.mark "power on"?
+  s.cmd (Cmd.Power { on: true })?
+  s.sleep 6.0?
+  press s "F0a recline to 60 (through the lead-in)" [[BACK, RECLINE]] (Watch { done: (fn (b, _) = b >= 58) })?
+  press s "F0b legrest down to 100" [[LEGS, LOWER]] (Watch { done: (fn (_, l) = l <= 103) })?
+  s.mark "F1 recline key, then legrest stop"?
+  key s BACK RECLINE?
+  s.sleep 0.3?
+  key s LEGS Dir.Stop?
+  watch s "F1" 4.0?
+  settle s "F1"?
+  s.mark "F2 upright key, then legrest stop"?
+  key s BACK UPRIGHT?
+  s.sleep 0.3?
+  key s LEGS Dir.Stop?
+  watch s "F2" 4.0?
+  settle s "F2"?
+  s.mark "F3 recline + legrest lower, legrest stop after 2 s, recline held 4 s more"?
+  key s BACK RECLINE?
+  key s LEGS LOWER?
+  watch s "F3 both" 2.0?
+  key s LEGS Dir.Stop?
+  watch s "F3 legs stopped" 4.0?
+  settle s "F3"?
+  press s "F9 back to upright" [[BACK, UPRIGHT]] (Watch { done: (fn (b, _) = b <= 2) })?
+  press s "F9 legrest down" [[LEGS, LOWER]] (Watch { done: (fn (_, l) = l <= 2) })?
+  s.mark "end"?
+  Ok 
+

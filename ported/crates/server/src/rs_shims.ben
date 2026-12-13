@@ -1,0 +1,591 @@
+## Pure-BenLang Tokio/Axum/btleplug & protocol shims for ported/crates/server.
+import rs_compat
+
+struct OnceLock[T]
+  val: Option[T]
+
+def OnceLock_new -> OnceLock[Any]
+  OnceLock { val: None }
+
+struct RwLock[T]
+  val: T
+
+def RwLock_new v:Any -> RwLock[Any]
+  RwLock { val: v }
+
+struct JoinHandle[T]
+  id: i64
+
+struct AtomicBool
+  v: bool
+
+struct AtomicU32
+  v: i64
+
+struct HeaderMap
+  items: Array[String]
+
+def HeaderMap_new -> HeaderMap
+  HeaderMap { items: [] }
+
+def HeaderValue_from_str s:String -> Option[String]
+  Some s
+
+def HeaderValue_from_static s:String -> String
+  s
+
+struct StatusCode
+  code: i64
+
+def StatusCode_OK -> i64
+  200
+
+def StatusCode_BAD_REQUEST -> i64
+  400
+
+def StatusCode_UNAUTHORIZED -> i64
+  401
+
+def StatusCode_NOT_FOUND -> i64
+  404
+
+struct Request
+  uri: String
+
+struct Response
+  status: i64
+
+struct Next
+  id: i64
+
+struct IntoResponse
+  status: i64
+
+struct Router
+  id: i64
+
+def Router_new -> Router
+  Router { id: 0 }
+
+struct WebSocketUpgrade
+  id: i64
+
+struct WebSocket
+  id: i64
+
+enum Message
+  Text(String)
+  Close
+
+struct ServeDir
+  path: String
+
+def ServeDir_new p:Any -> ServeDir
+  ServeDir { path: "" }
+
+def ServeFile_new p:Any -> ServeDir
+  ServeDir { path: "" }
+
+def CorsLayer_permissive -> i64
+  0
+
+def middleware_from_fn f:Any -> i64
+  0
+
+def middleware_from_fn_with_state s:Any f:Any -> i64
+  0
+
+def get f:Any -> i64
+  0
+
+def post f:Any -> i64
+  0
+
+def axum_serve l:Any a:Any -> Result[i64, String]
+  Ok 0
+
+def tokio_net_TcpListener_bind addr:String -> Result[i64, String]
+  Ok 0
+
+def tokio_time_sleep d:Any -> i64
+  0
+
+def axum_http_header_COOKIE -> String
+  "cookie"
+
+def header_SET_COOKIE -> String
+  "set-cookie"
+
+def Sha256_new -> Any
+  0
+
+def dirs_config_dir -> Option[String]
+  None
+
+def Arc_new v:Any -> Any
+  v
+
+def Arc_clone v:Any -> Any
+  v
+
+def json_macro v:Any -> Any
+  v
+
+def info_macro msg:String a:Any=0 b:Any=0 c:Any=0 d:Any=0 e:Any=0 -> i64
+  0
+
+def warn_macro msg:String a:Any=0 b:Any=0 -> i64
+  0
+
+def debug_macro msg:String a:Any=0 -> i64
+  0
+
+def error_macro msg:String a:Any=0 -> i64
+  0
+
+def tracing_subscriber_EnvFilter_try_from_default_env -> Option[String]
+  None
+
+def tracing_subscriber_fmt -> Any
+  0
+
+def serde_json_to_string v:Any -> Option[String]
+  Some ""
+
+def serde_json_to_string_pretty v:Any -> Result[String, String]
+  Ok ""
+
+def serde_json_from_str s:String -> Result[Any, String]
+  Err "parse"
+
+def read_to_string p:Any -> Result[String, String]
+  Err "not found"
+
+def read_dir p:Any -> Option[Array[Any]]
+  None
+
+def create_dir_all p:Any -> Result[i64, String]
+  Ok 0
+
+def write p:Any s:String -> Result[i64, String]
+  Ok 0
+
+def remove_file p:Any -> Result[i64, String]
+  Ok 0
+
+def broadcast_channel cap:i64 -> Array[Any]
+  [0, 0]
+
+def mpsc_channel cap:i64 -> Array[Any]
+  [0, 0]
+
+def array_repeat v:Any n:i64 -> Array[Any]
+  []
+
+def random_hex_128 -> String
+  "00000000000000000000000000000000"
+
+def now_unix -> i64
+  0
+
+def drop v:Any -> i64
+  0
+
+struct ChairHardwareInfo
+  model: String
+  sub_model: String
+  region: String
+
+struct BoardVersion
+  addr: i64
+  name: String
+  version: String
+
+struct ChairStatus
+  running_state: i64
+  powered_on: bool
+  paused: bool
+  remain_seconds: i64
+  auto_program_id: i64
+  upper_manual_mode: i64
+  lower_manual_mode: i64
+  upper_focus_zone: i64
+  lower_focus_zone: i64
+  width_level: i64
+  upper_speed: i64
+  lower_speed: i64
+  strength_4d: i64
+  strength_3d: i64
+  air_all_level: i64
+  air_shoulder_level: i64
+  air_arm_level: i64
+  air_back_level: i64
+  air_hip_level: i64
+  air_leg_level: i64
+  air_foot_level: i64
+  heat_all: i64
+  heat_back: i64
+  heat_calf: i64
+  heat_foot: i64
+  heat_core: i64
+  foot_roller_speed: i64
+  foot_roller_on: bool
+  calf_roller_speed: i64
+  zero_gravity: i64
+  timer_setting_code: i64
+  led_on: bool
+  sleep_mode: bool
+  voice_control: bool
+  voice_speech: bool
+  child_lock: bool
+  rocking_chair: bool
+  volume: i64
+  shoulder_scanning: i64
+  shoulder_adjust_countdown: i64
+  walk_percent: i64
+  mechs: Any
+  pinch: Any
+
+struct BleLinkQuality
+  rssi_dbm: Option[i64]
+  rtt_ms: Option[i64]
+  packet_success_pct: i64
+  bars: i64
+  label: String
+  rx_frames: i64
+
+def BleLinkQuality_default -> BleLinkQuality
+  BleLinkQuality { rssi_dbm: None, rtt_ms: None, packet_success_pct: 0, bars: 0, label: "Offline", rx_frames: 0 }
+
+struct BleDeviceInfo
+  id: String
+  name: String
+  address: String
+  rssi: Option[i64]
+  is_rtmsg: bool
+
+struct RawPacketEntry
+  timestamp_ms: i64
+  direction: String
+  summary: String
+  hex: String
+
+struct RoutineStep
+  title: String
+  duration_secs: i64
+  mode: Any
+  zero_gravity: i64
+  heat_back: i64
+  heat_foot: i64
+  air_all: i64
+  foot_rollers: i64
+  calf_rollers: i64
+  upper_off: bool
+
+struct Routine
+  id: String
+  name: String
+  description: String
+  power_off_at_end: bool
+  steps: Array[RoutineStep]
+
+struct RoutineRunState
+  active: bool
+  paused: bool
+  routine_id: Option[String]
+  routine_name: Option[String]
+  step_index: i64
+  total_steps: i64
+  step_title: String
+  step_remaining_secs: i64
+  total_remaining_secs: i64
+
+def RoutineRunState_default -> RoutineRunState
+  RoutineRunState { active: false, paused: false, routine_id: None, routine_name: None, step_index: 0, total_steps: 0, step_title: "", step_remaining_secs: 0, total_remaining_secs: 0 }
+
+struct CaptureSummary
+  id: String
+  program_id: i64
+  program_name: String
+  duration_secs: i64
+  sample_count: i64
+  stage_count: i64
+  min_walk_pct: i64
+  max_walk_pct: i64
+  unmapped_bytes_changed: i64
+  exposed_manual_telemetry: bool
+  started_at_ms: i64
+
+struct CaptureRecord
+  id: String
+  program_id: i64
+  program_name: String
+  started_at_ms: i64
+  duration_secs: i64
+  sample_count: i64
+  min_walk_pct: i64
+  max_walk_pct: i64
+  unmapped_byte_changes: Array[Any]
+  frames: Array[Any]
+  generated_routine_id: Option[String]
+  poll_interval_ms: i64
+  raw_frames: Array[Any]
+  segments: Array[Any]
+
+struct CaptureRunState
+  active: bool
+  mode: String
+  auto_passive: bool
+  cooling_down: bool
+  adjusting: bool
+  current_program_name: Option[String]
+  elapsed_secs: i64
+  target_secs: i64
+  cooldown_remaining_secs: i64
+  cooldown_total_secs: i64
+  queue_index: i64
+  queue_total: i64
+  queue_program_ids: Array[i64]
+  frames_recorded: i64
+  phases_detected: i64
+
+struct AppSnapshot
+  connection: i64
+  demo_mode: bool
+  read_only: bool
+  connected_device_name: Option[String]
+  connected_address: Option[String]
+  link_quality: BleLinkQuality
+  last_error: Option[String]
+  hardware_info: Option[ChairHardwareInfo]
+  board_versions: Array[BoardVersion]
+  board_firmware: Array[Any]
+  status: ChairStatus
+  discovered_devices: Array[BleDeviceInfo]
+  routines: Array[Routine]
+  routine_run: RoutineRunState
+  capture_run: CaptureRunState
+  captures: Array[CaptureSummary]
+  recent_packets: Array[RawPacketEntry]
+
+def default_starter_routines -> Array[Routine]
+  []
+
+def ensure_builtin_routines saved:Array[Routine] -> Array[Routine]
+  saved
+
+def is_builtin_routine_id id:String -> bool
+  id.starts_with "builtin-"
+
+def mech_stop -> i64
+  0
+
+def POLL_INTERVAL_IDLE_MS -> i64
+  600
+
+def POLL_INTERVAL_CAPTURE_MS -> i64
+  200
+
+def POLL_BOOST_ROUTINE -> i64
+  1
+
+def POLL_BOOST_CAPTURE -> i64
+  2
+
+def storage_init_data_dir dir:Option[String] -> i64
+  0
+
+def storage_auth_file_path -> String
+  "/tmp/auth.json"
+
+def storage_sessions_file_path -> String
+  "/tmp/sessions.json"
+
+def storage_routines_file_path -> String
+  "/tmp/routines.json"
+
+def storage_load_routines -> Array[Routine]
+  []
+
+def storage_save_routines r:Array[Routine] -> Result[i64, String]
+  Ok 0
+
+def storage_load_capture_summaries -> Array[CaptureSummary]
+  []
+
+def storage_load_capture id:String -> Result[CaptureRecord, String]
+  Err "not found"
+
+def storage_save_capture rec:CaptureRecord -> Result[i64, String]
+  Ok 0
+
+def storage_delete_capture id:String -> Result[i64, String]
+  Ok 0
+
+def Uuid_new_v4 -> String
+  "00000000-0000-0000-0000-000000000000"
+
+def String_with_capacity n:i64 -> String
+  ""
+
+def set_permissions p:Any m:Any -> i64
+  0
+
+def from_mode m:i64 -> i64
+  m
+
+def remove_dir_all p:Any -> i64
+  0
+
+def demo_demo_hardware_info -> ChairHardwareInfo
+  ChairHardwareInfo { model: "RT8801A (Demo)", sub_model: "NONE", region: "US047" }
+
+def demo_demo_board_versions -> Array[BoardVersion]
+  []
+
+def ChairController_new demo:bool ro:bool r:Array[Routine] c:Array[CaptureSummary] -> Any
+  0
+
+def RoutineSequencer_new ctrl:Any -> Any
+  0
+
+def CaptureEngine_new ctrl:Any seq:Any -> Any
+  0
+
+def AuthManager_new user:String pass:Option[String] -> Any
+  0
+
+def build_router state:Any dir:Any -> Router
+  Router { id: 0 }
+
+struct AppState
+  ctrl: Any
+  seq: Any
+  cap: Any
+  auth: Any
+
+def SESSION_TTL_SECS -> i64
+  (30 * 24) * 3600
+
+def build_session_cookie token:String ttl:i64 https:bool -> String
+  "imperial_session=$token"
+
+def is_https_request headers:HeaderMap -> bool
+  false
+
+def header_LAST_MODIFIED -> String
+  "last-modified"
+
+def header_CACHE_CONTROL -> String
+  "cache-control"
+
+def Json v:Any -> IntoResponse
+  IntoResponse { status: 200 }
+
+struct Sender[T]
+  id: i64
+
+struct AtomicU8
+  v: i64
+
+struct Adapter
+  id: i64
+
+struct Manager
+  id: i64
+
+struct Peripheral
+  id: String
+
+struct Characteristic
+  uuid: String
+  service_uuid: String
+
+def Manager_new -> Result[Manager, String]
+  Ok (Manager { id: 0 })
+
+def ScanFilter_default -> i64
+  0
+
+def Uuid_parse_str s:String -> Option[String]
+  Some s
+
+def SERVICE_UUID -> String
+  "0000fff0-0000-1000-8000-00805f9b34fb"
+
+def WRITE_CHAR_UUID -> String
+  "0000fff1-0000-1000-8000-00805f9b34fb"
+
+def NOTIFY_CHAR_UUID -> String
+  "0734594a-a8e7-4b1a-a6b1-cd5243059a57"
+
+def FORBIDDEN_OTA_SERVICE_UUID -> String
+  "0000ae00-0000-1000-8000-00805f9b34fb"
+
+def MANUFACTURER_COMPANY_ID -> i64
+  0x5452
+
+def MANUFACTURER_MAGIC -> Array[i64]
+  [0x4D, 0x53, 0x47]
+
+def INFO_QUERY_BOARDS -> Array[i64]
+  [0x01, 0x0F, 0xA4, 0xA6, 0xC4, 0xA0]
+
+def bytes_to_hex bytes:Array[i64] -> String
+  ""
+
+def build_status_poll seq:i64 -> Array[i64]
+  [0x55, 0xAA, seq, 0x01]
+
+def build_key_command seq:i64 key_code:i64 -> Array[i64]
+  [0x55, 0xAA, seq, 0x03, key_code]
+
+def build_board_info_query addr:i64 seq:i64 -> Option[Array[i64]]
+  Some [0x55, 0xAA, seq, 0x06, addr]
+
+def demo_apply_demo_command status:ChairStatus cmd:Any -> i64
+  0
+
+def VecDeque_with_capacity cap:i64 -> Array[Any]
+  []
+
+struct PhaseSignature
+  code: i64
+
+def PhaseSignature_from_status st:ChairStatus -> PhaseSignature
+  PhaseSignature { code: st.auto_program_id * 100 + st.upper_manual_mode }
+
+struct RawFrame
+  t_ms: i64
+  bytes: Array[i64]
+
+def RawFrame_new t_ms:i64 bytes:Array[i64] -> RawFrame
+  RawFrame { t_ms: t_ms, bytes: bytes }
+
+struct CapturedFrame
+  t_ms: i64
+  status: ChairStatus
+  raw_hex: String
+
+struct CaptureSegment
+  start_ms: i64
+  end_ms: i64
+  label: String
+
+def record_unmapped_bytes m:Any payload:Array[i64] -> i64
+  0
+
+def finalize_unmapped_map m:Any -> Array[Any]
+  []
+
+def auto_program_display_name pid:i64 -> String
+  "Program #$pid"
+
+def capture_to_routine rec:CaptureRecord -> Routine
+  Routine { id: "cap-${rec.id}", name: rec.program_name, description: "", power_off_at_end: true, steps: [] }
+
+def count_detected_phases frames:Array[CapturedFrame] -> i64
+  frames.length
+
+def tokio_time_timeout d:Any h:Any -> i64
+  0

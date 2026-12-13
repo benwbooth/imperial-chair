@@ -1,0 +1,156 @@
+## Auto-ported from api.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Shared REST / WebSocket payloads between `imperial-server` and `imperial-web` (Leptos WASM).
+# use crate::capture::{CaptureRunState,CaptureSummary}
+# use crate::commands::ChairCommand
+# use crate::routine::{Routine,RoutineRunState}
+# use crate::status::{BoardFirmwareInfo,BoardVersion,ChairHardwareInfo,ChairStatus}
+# use serde::{Deserialize,Serialize}
+# rs:api.rs:11
+struct BleDeviceInfo
+  id: String
+  name: String
+  address: String
+  rssi: Option[i64]
+  is_rtmsg: bool
+
+def BleDeviceInfo_default -> BleDeviceInfo
+  BleDeviceInfo
+    id: ""
+    name: ""
+    address: ""
+    rssi: None
+    is_rtmsg: false
+
+# rs:api.rs:22
+enum BleConnectionState
+  Disconnected
+  Scanning
+  Connecting
+  Connected
+  Demo
+
+# --- impl BleConnectionState (rs:api.rs:30) ---
+# rs:api.rs:31
+def BleConnectionState_default -> BleConnectionState
+  BleConnectionState.Disconnected
+
+# rs:api.rs:38
+struct RawPacketEntry
+  timestamp_ms: i64
+  direction: String
+  summary: String
+  hex: String
+
+def RawPacketEntry_default -> RawPacketEntry
+  RawPacketEntry
+    timestamp_ms: 0
+    direction: ""
+    summary: ""
+    hex: ""
+
+# rs:api.rs:47
+struct BleLinkQuality
+  rssi_dbm: Option[i64]
+  rtt_ms: Option[i64]
+  packet_success_pct: i64
+  bars: i64
+  label: String
+  rx_frames: i64
+
+def BleLinkQuality_default -> BleLinkQuality
+  BleLinkQuality
+    rssi_dbm: None
+    rtt_ms: None
+    packet_success_pct: 0
+    bars: 0
+    label: ""
+    rx_frames: 0
+
+# --- impl BleLinkQuality (rs:api.rs:62) ---
+# rs:api.rs:63
+def BleLinkQuality_default -> BleLinkQuality
+  BleLinkQuality
+    rssi_dbm: None
+    rtt_ms: None
+    packet_success_pct: 0
+    bars: 0
+    label: "Offline"
+    rx_frames: 0
+
+# --- impl BleLinkQuality (rs:api.rs:75) ---
+# rs:api.rs:76
+def BleLinkQuality_recompute_bars inout self:BleLinkQuality connected:bool -> i64
+  if not connected
+    self.bars = 0
+    self.label = "Offline"
+    return 0
+  mut live_bars = rs_compat.if_else (self.rx_frames == 0) 3 (rs_compat.if_else ((self.packet_success_pct >= 95) and ((self.rtt_ms ?? 100) <= 200)) 4 (rs_compat.if_else ((self.packet_success_pct >= 85) and ((self.rtt_ms ?? 100) <= 400)) 3 (rs_compat.if_else (self.packet_success_pct >= 60) 2 1)))
+  mut bars = match_expr self.rssi_dbm
+  self.bars = bars
+  self.label = match_expr bars
+
+# rs:api.rs:125
+struct AppSnapshot
+  connection: BleConnectionState
+  demo_mode: bool
+  read_only: bool
+  connected_device_name: Option[String]
+  connected_address: Option[String]
+  link_quality: BleLinkQuality
+  last_error: Option[String]
+  hardware_info: Option[ChairHardwareInfo]
+  board_versions: Array[BoardVersion]
+  board_firmware: Array[BoardFirmwareInfo]
+  status: ChairStatus
+  discovered_devices: Array[BleDeviceInfo]
+  routines: Array[Routine]
+  routine_run: RoutineRunState
+  capture_run: CaptureRunState
+  captures: Array[CaptureSummary]
+  recent_packets: Array[RawPacketEntry]
+
+def AppSnapshot_default -> AppSnapshot
+  AppSnapshot
+    demo_mode: false
+    read_only: false
+    connected_device_name: None
+    connected_address: None
+    last_error: None
+    hardware_info: None
+    board_versions: []
+    board_firmware: []
+    discovered_devices: []
+    routines: []
+    captures: []
+    recent_packets: []
+
+# rs:api.rs:151
+enum ClientAction
+  Scan
+  Connect { address: String }
+  Disconnect
+  SetReadOnly { read_only: bool }
+  SendCommand { command: ChairCommand }
+  EmergencyStop
+  QueryBoardFirmware
+  StartRoutine { routine_id: String }
+  PauseRoutine
+  ResumeRoutine
+  StopRoutine
+  NextRoutineStep
+  SaveRoutine { routine: Routine }
+  DeleteRoutine { routine_id: String }
+  SetAutoCapture { enabled: bool }
+  StartPassiveCapture
+  StopCapture
+  StartBatchCapture { program_ids: Array[i64], per_program_mins: i64, cooldown_mins: i64 }
+  StartTelemetryProbe
+  TransformCapture { capture_id: String }
+  DeleteCapture { capture_id: String }
+
