@@ -212,7 +212,7 @@ def _run_benui_gui demo_mode:bool read_only:bool initial_tab:String -> i64
   _ = fs.create_dir_all (tmp_dir.display)
   storage.init_data_dir (Some tmp_dir)
   routines = storage.load_routines ()
-  captures = storage.load_capture_summaries ()
+  captures = storage.load_capture_summaries_with_routines routines
   ctrl = ChairController.new demo_mode read_only routines captures
   seq = RoutineSequencer.new ctrl
   cap = CaptureEngine.new ctrl seq
@@ -418,18 +418,10 @@ def main -> i64
     storage.init_data_dir None
 
   routines = storage.load_routines ()
-  captures = storage.load_capture_summaries ()
+  captures = storage.load_capture_summaries_with_routines routines
   ctrl = ChairController.new demo read_only routines captures
-  ctrl.spawn_link_supervisor ()
   seq = RoutineSequencer.new ctrl
   cap = CaptureEngine.new ctrl seq
-
-  trimmed_mac = mac.trim
-  if not trimmed_mac.is_empty
-    ctrl_bg = ctrl
-    _ = spawn fn ()
-      if let Err(e) = ctrl_bg.connect trimmed_mac
-        log.warn "Auto-connect to $trimmed_mac failed: $e"
 
   pw_opt = if no_auth then None else Some password
   amgr = AuthManager.new username pw_opt
@@ -441,6 +433,16 @@ def main -> i64
   safe_desc = if read_only then "READ-ONLY (unlock in UI to send commands)" else "CONTROL ENABLED"
   log.info "Infinity Ultra Imperial Controller starting on http://${bind_addr}:${port}"
   log.info "Auth: ${auth_desc} | Safety mode: ${safe_desc} | Demo: ${demo} | Static dir: ${static_dir} | Data file: ${storage.routines_file_path.display}"
+
+  ctrl.spawn_link_supervisor ()
+  trimmed_mac = mac.trim
+  if not trimmed_mac.is_empty
+    ctrl.set_reconnect_target trimmed_mac
+    ctrl_bg = ctrl
+    _ = spawn fn ()
+      sync.sleep_ms 100
+      if let Err(e) = ctrl_bg.connect trimmed_mac
+        log.warn "Auto-connect to $trimmed_mac failed: $e"
 
   routes.serve_http bind_addr port app_state false
 

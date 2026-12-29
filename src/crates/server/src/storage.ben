@@ -1,8 +1,10 @@
 ## Pure-BenLang persistence for routines, sessions, auth credentials, and telemetry captures.
 import dirs
 import env
+import ffi
 import fs
 import json
+import libc
 import log
 import path
 from path import Path
@@ -73,7 +75,91 @@ pub def delete_capture id:String -> Result[(), String]
     _ = fs.remove_file (fpath.display)
   Ok ()
 
-pub def load_capture_summaries -> Array[CaptureSummary]
+const CAPTURE_FULL_PARSE_MAX_BYTES: i64 = 65536
+const CAPTURE_HEADER_READ_BYTES: i64 = 32768
+
+def _read_file_head fpath:String max_bytes:i64 -> Option[String]
+  if max_bytes <= 0
+    return None
+  mut out: Option[String] = None
+  unsafe
+    h = ffi.dlopen ""
+    fn_open = ffi.dlsym h "open"
+    fn_read = ffi.dlsym h "read"
+    fn_close = ffi.dlsym h "close"
+    if fn_open == 0 or fn_read == 0 or fn_close == 0
+      return None
+    cpath = ffi.cstr fpath
+    fd = libc.c_i32 (ffi.call3 fn_open cpath 0 0)
+    ffi.free cpath
+    if fd < 0
+      return None
+    buf = ffi.alloc (max_bytes + 1)
+    if buf != 0
+      mut total: i64 = 0
+      while total < max_bytes
+        got = ffi.call3 fn_read fd (buf + total) (max_bytes - total)
+        if got <= 0
+          break
+        total += got
+      if total > 0
+        ffi.write_u8 buf total 0
+        out = Some (ffi.read_cstr buf)
+      ffi.free buf
+    _ = ffi.call1 fn_close fd
+  out
+
+def _parse_capture_summary_from_header head:String routines:Array[Routine] -> Option[CaptureSummary]
+  fi = head.index_of "\"frames\""
+  if fi <= 0
+    return None
+  mut prefix = head[0:fi].trim
+  if prefix.ends_with ","
+    prefix = prefix[0:(prefix.length - 1)]
+  hdr_json = "${prefix}}"
+  if let Ok(j) = json.try_parse hdr_json
+    cid = (j.get "id").as_str ?? ""
+    if cid.is_empty
+      return None
+    pid = trunc_u8 ((j.get "program_id").as_i64 ?? 0)
+    pname = (j.get "program_name").as_str ?? ""
+    started = trunc_u64 ((j.get "started_at_ms").as_i64 ?? 0)
+    dur = trunc_u32 ((j.get "duration_secs").as_i64 ?? 0)
+    samples = trunc_u32 ((j.get "sample_count").as_i64 ?? 0)
+    exposed = (j.get "exposed_manual_telemetry").as_bool ?? false
+    min_w = trunc_u8 ((j.get "min_walk_pct").as_i64 ?? 0)
+    max_w = trunc_u8 ((j.get "max_walk_pct").as_i64 ?? 0)
+    um_items = (j.get "unmapped_byte_changes").items
+    mut um_offsets: Array[u32] = []
+    for item in um_items
+      if um_offsets.length < 12
+        um_offsets.push (trunc_u32 ((item.get "offset").as_i64 ?? 0))
+    mut gen_rid: Option[String] = None
+    mut stage_cnt: u32 = trunc_u32 0
+    want_rid = "captured-${cid}"
+    for r in routines
+      if r.id == want_rid
+        gen_rid = Some r.id
+        stage_cnt = trunc_u32 r.steps.length
+        break
+    return Some (CaptureSummary {
+      id: cid,
+      program_id: pid,
+      program_name: pname,
+      started_at_ms: started,
+      duration_secs: dur,
+      sample_count: samples,
+      stage_count: stage_cnt,
+      exposed_manual_telemetry: exposed,
+      min_walk_pct: min_w,
+      max_walk_pct: max_w,
+      unmapped_bytes_changed: trunc_u32 um_items.length,
+      unmapped_offsets: um_offsets,
+      generated_routine_id: gen_rid
+    })
+  None
+
+pub def load_capture_summaries_with_routines routines:Array[Routine] -> Array[CaptureSummary]
   dir = captures_dir
   if not (fs.path_exists (dir.display))
     return []
@@ -83,9 +169,17 @@ pub def load_capture_summaries -> Array[CaptureSummary]
     if not (name.ends_with ".json")
       continue
     fpath = dir.join name
-    if let Ok(text) = fs.read_to_string (fpath.display)
-      if let Ok(rec) = CaptureRecord.from_json text
-        out.push (rec.to_summary)
+    fsize = fs.file_size (fpath.display)
+    if fsize <= 0
+      continue
+    if fsize > CAPTURE_FULL_PARSE_MAX_BYTES
+      if let Some(head) = _read_file_head (fpath.display) CAPTURE_HEADER_READ_BYTES
+        if let Some(sum) = _parse_capture_summary_from_header head routines
+          out.push sum
+    else
+      if let Ok(text) = fs.read_to_string (fpath.display)
+        if let Ok(rec) = CaptureRecord.from_json text
+          out.push (rec.to_summary)
   ## Sort newest-first by started_at_ms
   mut i: i64 = 0
   while i < out.length
@@ -102,6 +196,9 @@ pub def load_capture_summaries -> Array[CaptureSummary]
     i += 1
   out
 
+pub def load_capture_summaries -> Array[CaptureSummary]
+  load_capture_summaries_with_routines []
+
 pub def load_routines -> Array[Routine]
   fpath = routines_file_path
   if fs.path_exists (fpath.display)
@@ -109,10 +206,10 @@ pub def load_routines -> Array[Routine]
       Err(e) -> log.warn "Failed to read ${fpath.display}: $e; using starter routines"
       Ok(text) ->
         if let Ok(j) = json.try_parse text
-          items = json.array_items (json.stringify j)
+          items = j.items
           mut list: Array[Routine] = []
           for it in items
-            if let Ok(r) = Routine.from_json (json.stringify it)
+            if let Ok(r) = Routine.from_json it.raw
               list.push r
           if not list.is_empty
             return ensure_builtin_routines list
@@ -147,4 +244,21 @@ test "storage_routines_and_capture_sanitize"
   rs = load_routines ()
   assert (not rs.is_empty)
   assert (fs.path_exists (routines_file_path.display))
+  ## Verify fast bounded-head capture summary parser handles multi-MB captures without reading full frames
+  _ = fs.create_dir_all (captures_dir.display)
+  mut pad = ""
+  mut pi: i64 = 0
+  while pi < 1200
+    pad += "                                                                "
+    pi += 1
+  big_json = "{\n  \"id\": \"auto-7-999\",\n  \"program_id\": 7,\n  \"program_name\": \"Back & Spine\",\n  \"started_at_ms\": 1797830303316,\n  \"duration_secs\": 1799,\n  \"sample_count\": 214056,\n  \"exposed_manual_telemetry\": true,\n  \"min_walk_pct\": 83,\n  \"max_walk_pct\": 203,\n  \"unmapped_byte_changes\": [{\"offset\": 9, \"values\": [40, 41]}, {\"offset\": 48, \"values\": [0, 16]}],\n  \"frames\": [${pad}]\n}"
+  big_path = captures_dir.join "auto-7-999.json"
+  _ = fs.write (big_path.display) big_json
+  sums = load_capture_summaries_with_routines rs
+  assert_eq sums.length 1
+  assert_eq sums[0].id "auto-7-999"
+  assert_eq sums[0].program_name "Back & Spine"
+  assert_eq sums[0].sample_count (trunc_u32 214056)
+  assert_eq sums[0].unmapped_bytes_changed (trunc_u32 2)
+  assert_eq sums[0].unmapped_offsets.length 2
   _ = fs.remove_tree (d.display)

@@ -593,7 +593,8 @@ impl CaptureEngine
     Ok ()
 
   def refresh_summaries self -> ()
-    summaries = storage.load_capture_summaries ()
+    routines = self.ctrl.get_snapshot.routines
+    summaries = storage.load_capture_summaries_with_routines routines
     self.ctrl.set_captures summaries
 
   def publish_live_state self mode:String acc:LiveAccumulator queue_program_ids:Array[u8] queue_index:i64 queue_total:i64 target_secs:u32 adjusting:bool cooling_down:bool cooldown_remaining_secs:u32 cooldown_total_secs:u32 elapsed_override:Option[u32] -> ()
@@ -642,7 +643,8 @@ impl CaptureEngine
     (storage.save_capture cap_rec)?
     if not routine.steps.is_empty
       (CaptureEngine.upsert_generated_routine ctrl routine)?
-    summaries = storage.load_capture_summaries ()
+    routines = ctrl.get_snapshot.routines
+    summaries = storage.load_capture_summaries_with_routines routines
     ctrl.set_captures summaries
     Ok ()
 

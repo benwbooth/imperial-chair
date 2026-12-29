@@ -62,6 +62,7 @@ pub struct ChairController
   poll_boost: AtomicUsize
   reconnect_target: Mutex[Option[String]]
   connect_gate: Mutex[()]
+  connecting: AtomicBool
 
 def now_ms -> u64
   pair = datetime.now_unix_secs_nanos ()
@@ -146,19 +147,17 @@ def _dbus_add_match conn:i64 rule:String -> bool
       ffi.free ep
     ok
 
-def _dbus_pop_signal_raw conn:i64 timeout_ms:i64 -> i64
-  if conn == 0
-    return 0
+def _dbus_pop_signal_raw conn:i64 fn_rw:i64 fn_pop:i64 timeout_ms:i64 -> i64
+  if conn == 0 or fn_rw == 0 or fn_pop == 0
+    return -1
   unsafe
-    h = ffi.dlopen "libdbus-1.so.3"
-    if h == 0
-      return 0
-    fn_rw = ffi.dlsym h "dbus_connection_read_write"
-    fn_pop = ffi.dlsym h "dbus_connection_pop_message"
-    if fn_rw == 0 or fn_pop == 0
-      return 0
-    _ = ffi.call2 fn_rw conn timeout_ms
-    ffi.call1 fn_pop conn
+    rw_ok = libc.c_i32 (ffi.call2 fn_rw conn timeout_ms)
+    mp = ffi.call1 fn_pop conn
+    if mp != 0
+      return mp
+    if rw_ok == 0
+      return -1
+    0
 
 def _dbus_read_variant_string it:dbus.DbusIter -> String
   if (it.arg_type) != (dbus.TYPE_VARIANT)
@@ -231,8 +230,9 @@ def _bluez_scan_managed target_upper:String -> Result[BluezObjScan, String]
   conn = dbus.connect (dbus.BUS_SYSTEM)
   if conn == 0
     return Err "No D-Bus system connection"
-  msg = dbus.new_method_call "org.bluez" "/" "org.freedesktop.DBus.ObjectManager" "GetManagedObjects"
+  mut msg = dbus.new_method_call "org.bluez" "/" "org.freedesktop.DBus.ObjectManager" "GetManagedObjects"
   rep_res = dbus.send_and_block conn msg 4000
+  dbus.msg_unref msg
   if let Err(e) = rep_res
     return Err "BlueZ GetManagedObjects failed: $e"
   mut rep = rep_res.unwrap
@@ -422,8 +422,10 @@ def _bluez_call_noarg path:String iface:String method:String timeout_ms:i64=5000
   conn = dbus.connect (dbus.BUS_SYSTEM)
   if conn == 0
     return Err "No D-Bus system connection"
-  msg = dbus.new_method_call "org.bluez" path iface method
-  match dbus.send_and_block conn msg timeout_ms
+  mut msg = dbus.new_method_call "org.bluez" path iface method
+  res = dbus.send_and_block conn msg timeout_ms
+  dbus.msg_unref msg
+  match res
     Ok(rep) ->
       mut r = rep
       dbus.msg_unref r
@@ -437,17 +439,19 @@ def _bluez_write_value char_path:String svc_uuid:String char_uuid:String pkt:Arr
   conn = dbus.connect (dbus.BUS_SYSTEM)
   if conn == 0
     return Err "No D-Bus system connection"
-  msg = dbus.new_method_call "org.bluez" char_path "org.bluez.GattCharacteristic1" "WriteValue"
+  mut msg = dbus.new_method_call "org.bluez" char_path "org.bluez.GattCharacteristic1" "WriteValue"
   mut it = dbus.iter_init_append msg
   _ = it.append_bytes pkt
   mut opts = it.open_container (dbus.TYPE_ARRAY) "{sv}" true
-  mut de = opts.open_container (dbus.TYPE_DICT_ENTRY) "" true
+  mut de = opts.open_container (dbus.TYPE_DICT_ENTRY) "" false
   _ = de.append_string "type"
   _ = de.append_variant_string "request"
   _ = opts.close_container de
   _ = it.close_container opts
   it.free
-  match dbus.send_and_block conn msg 3000
+  res = dbus.send_and_block conn msg 3000
+  dbus.msg_unref msg
+  match res
     Ok(rep) ->
       mut r = rep
       dbus.msg_unref r
@@ -502,6 +506,7 @@ impl ChairController
       poll_boost: AtomicUsize.new 0
       reconnect_target: Mutex.new None
       connect_gate: Mutex.new ()
+      connecting: AtomicBool.new false
 
   pub def get_snapshot self -> AppSnapshot
     self.snapshot.get
@@ -658,7 +663,16 @@ impl ChairController
     self.broadcast ()
     updated
 
+  pub def set_reconnect_target self target_address:String -> ()
+    trimmed = target_address.trim.to_ascii_upper
+    if trimmed.is_empty
+      self.reconnect_target.set None
+    else
+      self.reconnect_target.set (Some trimmed)
+
   def mark_link_lost self why:String -> ()
+    if let Some(conn) = self.active.get
+      conn.cancel.store true
     mut changed = false
     self.snapshot.with_lock fn (inout snap)
       if (not snap.demo_mode) and (snap.connection == BleConnectionState.Connected)
@@ -755,6 +769,13 @@ impl ChairController
   pub def connect self target_address:String -> Result[(), String]
     if self.snapshot.get.demo_mode
       return Ok ()
+    if self.connecting.swap true
+      return Err "BLE connection attempt already in progress"
+    res = self._connect_locked target_address
+    self.connecting.store false
+    res
+
+  def _connect_locked self target_address:String -> Result[(), String]
     target_upper = target_address.trim.to_ascii_upper
     self.reconnect_target.set (Some target_upper)
     self.drop_link ()
@@ -867,11 +888,22 @@ impl ChairController
       if pconn != 0
         rule = "type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='${notify_path}'"
         _ = _dbus_add_match pconn rule
+      mut fn_rw: i64 = 0
+      mut fn_pop: i64 = 0
+      unsafe
+        h_dbus = ffi.dlopen "libdbus-1.so.3"
+        if h_dbus != 0
+          fn_rw = ffi.dlsym h_dbus "dbus_connection_read_write"
+          fn_pop = ffi.dlsym h_dbus "dbus_connection_pop_message"
       mut reasm = FrameReassembler.new ()
       mut last_tel_bcast_ms: i64 = 0
       mut mech_tracker = MechMotionTracker.new (trunc_u64 1500)
       while (not cancel.load) and (pconn != 0)
-        mp = _dbus_pop_signal_raw pconn 200
+        mp = _dbus_pop_signal_raw pconn fn_rw fn_pop 200
+        if mp < 0
+          if not cancel.load
+            ctrl_n.mark_link_lost "D-Bus notification stream closed"
+          break
         if mp == 0
           continue
         mut dmsg = dbus.DbusMessage { ptr: mp }
