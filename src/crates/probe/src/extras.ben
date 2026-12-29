@@ -1,0 +1,397 @@
+## Auto-ported from extras.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import fs
+from recordings import head
+from recordings import most_common
+from recordings import round_half_even
+from recordings import Row
+
+def _ben_fmt_float val:f64 prec:i64 -> String
+  mut neg = false
+  mut v = val
+  if v < 0.0
+    neg = true
+    v = -v
+  mut scale: f64 = 1.0
+  mut p: i64 = 0
+  while p < prec
+    scale = scale * 10.0
+    p += 1
+  whole = (trunc_i32 (math_floor v)) as i64
+  iscale = (trunc_i32 scale) as i64
+  mut frac = (trunc_i32 ((v - (whole as f64)) * scale + 0.5)) as i64
+  mut w_out = whole
+  if iscale > 0 and frac >= iscale
+    w_out += 1
+    frac -= iscale
+  sgn = if neg == true then "-" else ""
+  if prec <= 0
+    return "$sgn$w_out"
+  mut fs = "$frac"
+  while fs.length < prec
+    fs = "0$fs"
+  "$sgn$w_out.$fs"
+def _ben_fmt_pad s:String width:i64 fill:String align:i64 -> String
+  if s.length >= width
+    return s
+  ch = if fill.is_empty == true then " " else fill[0:1]
+  need = width - s.length
+  if align < 0
+    mut out = s
+    mut i: i64 = 0
+    while i < need
+      out += ch
+      i += 1
+    return out
+  if align > 0
+    mut pad = ""
+    mut i: i64 = 0
+    while i < need
+      pad += ch
+      i += 1
+    return pad + s
+  left_n = need / 2
+  right_n = need - left_n
+  mut lp = ""
+  mut li: i64 = 0
+  while li < left_n
+    lp += ch
+    li += 1
+  mut rp = ""
+  mut ri: i64 = 0
+  while ri < right_n
+    rp += ch
+    ri += 1
+  lp + s + rp
+def _ben_utf8_chars s:String -> Array[String]
+  mut out: Array[String] = []
+  n = s.length
+  mut i: i64 = 0
+  while i < n
+    b = str_byte_at s i
+    mut step: i64 = 1
+    if (b & 248) == 240
+      step = 4
+    elif (b & 240) == 224
+      step = 3
+    elif (b & 224) == 192
+      step = 2
+    mut end = i + step
+    if end > n
+      end = n
+    out.push s[i:end]
+    i = end
+  out
+## Bits 7, 6, 5 of byte 72 (the lower mech's state flags, active-low): `_` where low.
+def lower_bits b:Array[u8] -> String
+  ([7, 6, 5].map (fn (i) = if (((b[72] >> i) & 1) == 0) == true then "_" else "1"))
+
+## Signed change of a kneading angle (0..=80 per turn), shortest way round.
+def sdelta a:u8 b:u8 -> i32
+  mut d = ((((trunc_i32 b) - (trunc_i32 a)) % 81) + 81) % 81
+  if d <= 40
+    d
+  else
+    d - 81
+
+## Frames in massage with the scan behind them.
+def running rows:Array[Row] -> Array[Row]
+  rows.filter (fn (r:Row) = (((r.b[24] & 0x0F) == 3) and ((r.b[27] & 7) == 0)) and (r.b[6] == 0))
+
+## The recordings in load order, each with its rows.
+def by_source rows:Array[Row] -> Array[(String, Array[Row])]
+  mut by: Array[(String, Array[Row])] = []
+  for r in rows
+    _m0 = by.last_mut
+    mut _mf1 = false
+    if not _mf1
+      if (_m0.is_some)
+        mut s = ((_m0.unwrap)).0
+        mut v = ((_m0.unwrap)).1
+        if (s == r.source)
+          _mf1 = true
+          v.push r
+    if not _mf1
+      _mf1 = true
+      by.push (r.source, [r])
+  by
+
+## Seconds each way, as two totals in milliseconds.
+@derive(Default)
+struct Turned
+  plus: u64
+  minus: u64
+
+impl Turned
+  pub def default -> Turned
+    Turned
+      plus: 0
+      minus: 0
+  pub def default_val -> Turned = Turned.default
+
+impl Turned
+  def add inout self delta:i32 dt:u64 -> ()
+    if delta > 0
+      self.plus += dt
+    else
+      self.minus += dt
+
+  def any self -> bool
+    (self.plus + self.minus) > 0
+
+
+def median x_in:Array[f64] -> f64
+  mut x = x_in
+  if x.is_empty
+    return 0.0
+  x.sort_by (fn (a, b) = (Some (if (a < b) == true then -1 else (if (a > b) == true then 1 else 0))).unwrap)
+  x[x.length / 2]
+
+## Kneading direction and rate in manual sessions, step by step.
+pub def manual rows:Array[Row] -> String
+  mut out = ""
+  out += "Kneading direction and rate in manual sessions after the scan (+ = angle rising, units/s)" + "\n"
+  _fmt2 = "recording"
+  _fmt3 = "step"
+  out += "   $_fmt2 $_fmt3 up lo spU spL | upper +s   -s  rate | lower +s   -s  rate" + "\n"
+  mut steps: Array[((String, String), Array[Row])] = []
+  for r in rows
+    mut key = (r.source, r.label)
+    mut found_idx: i64 = -1
+    mut si: i64 = steps.length - 1
+    while si >= 0
+      if steps[si].0 == key
+        found_idx = si
+        break
+      si -= 1
+    if found_idx >= 0
+      mut v = steps[found_idx].1
+      v.push r
+      steps[found_idx] = (steps[found_idx].0, v)
+    else
+      steps.push (key, [r])
+  for _for6 in steps
+    mut source = (_for6.0).0
+    mut label = (_for6.0).1
+    mut fs = _for6.1
+    if fs.length < 25
+      continue
+    mut mid = fs[fs.length / 2].b
+    if (mid[16] != 254) or ((mid[27] & 7) != 0)
+      continue
+    mut (up, lo) = (Turned.default_val, Turned.default_val)
+    mut up_rate: Array[f64] = []
+    mut lo_rate: Array[f64] = []
+    for w in fs.windows 2
+      _ss7 = w[1].t_ms
+      _ss8 = w[0].t_ms
+      mut dt = if (_ss7 > _ss8) == true then (_ss7 - _ss8) else 0
+      if not ((dt >= 100) and (dt <= 400))
+        continue
+      mut (du, dl) = (sdelta w[0].b[28] w[1].b[28], sdelta w[0].b[29] w[1].b[29])
+      if du != 0
+        up.add du dt
+        up_rate.push ((((trunc_i64 (if (du < 0) == true then -du else du)) as f64) / ((trunc_i64 dt) as f64)) * 1000.0)
+      if dl != 0
+        lo.add dl dt
+        lo_rate.push ((((trunc_i64 (if (dl < 0) == true then -dl else dl)) as f64) / ((trunc_i64 dt) as f64)) * 1000.0)
+    if (not up.any) and (not lo.any)
+      continue
+    mut (sp_u, sp_l) = ((mid[22] >> 1) & 7, (mid[22] >> 7) | ((mid[23] & 3) << 1))
+    s_src = _ben_fmt_pad (head source 16) 16 " " -1
+    s_lbl = _ben_fmt_pad (head label 46) 46 " " -1
+    s_up = _ben_fmt_pad "${mid[18]}" 2 " " 1
+    s_lo = _ben_fmt_pad "${mid[19]}" 2 " " 1
+    s_spu = _ben_fmt_pad "$sp_u" 2 " " 1
+    s_spl = _ben_fmt_pad "$sp_l" 3 " " 1
+    u_p = _ben_fmt_pad (_ben_fmt_float (((trunc_i64 up.plus) as f64) / 1000.0) 1) 5 " " 1
+    u_m = _ben_fmt_pad (_ben_fmt_float (((trunc_i64 up.minus) as f64) / 1000.0) 1) 5 " " 1
+    u_r = _ben_fmt_pad (_ben_fmt_float (median up_rate) 1) 5 " " 1
+    l_p = _ben_fmt_pad (_ben_fmt_float (((trunc_i64 lo.plus) as f64) / 1000.0) 1) 5 " " 1
+    l_m = _ben_fmt_pad (_ben_fmt_float (((trunc_i64 lo.minus) as f64) / 1000.0) 1) 5 " " 1
+    l_r = _ben_fmt_pad (_ben_fmt_float (median lo_rate) 1) 5 " " 1
+    out += "   $s_src $s_lbl $s_up $s_lo $s_spu $s_spl  | $u_p $u_m $u_r | $l_p $l_m $l_r" + "\n"
+  out
+
+## The four sections about the built-in programs.
+def _abs_diff_u8 a:u8 b:u8 -> u8
+  if a >= b
+    return a - b
+  b - a
+
+pub def builtins rows:Array[Row] -> String
+  mut out = ""
+  mut by = by_source rows
+  mut progs: Array[Array[Row]] = ((by.filter (fn (_cp0) = (((_cp0.0.starts_with "auto-") and (not (_cp0.0.starts_with "auto-254"))) and (_cp0.1.length > 300)) and (_cp0.0 != "auto-8-1795984158"))).map (fn (_cp0) = running _cp0.1)).filter (fn (rs:Array[Row]) = not rs.is_empty)
+  out += "1) Recline: backrest b10 / legrest b11 (0-200), motor time, resting poses of 20 s or more" + "\n"
+  for rs in progs
+    _tmp12 = fn (mask:u8)
+      _call11 = ((1..rs.length).filter (fn (k) = (rs[k].b[48] & mask) != 0)).map fn (k)
+        _mn9 = rs[k].t_ms - rs[k - 1].t_ms
+        _mn10 = 3000
+        if (_mn9 < _mn10) == true then _mn9 else _mn10
+      ((trunc_i64 _call11.sum) as f64) / 1000.0
+    mut poses: Array[(u8, u8, i64)] = []
+    mut start = 0
+    for k in 1..=rs.length
+      mut moved = ((k == rs.length) or ((_abs_diff_u8 rs[k].b[10] rs[start].b[10]) > 3)) or ((_abs_diff_u8 rs[k].b[11] rs[start].b[11]) > 3)
+      if (moved and true)
+        mut held = rs[k - 1].t_ms - rs[start].t_ms
+        if held >= 20000
+          poses.push (rs[start].b[10], rs[start].b[11], round_half_even (((trunc_i64 held) as f64) / 1000.0))
+        start = k
+    _tmp13 = fn (i:i64)
+      ((rs.map (fn (r:Row) = r.b[i])).min.unwrap, (rs.map (fn (r:Row) = r.b[i])).max.unwrap)
+    _ca14 = do
+      mut i: i64 = 10
+      ((rs.map (fn (r:Row) = r.b[i])).min.unwrap, (rs.map (fn (r:Row) = r.b[i])).max.unwrap)
+    _ca15 = do
+      mut i: i64 = 11
+      ((rs.map (fn (r:Row) = r.b[i])).min.unwrap, (rs.map (fn (r:Row) = r.b[i])).max.unwrap)
+    mut (back, legs) = (_ca14, _ca15)
+    mut zero_g: Array[u8] = rs.map (fn (r:Row) = r.b[32] & 3)
+    zero_g.sort_unstable
+    zero_g.dedup
+    mut zero_g: Array[String] = zero_g.map u8.to_string
+    mut shown: Array[String] = (poses.take 8).map (fn (_cp0) = "${_cp0.0}/${_cp0.1}(${_cp0.2}s)")
+    _ca16 = do
+      mut rs: Array[Row] = rs
+      head (((_ben_utf8_chars rs[0].label).skip 8).string.join "") 16
+    _ca20 = do
+      mut mask: u8 = 0x0C
+      _call19 = ((1..rs.length).filter (fn (k) = (rs[k].b[48] & mask) != 0)).map fn (k)
+        _mn17 = rs[k].t_ms - rs[k - 1].t_ms
+        _mn18 = 3000
+        if (_mn17 < _mn18) == true then _mn17 else _mn18
+      ((trunc_i64 _call19.sum) as f64) / 1000.0
+    _ca24 = do
+      mut mask: u8 = 0x30
+      _call23 = ((1..rs.length).filter (fn (k) = (rs[k].b[48] & mask) != 0)).map fn (k)
+        _mn21 = rs[k].t_ms - rs[k - 1].t_ms
+        _mn22 = 3000
+        if (_mn21 < _mn22) == true then _mn21 else _mn22
+      ((trunc_i64 _call23.sum) as f64) / 1000.0
+    _fmt25 = zero_g.join ", "
+    _fmt26 = shown.join " "
+    out += "   $_ca16 backrest ${back.0}-${back.1} moving ${_ben_fmt_float _ca20 0}s | legrest ${legs.0}-${legs.1} moving ${_ben_fmt_float _ca24 0}s | zero-g field [$_fmt25] | ${poses.length} poses: $_fmt26" + "\n"
+  out += "\n2) Kneading direction (seconds each way; + = angle rising, the only way it turns in a manual knead)" + "\n"
+  for rs in progs
+    mut (up, lo) = (Turned.default_val, Turned.default_val)
+    mut by_label: Dict[u8, Turned] = Dict {}
+    for w in rs.windows 2
+      mut dt = w[1].t_ms - w[0].t_ms
+      if dt > 1300
+        continue
+      mut (du, dl) = (sdelta w[0].b[28] w[1].b[28], sdelta w[0].b[29] w[1].b[29])
+      if ((if (du < 0) == true then -du else du) >= 1) and ((if (du < 0) == true then -du else du) <= 30)
+        up.add du dt
+        (by_label.entry w[1].b[18]).or_default.add du dt
+      if ((if (dl < 0) == true then -dl else dl) >= 1) and ((if (dl < 0) == true then -dl else dl) <= 30)
+        lo.add dl dt
+    mut labels: Array[String] = by_label.map (fn (_cp0) = "t${_cp0.0}:${_cp0.1.plus / 1000}/${_cp0.1.minus / 1000}")
+    _ca27 = do
+      mut rs: Array[Row] = rs
+      head (((_ben_utf8_chars rs[0].label).skip 8).string.join "") 16
+    _fmt28 = labels.join " "
+    out += "   $_ca27 upper +${up.plus / 1000}s -${up.minus / 1000}s | lower +${lo.plus / 1000}s -${lo.minus / 1000}s | upper by label (+/-): $_fmt28" + "\n"
+  out += "\n3) Repeat: the lag at which the program best matches itself (upper label, lower state, zones; 5 s bins)" + "\n"
+  for rs in progs
+    mut t0 = rs[0].t_ms
+    mut n = (trunc_i64 ((rs[rs.length - 1].t_ms - t0) / 5000)) + 1
+    mut seq: Array[Option[(u8, String, u8)]] = [None; n]
+    for r in rs
+      mut i = trunc_i64 ((r.t_ms - t0) / 5000)
+      if seq[i].is_none
+        seq[i] = Some (r.b[18], lower_bits r.b, r.b[20])
+    for i in 1..n
+      if seq[i].is_none
+        seq[i] = seq[i - 1]
+    _ss29 = 36
+    _call30 = (36..(if (n > _ss29) == true then (n - _ss29) else 0)).map fn (lag)
+      (((trunc_i64 ((0..(n - lag)).filter (fn (i) = seq[i] == seq[i + lag])).length) as f64) / ((trunc_i64 (n - lag)) as f64), lag)
+    mut best: Array[(f64, i64)] = _call30
+    best.sort_by (fn (a, b) = (Some (if (b < a) == true then -1 else (if (b > a) == true then 1 else 0))).unwrap)
+    if best.length < 3
+      _ca31 = do
+        mut rs: Array[Row] = rs
+        head (((_ben_utf8_chars rs[0].label).skip 8).string.join "") 16
+      out += "   $_ca31 too short to say" + "\n"
+      continue
+    _ca32 = do
+      mut rs: Array[Row] = rs
+      head (((_ben_utf8_chars rs[0].label).skip 8).string.join "") 16
+    _ca33 = do
+      mut x: f64 = best[0].0
+      "${_ben_fmt_float (x * 100.0) 0}%"
+    _ca34 = do
+      mut x: f64 = best[1].0
+      "${_ben_fmt_float (x * 100.0) 0}%"
+    _ca35 = do
+      mut x: f64 = best[2].0
+      "${_ben_fmt_float (x * 100.0) 0}%"
+    out += "   $_ca32 best at ${best[0].1 * 5}s (match $_ca33), then ${best[1].1 * 5}s ($_ca34), ${best[2].1 * 5}s ($_ca35)" + "\n"
+  out += "\n4) Timer: Rest & Restore, first 90 s after the scan (upper label / lower bits / upper position, 6 s bins)" + "\n"
+  for source in ["auto-10-1795925305", "handoff-probe-1796095074"]
+    _le36 = by.find (fn (_cp0) = _cp0.0 == source)
+    if _le36.is_none
+      continue
+    mut all = ((_le36.unwrap)).1
+    mut rs: Array[Row] = (running all).filter (fn (r:Row) = r.b[16] == 10)
+    if rs.is_empty
+      continue
+    mut t0 = rs[0].t_ms
+    mut bins: Array[String] = []
+    for i in 0..15
+      mut fs: Array[Row] = rs.filter (fn (r:Row) = ((r.t_ms - t0) >= (i * 6000)) and ((r.t_ms - t0) < ((i + 1) * 6000)))
+      if fs.is_empty
+        continue
+      mut label = (most_common (fs.map (fn (r:Row) = r.b[18])))[0].0
+      mc_l = most_common (fs.map (fn (r:Row) = lower_bits r.b))
+      mut lower = if mc_l.is_empty then (trunc_u8 0) else mc_l[0].0
+      bins.push "$label/$lower/${fs[0].b[8]}"
+    _fmt37 = bins.join " "
+    out += "   timer code ${rs[0].b[109] & 15}: $_fmt37" + "\n"
+  out
+
+@test
+def test_angle_changes_take_the_shortest_way_round -> ()
+  assert_eq (sdelta 10 15) 5
+  assert_eq (sdelta 15 10) -5
+  assert_eq (sdelta 78 2) 5
+  assert_eq (sdelta 2 78) -5
+  assert_eq (sdelta 0 40) 40
+  assert_eq (sdelta 0 41) -40
+
+test "angle_changes_take_the_shortest_way_round"
+  test_angle_changes_take_the_shortest_way_round
+
+@test
+def test_the_lower_flags_read_low_as_an_underscore -> ()
+  mut b = [0; 128]
+  b[72] = 0b10100000
+  assert_eq (lower_bits b) "1_1"
+  b[72] = 0b00011111
+  assert_eq (lower_bits b) "___"
+
+test "the_lower_flags_read_low_as_an_underscore"
+  test_the_lower_flags_read_low_as_an_underscore
+
+@test
+def test_a_manual_step_reports_which_way_each_motor_turned_and_how_fast -> ()
+  _call38 = (0..40).map fn (i)
+    mut b = [0; 128]
+    b[16] = 254
+    b[18] = 1
+    b[19] = 1
+    b[22] = 2 << 1
+    b[28] = trunc_u8 ((i * 5) % 81)
+    b[29] = trunc_u8 (((81 * 40) - (i * 3)) % 81)
+    Row { source: "calibration-probe", label: "L lower knead speed 1", t_ms: 1000 + (i * 200), b: b }
+  mut rows: Array[Row] = _call38
+  mut text = manual rows
+  mut line = ((str_lines text).nth 2).unwrap
+  assert_eq line "   calibration-prob L lower knead speed 1                           1  1  2   0  |   7.8   0.0  25.0 |   0.0   7.8  15.0"
+
+test "a_manual_step_reports_which_way_each_motor_turned_and_how_fast"
+  test_a_manual_step_reports_which_way_each_motor_turned_and_how_fast
+

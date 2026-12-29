@@ -1,0 +1,348 @@
+## Pure-BenLang cookie authentication & PBKDF2-like iterated SHA-256 credential store.
+import crypto
+import datetime
+import env
+import fs
+import http
+import json
+import libc
+import log
+import storage
+import string
+import sync
+from http import HttpHeader
+from path import Path
+from sync import Mutex
+
+pub const SESSION_COOKIE_NAME: String = "imperial_session"
+pub const SESSION_TTL_SECS: u64 = 2592000
+const HASH_ROUNDS: i64 = 100000
+
+@derive(Debug, Json, FromJson)
+struct StoredCredentials
+  username: String
+  salt: String
+  password_hash: String
+
+@derive(Debug, Json, FromJson)
+struct SessionRecord
+  token: String
+  username: String
+  expires_at: u64
+
+pub struct AuthState
+  creds: Option[StoredCredentials]
+  sessions: Array[SessionRecord]
+
+pub struct AuthManager
+  inner: Mutex[AuthState]
+
+def _trim_crlf s:String -> String
+  mut end = s.length
+  while end > 0
+    b = str_byte_at s (end - 1)
+    if b == 10 or b == 13
+      end -= 1
+    else
+      break
+  s[0:end]
+
+def _now_unix -> u64
+  pair = datetime.now_unix_secs_nanos ()
+  if pair.length > 0
+    return pair[0] as u64
+  0
+
+def _random_hex_128 -> String
+  match crypto.random_bytes 16
+    Ok(bs) -> crypto.hex_encode bs
+    Err(_) -> (crypto.uuid_v4 ()).replace "-" ""
+
+def hash_password salt:String password:String -> String
+  salt_bytes = libc.string_to_bytes salt
+  pass_bytes = libc.string_to_bytes password
+  mut init_buf: Array[u8] = []
+  for b in salt_bytes
+    init_buf.push b
+  init_buf.push (trunc_u8 58)
+  for b in pass_bytes
+    init_buf.push b
+  mut digest = crypto.sha256_bytes init_buf
+  mut round: i64 = 1
+  mut step_buf: Array[u8] = []
+  while round < HASH_ROUNDS
+    step_buf.clear
+    for b in digest
+      step_buf.push b
+    for b in salt_bytes
+      step_buf.push b
+    digest = crypto.sha256_bytes step_buf
+    round += 1
+  crypto.hex_encode digest
+
+def ct_eq a:Array[u8] b:Array[u8] -> bool
+  crypto.constant_time_eq a b
+
+def _load_credentials -> Option[StoredCredentials]
+  fpath = storage.auth_file_path ()
+  if not (fs.path_exists (fpath.display))
+    return None
+  match fs.read_to_string (fpath.display)
+    Err(e) ->
+      log.warn "Failed to read ${fpath.display}: $e"
+      None
+    Ok(text) ->
+      match StoredCredentials.from_json text
+        Ok(c) ->
+          if not c.username.is_empty and not c.password_hash.is_empty
+            Some c
+          else
+            None
+        Err(e) ->
+          log.warn "Failed to parse ${fpath.display}: $e"
+          None
+
+def _persist_credentials creds:StoredCredentials -> ()
+  fpath = storage.auth_file_path ()
+  parent = fpath.parent.display
+  if not parent.is_empty
+    _ = fs.create_dir_all parent
+  pretty = json.to_string_pretty (json.parse (creds.to_json))
+  if let Err(e) = fs.write (fpath.display) pretty
+    log.warn "Failed to persist ${fpath.display}: $e"
+    return ()
+  _ = fs.chmod (fpath.display) 384
+
+def _load_sessions -> Array[SessionRecord]
+  fpath = storage.sessions_file_path ()
+  if not (fs.path_exists (fpath.display))
+    return []
+  now = _now_unix ()
+  match fs.read_to_string (fpath.display)
+    Err(e) ->
+      log.warn "Failed to read ${fpath.display}: $e"
+      []
+    Ok(text) ->
+      mut out: Array[SessionRecord] = []
+      if let Ok(j) = json.try_parse text
+        ## Support both object map {"tok": {"username":..,"expires_at":..}} and array
+        raw = json.stringify j
+        if raw.starts_with "["
+          for item in (json.array_items raw)
+            if let Ok(rec) = SessionRecord.from_json (json.stringify item)
+              if rec.expires_at > now and not rec.token.is_empty
+                out.push rec
+        else
+          for tok in (json.object_keys raw)
+            sub = j.get tok
+            uname = (sub.get "username").as_str ?? ""
+            exp = (sub.get "expires_at").as_i64 ?? 0
+            if (exp as u64) > now and not uname.is_empty
+              out.push (SessionRecord { token: tok, username: uname, expires_at: exp as u64 })
+      else
+        log.warn "Failed to parse ${fpath.display}"
+      out
+
+def _persist_sessions sessions:Array[SessionRecord] -> ()
+  fpath = storage.sessions_file_path ()
+  parent = fpath.parent.display
+  if not parent.is_empty
+    _ = fs.create_dir_all parent
+  mut fields: Array[String] = []
+  for rec in sessions
+    val_json = json.obj [
+      json.kv "username" rec.username,
+      json.kv_int "expires_at" (trunc_i64 rec.expires_at)
+    ]
+    fields.push "${json.quote rec.token}:${val_json}"
+  raw = json.obj fields
+  pretty = json.to_string_pretty (json.parse raw)
+  if let Err(e) = fs.write (fpath.display) pretty
+    log.warn "Failed to persist ${fpath.display}: $e"
+    return ()
+  _ = fs.chmod (fpath.display) 384
+
+pub def extract_cookie headers:Array[HttpHeader] name:String -> Option[String]
+  for val in (http.header_get_all headers "cookie")
+    for part in (val.split ";")
+      tr = part.trim
+      eq_idx = tr.index_of "="
+      if eq_idx >= 0
+        k = tr[0:eq_idx].trim
+        v = tr[(eq_idx + 1):].trim
+        if k == name and not v.is_empty
+          return Some v
+  None
+
+pub def is_https_request headers:Array[HttpHeader] -> bool
+  match http.header_get headers "x-forwarded-proto"
+    Some(v) -> v.trim.to_ascii_lower == "https"
+    None -> false
+
+pub def build_session_cookie token:String max_age:u64 secure:bool -> String
+  mut c = "${SESSION_COOKIE_NAME}=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${max_age}"
+  if secure
+    c = "${c}; Secure"
+  c
+
+impl AuthManager
+  pub def new default_username:String default_password:Option[String] -> AuthManager
+    mut initial_creds: Option[StoredCredentials] = None
+    if let Some(raw_pw) = default_password
+      trimmed_pw = _trim_crlf raw_pw
+      if not trimmed_pw.is_empty
+        if let Some(existing) = _load_credentials ()
+          initial_creds = Some existing
+        else
+          mut user = default_username.trim
+          if user.is_empty
+            user = "admin"
+          salt = _random_hex_128 ()
+          phash = hash_password salt trimmed_pw
+          created = StoredCredentials { username: user, salt: salt, password_hash: phash }
+          _persist_credentials created
+          initial_creds = Some created
+    initial_sessions = if initial_creds.is_some then (_load_sessions ()) else []
+    AuthManager { inner: Mutex.new (AuthState { creds: initial_creds, sessions: initial_sessions }) }
+
+  pub def is_enabled self -> bool
+    self.inner.get.creds.is_some
+
+  pub def configured_username self -> Option[String]
+    match self.inner.get.creds
+      Some(c) -> Some c.username
+      None -> None
+
+  pub def verify_credentials self username:String password:String -> Option[String]
+    st = self.inner.get
+    match st.creds
+      None -> None
+      Some(creds) ->
+        u_ok = ct_eq (libc.string_to_bytes (username.trim)) (libc.string_to_bytes creds.username)
+        computed = hash_password creds.salt password
+        p_ok = ct_eq (libc.string_to_bytes computed) (libc.string_to_bytes creds.password_hash)
+        if u_ok and p_ok
+          Some creds.username
+        else
+          None
+
+  pub def update_credentials self headers:Array[HttpHeader] current_password:String new_username:String new_password:Option[String] -> Result[String, String]
+    trimmed_user = new_username.trim
+    if trimmed_user.is_empty or trimmed_user.length > 64
+      return Err "Username must be between 1 and 64 characters."
+    mut next_pw: Option[String] = None
+    if let Some(p) = new_password
+      if not p.is_empty
+        if p.length < 4
+          return Err "New password must be at least 4 characters."
+        next_pw = Some p
+
+    mut st = self.inner.get
+    match st.creds
+      None -> return Err "Authentication is disabled on this server."
+      Some(c0) ->
+        mut creds = c0
+        computed = hash_password creds.salt current_password
+        if not (ct_eq (libc.string_to_bytes computed) (libc.string_to_bytes creds.password_hash))
+          return Err "Current password is incorrect."
+        creds.username = trimmed_user
+        if let Some(npw) = next_pw
+          new_salt = _random_hex_128 ()
+          creds.password_hash = hash_password new_salt npw
+          creds.salt = new_salt
+        _persist_credentials creds
+
+        caller_token = extract_cookie headers SESSION_COOKIE_NAME
+        now = _now_unix ()
+        mut next_sessions: Array[SessionRecord] = []
+        if let Some(tok) = caller_token
+          for rec in st.sessions
+            if rec.token == tok and rec.expires_at > now
+              next_sessions.push (SessionRecord { token: tok, username: creds.username, expires_at: rec.expires_at })
+              break
+        self.inner.set (AuthState { creds: Some creds, sessions: next_sessions })
+        _persist_sessions next_sessions
+        log.info "Updated login credentials (username='${creds.username}')"
+        Ok creds.username
+
+  pub def create_session self username:String -> String
+    token = "${_random_hex_128 ()}${_random_hex_128 ()}"
+    now = _now_unix ()
+    record = SessionRecord { token: token, username: username, expires_at: now + SESSION_TTL_SECS }
+    st = self.inner.get
+    mut next_sessions: Array[SessionRecord] = []
+    for rec in st.sessions
+      if rec.expires_at > now
+        next_sessions.push rec
+    next_sessions.push record
+    self.inner.set (AuthState { creds: st.creds, sessions: next_sessions })
+    _persist_sessions next_sessions
+    token
+
+  pub def validate_token self token:String -> Option[String]
+    if not self.is_enabled
+      return Some "local"
+    now = _now_unix ()
+    st = self.inner.get
+    for rec in st.sessions
+      if rec.token == token and rec.expires_at > now
+        return Some rec.username
+    None
+
+  pub def validate_headers self headers:Array[HttpHeader] -> Option[String]
+    if not self.is_enabled
+      return Some "local"
+    match extract_cookie headers SESSION_COOKIE_NAME
+      Some(tok) -> self.validate_token tok
+      None -> None
+
+  pub def revoke_token self token:String -> ()
+    now = _now_unix ()
+    st = self.inner.get
+    mut next_sessions: Array[SessionRecord] = []
+    for rec in st.sessions
+      if rec.token != token and rec.expires_at > now
+        next_sessions.push rec
+    self.inner.set (AuthState { creds: st.creds, sessions: next_sessions })
+    _persist_sessions next_sessions
+
+  pub def revoke_headers self headers:Array[HttpHeader] -> ()
+    if let Some(tok) = extract_cookie headers SESSION_COOKIE_NAME
+      self.revoke_token tok
+
+test "constant_time_eq_works"
+  a = libc.string_to_bytes "secret123"
+  b = libc.string_to_bytes "secret123"
+  c = libc.string_to_bytes "secret124"
+  d = libc.string_to_bytes "secret12"
+  assert (ct_eq a b)
+  assert (not (ct_eq a c))
+  assert (not (ct_eq a d))
+  assert (not (ct_eq [] [trunc_u8 97]))
+  assert (ct_eq [] [])
+
+test "extracts_session_cookie"
+  hdrs = [HttpHeader { name: "Cookie", value: "foo=bar; imperial_session=abc123; theme=dark" }]
+  assert_eq (extract_cookie hdrs SESSION_COOKIE_NAME) (Some "abc123")
+  assert_eq (extract_cookie hdrs "missing") None
+
+test "session_and_credential_update_lifecycle"
+  dir = Path "/tmp/imperial-auth-test-${_random_hex_128 ()}"
+  _ = fs.remove_tree (dir.display)
+  storage.init_data_dir (Some dir)
+  mgr = AuthManager.new "admin" (Some "admin")
+  assert mgr.is_enabled
+  assert_eq (mgr.verify_credentials "admin" "admin") (Some "admin")
+  assert_eq (mgr.verify_credentials "admin" "wrong") None
+  token1 = mgr.create_session "admin"
+  token2 = mgr.create_session "admin"
+  assert_eq token1.length 64
+  hdrs = [HttpHeader { name: "Cookie", value: "${SESSION_COOKIE_NAME}=${token1}" }]
+  assert (mgr.update_credentials hdrs "nope" "ben" (Some "newpass")).is_err
+  new_user = (mgr.update_credentials hdrs "admin" "ben" (Some "newpass")).unwrap
+  assert_eq new_user "ben"
+  assert_eq (mgr.verify_credentials "admin" "admin") None
+  assert_eq (mgr.verify_credentials "ben" "newpass") (Some "ben")
+  assert_eq (mgr.validate_token token1) (Some "ben")
+  assert_eq (mgr.validate_token token2) None
+  _ = fs.remove_tree (dir.display)

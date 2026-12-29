@@ -1,0 +1,321 @@
+## Auto-ported from recordings.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import json
+import fs
+import env
+import path
+import process
+
+def _ben_fmt_hex val:i64 width:i64 upper:bool -> String
+  digits = if upper == true then "0123456789ABCDEF" else "0123456789abcdef"
+  if val == 0
+    mut z = "0"
+    while z.length < width
+      z = "0$z"
+    return z
+  mut u = val
+  mut out = ""
+  mut steps: i64 = 0
+  while u != 0 and steps < 16
+    nib = u & 15
+    out = digits[nib:(nib + 1)] + out
+    u = (u >> 4) & 0x0fffffffffffffff
+    steps += 1
+  while out.length < width
+    out = "0$out"
+  out
+def _ben_from_str_radix_i64 s:String radix:i64 -> Result[i64, String]
+  if s.is_empty
+    return Err "empty"
+  mut acc: i64 = 0
+  mut i: i64 = 0
+  while i < s.length
+    b = str_byte_at s i
+    mut d: i64 = -1
+    if b >= 48 and b <= 57
+      d = b - 48
+    elif b >= 97 and b <= 122
+      d = (b - 97) + 10
+    elif b >= 65 and b <= 90
+      d = (b - 65) + 10
+    if d < 0 or d >= radix
+      return Err "invalid digit"
+    acc = (acc * radix) + d
+    i += 1
+  Ok acc
+
+def _ben_from_str_radix_u8 s:String radix:i64 -> Result[u8, String]
+  r = _ben_from_str_radix_i64 s radix
+  if r.is_err
+    return Err "invalid"
+  Ok (trunc_u8 r.unwrap)
+
+def _ben_from_str_radix_u32 s:String radix:i64 -> Result[u32, String]
+  r = _ben_from_str_radix_i64 s radix
+  if r.is_err
+    return Err "invalid"
+  Ok (trunc_u32 r.unwrap)
+def _ben_utf8_chars s:String -> Array[String]
+  mut out: Array[String] = []
+  n = s.length
+  mut i: i64 = 0
+  while i < n
+    b = str_byte_at s i
+    mut step: i64 = 1
+    if (b & 248) == 240
+      step = 4
+    elif (b & 240) == 224
+      step = 3
+    elif (b & 224) == 192
+      step = 2
+    mut end = i + step
+    if end > n
+      end = n
+    out.push s[i:end]
+    i = end
+  out
+def _ben_arr_take_str xs:Array[String] k:i64 -> Array[String]
+  mut out: Array[String] = []
+  mut i: i64 = 0
+  while i < xs.length and i < k
+    out.push xs[i]
+    i += 1
+  out
+## One recorded 128-byte status frame.
+@derive(Debug, Eq)
+pub struct Row
+  ## The recording's file name without `.json` / `.capture.json`.
+  source: String
+  ## What was going on: the probe's last mark, a capture segment, `builtin <program>`
+  ## for the coarse Nov 28 recordings, or `-`.
+  label: String
+  ## Milliseconds since 1970.
+  t_ms: u64
+  b: Array[u8]
+
+## Where the server keeps its data (`captures/`, `probes/`).
+pub def default_root -> Path
+  (Path ((env.get "HOME") ?? "")).join ".config/imperial-chair"
+
+pub def unhex hex:String -> Option[Array[u8]]
+  if (hex.length % 2) != 0
+    return None
+  mut out: Array[u8] = []
+  mut i: i64 = 0
+  while i < hex.length
+    r = _ben_from_str_radix_u8 hex[i:(i + 2)] 16
+    if r.is_err
+      return None
+    out.push r.unwrap
+    i += 2
+  Some out
+
+pub def read_json p:Path -> Option[json.Json]
+  match fs.read_to_string (p.display)
+    Ok(txt) -> (json.try_parse txt).ok
+    Err(_) -> None
+
+## The probe's marks: `(t_ms, label)` in file order.
+pub def read_marks p:Path -> Array[(u64, String)]
+  match fs.read_to_string (p.display)
+    Err(_) -> []
+    Ok(text) ->
+      mut out: Array[(u64, String)] = []
+      for line in str_lines text
+        if line.trim.is_empty
+          continue
+        if let Ok(m) = json.try_parse line
+          if let Some(t) = m["t_ms"].as_u64
+            if let Some(lbl) = m["label"].as_str
+              out.push (t, lbl)
+      out
+
+## Files in `dir` whose name ends with `suffix`, sorted by name.
+def files dir:Path suffix:String -> Array[Path]
+  mut out: Array[Path] = []
+  for name in fs.list_dir (dir.display)
+    if name.ends_with suffix
+      p = dir.join name
+      if p.is_file
+        out.push p
+  out.sort_by (fn (a:Path, b:Path) = if a.display < b.display then -1 else (if a.display > b.display then 1 else 0))
+  out
+
+def name_without path:Path suffix:String -> String
+  mut name = (path.file_name.map (fn (n) = n)) ?? ""
+  _ss2 = name
+  _sfx3 = suffix
+  "${(if (_ss2.ends_with _sfx3) == true then Some _ss2[0:(_ss2.length - _sfx3.length)] else None) ?? name}"
+
+## Every recorded frame under `root`, recording by recording, in time order within each.
+## 
+## After the server has reconnected to the chair within one process it stores every frame
+## twice (identical, 0-1 ms apart). Those copies are dropped unless `keep_copies`: an
+## identical frame less than 30 ms after the last one can only be such a copy, because the
+## chair answers one poll with one frame and polls are 150 ms apart.
+def _push_row inout out:Array[Row] first_of_source:i64 keep_copies:bool row:Row -> ()
+  if row.b.length != 128
+    return ()
+  if (not keep_copies) and (out.length > first_of_source)
+    last = out[out.length - 1]
+    dt = if row.t_ms > last.t_ms then (row.t_ms - last.t_ms) else 0
+    if (dt < 30) and (row.b == last.b)
+      return ()
+  out.push row
+
+pub def load_all root:Path keep_copies:bool -> Array[Row]
+  mut out: Array[Row] = []
+  for path in files (root.join "captures") ".json"
+    _le7 = read_json path
+    if _le7.is_none
+      continue
+    mut c = (_le7.unwrap)
+    mut source = name_without path ".json"
+    mut t0 = c["started_at_ms"].as_u64 ?? 0
+    mut first = out.length
+    mut raw = c["raw_frames"].as_array.filter (fn (a:Array[json.Json]) = not a.is_empty)
+    if let Some(_ifb8) = raw
+      mut raw = _ifb8
+      mut segments: Array[(u64, u64, String)] = []
+      if let Some(seg_arr) = c["segments"].as_array
+        for s in seg_arr
+          if let Some(st) = s["start_ms"].as_u64
+            if let Some(en) = s["end_ms"].as_u64
+              if let Some(lbl) = s["label"].as_str
+                segments.push (st, en, lbl)
+      for f in raw
+        _le10 = (f[0].as_u64, f[1].as_str.and_then unhex)
+        if not (((_le10.0.is_some) and (_le10.1.is_some)))
+          continue
+        mut t = (_le10.0.unwrap)
+        mut b = (_le10.1.unwrap)
+        _opt11 = (segments.find (fn (_cp0) = (_cp0.0 <= t) and (t < _cp0.1))).map (fn (s:(u64, u64, String)) = s.2)
+        mut label = _opt11 ?? "-"
+        _push_row out first keep_copies (Row { source: source, label: label, t_ms: t0 + t, b: b })
+    else
+      _fmt12 = c["program_name"].as_str ?? "None"
+      mut label = "builtin $_fmt12"
+      for f in (c["frames"].as_array.map (fn (_v) = _v)) ?? []
+        _call13 = f["raw_hex"].as_str.and_then fn (h_in:String)
+          mut h = h_in
+          unhex (h.replace " " "")
+        _le14 = (f["t_ms"].as_u64, _call13)
+        if not (((_le14.0.is_some) and (_le14.1.is_some)))
+          continue
+        mut t = (_le14.0.unwrap)
+        mut b = (_le14.1.unwrap)
+        _push_row out first keep_copies (Row { source: source, label: label, t_ms: t0 + t, b: b })
+  for path in files (root.join "probes") ".capture.json"
+    _le15 = read_json path
+    if _le15.is_none
+      continue
+    mut c = (_le15.unwrap)
+    mut source = name_without path ".capture.json"
+    mut t0 = c["started_at_ms"].as_u64 ?? 0
+    mut marks = read_marks (path.with_file_name "$source.marks.jsonl")
+    mut first = out.length
+    for f in (c["raw_frames"].as_array.map (fn (_v) = _v)) ?? []
+      _le16 = (f[0].as_u64, f[1].as_str.and_then unhex)
+      if not (((_le16.0.is_some) and (_le16.1.is_some)))
+        continue
+      mut t = (_le16.0.unwrap)
+      mut b = (_le16.1.unwrap)
+      mut label = "-"
+      for m in marks
+        if m.0 <= (t0 + t)
+          label = m.1
+        else
+          break
+      _push_row out first keep_copies (Row { source: source, label: label, t_ms: t0 + t, b: b })
+  out
+
+## Counts of the values seen, most frequent first; equal counts stay in the order first
+## seen.
+pub def most_common[T] values:Array[T] -> Array[(T, i64)]
+  mut counts: Array[(T, i64)] = []
+  for v in values
+    mut found = false
+    mut idx: i64 = 0
+    while idx < counts.length
+      if counts[idx].0 == v
+        counts[idx] = (counts[idx].0, counts[idx].1 + 1)
+        found = true
+        break
+      idx += 1
+    if not found
+      counts.push (v, 1)
+  mut i: i64 = 1
+  while i < counts.length
+    cur = counts[i]
+    mut j: i64 = i - 1
+    while j >= 0 and counts[j].1 < cur.1
+      counts[j + 1] = counts[j]
+      j -= 1
+    counts[j + 1] = cur
+    i += 1
+  counts
+
+## How often consecutive values differ.
+pub def changes[T] values:Array[T] -> i64
+  ((values.windows 2).filter (fn (w) = w[0] != w[1])).length
+
+## The first `n` characters.
+pub def head s:String n:i64 -> String
+  (_ben_arr_take_str (_ben_utf8_chars s) (n as i64)).string.join ""
+
+## Round half to even, as the figures in docs/status-frame.md were rounded.
+pub def round_half_even x:f64 -> i64
+  mut floor = math_floor x
+  mut diff = x - floor
+  mut f = (trunc_i32 floor) as i64
+  if (diff > 0.5) or ((diff == 0.5) and ((f % 2) != 0))
+    f + 1
+  else
+    f
+
+def hex b:Array[u8] -> String
+  (b.map (fn (x:u8) = "${_ben_fmt_hex (x as i64) 2 false}")).string.join ""
+
+@test
+def test_loads_both_kinds_of_recording_with_their_labels -> ()
+  mut root = env.temp_dir.join "imperial-probe-rec-${process.id}"
+  _ = fs.remove_dir_all (root.display)
+  (fs.create_dir_all ((root.join "captures").display)).unwrap
+  (fs.create_dir_all ((root.join "probes").display)).unwrap
+  h1 = hex [trunc_u8 1; 128]
+  mut spaced_parts: Array[String] = []
+  mut si: i64 = 0
+  while si < h1.length
+    spaced_parts.push h1[si:(si + 2)]
+    si += 2
+  mut spaced = spaced_parts.join " "
+  j_auto2 = "{\"started_at_ms\":1000,\"program_name\":\"Breathe\",\"frames\":[{\"t_ms\":5,\"raw_hex\":${json.quote spaced}}]}"
+  (fs.write ((root.join "captures/auto-2-100.json").display) j_auto2).unwrap
+  h2 = hex [trunc_u8 2; 128]
+  j_auto1 = "{\"started_at_ms\":2000,\"raw_frames\":[[0,${json.quote h2}],[1,${json.quote h2}],[180,${json.quote h2}],[360,\"00\"]],\"segments\":[{\"start_ms\":100,\"end_ms\":300,\"label\":\"Airbag: Shoulder\"}]}"
+  (fs.write ((root.join "captures/auto-1-200.json").display) j_auto1).unwrap
+  h3 = hex [trunc_u8 3; 128]
+  h4 = hex [trunc_u8 4; 128]
+  j_probe = "{\"started_at_ms\":5000,\"raw_frames\":[[0,${json.quote h3}],[500,${json.quote h4}]]}"
+  (fs.write ((root.join "probes/x-probe-1.capture.json").display) j_probe).unwrap
+  (fs.write ((root.join "probes/x-probe-1.marks.jsonl").display) "{\"t_ms\": 5400, \"label\": \"step one\"}\n{\"t_ms\": 9000, \"label\": \"later\"}\n").unwrap
+  mut rows = load_all root false
+  mut got: Array[(String, String, u64, u8)] = rows.map (fn (r:Row) = (r.source, r.label, r.t_ms, r.b[0]))
+  assert_eq got [("auto-1-200", "-", 2000, 2), ("auto-1-200", "Airbag: Shoulder", 2180, 2), ("auto-2-100", "builtin Breathe", 1005, 1), ("x-probe-1", "-", 5000, 3), ("x-probe-1", "step one", 5500, 4)]
+  assert_eq (load_all root true).length 6
+  (fs.remove_dir_all (root.display)).unwrap
+
+test "loads_both_kinds_of_recording_with_their_labels"
+  test_loads_both_kinds_of_recording_with_their_labels
+
+@test
+def test_helpers_behave_like_the_figures_in_the_docs_expect -> ()
+  assert_eq (most_common [3, 1, 3, 2, 1, 3]) [(3, 3), (1, 2), (2, 1)]
+  assert_eq (most_common ["b", "a", "a", "b"]) [("b", 2), ("a", 2)]
+  assert_eq (changes [1, 1, 2, 2, 1]) 2
+  assert_eq (head "Neck & Shoulder" 6) "Neck &"
+  assert_eq ([0.5, 1.5, 2.5, 2.4, 2.6, 20.5].map round_half_even) [0, 2, 2, 2, 3, 20]
+
+test "helpers_behave_like_the_figures_in_the_docs_expect"
+  test_helpers_behave_like_the_figures_in_the_docs_expect
+

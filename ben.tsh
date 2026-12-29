@@ -4,23 +4,27 @@ def build {out src} -> None
   from pathlib import Path
   import shutil
   os.chdir $src
-  $env.CARGO_TARGET_DIR = /build/target
-  \cargo build --release -p imperial-server
   out_bin = $out / bin
   out_bin.mkdir parents=True exist_ok=True
-  rel = Path /build/target/release
-  for p in rel.iterdir
-    if p.is_file and not p.is_symlink and (((p.stat).st_mode & 0o111) != 0) and not ($p.suffix in [".so" ".a" ".rlib" ".d" ".rmeta"])
-      dst = $out_bin / $p.name
-      _ = shutil.copy2 $p $dst
-      dst.chmod 0o755
+  \ben lang build --backend llvm src/main.ben -o ($out_bin / imperial-server)
+  ($out_bin / imperial-server).chmod 0o755
+  out_web = $out / share / imperial-chair / web
+  out_web.mkdir parents=True exist_ok=True
+  for name in ["style.css" "manifest.json"]
+    src_f = Path "crates/web" / $name
+    if src_f.is_file
+      _ = shutil.copy2 $src_f ($out_web / $name)
+  for name in ["imperial.svg" "icon-192.png" "icon-512.png" "apple-touch-icon.png"]
+    src_f = Path "packaging" / $name
+    if src_f.is_file
+      _ = shutil.copy2 $src_f ($out_web / $name)
 
 def tile {pkgs} =
   name = imperial-chair
-  description = "Imperial Chair server and web UI"
-  kind = rust
-  network = True
-  inputs = [$pkgs.seed_toolchain $pkgs.seed_utils $pkgs.pkgconf $pkgs.rust $pkgs.ca_certificates $pkgs.dbus]
+  description = "Imperial Chair server and web UI (Pure BenLang LLVM)"
+  kind = benlang
+  network = False
+  inputs = [$pkgs.seed_toolchain $pkgs.seed_utils $pkgs.pkgconf $pkgs.ben $pkgs.ca_certificates $pkgs.dbus]
   inherit build
 
 _cfg =
@@ -29,6 +33,7 @@ _cfg =
     "IMPERIAL_BIND=0.0.0.0"
     "IMPERIAL_PORT=8792"
     "IMPERIAL_DATA_DIR=/data"
+    "IMPERIAL_WEB_DIR=/share/imperial-chair/web"
     "IMPERIAL_READ_ONLY=true"
     "DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/dbus/system_bus_socket"
     "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt"

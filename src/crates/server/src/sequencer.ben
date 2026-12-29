@@ -1,0 +1,265 @@
+## Pure-BenLang multi-stage custom routine choreographing sequencer.
+import ble
+import imperial_protocol
+import log
+import sync
+from ble import ChairController, POLL_BOOST_ROUTINE, TelemetryEvent
+from imperial_protocol import (
+  ActuatorAxis, ActuatorDirection, AppSnapshot, ChairCommand, ReclineSteering,
+  Routine, RoutineRunState, StageSteering, StepMode,
+  command_already_active, decode_lower_mode, decode_upper_mode, default_starter_routines, mech_stop
+)
+from sync import AtomicBool, AtomicUsize, Mutex
+
+const STEERING_COMMAND_GAP_MS: i64 = 120
+
+pub struct RoutineSequencer
+  ctrl: ChairController
+  run_gen: AtomicUsize
+  active: AtomicBool
+  skip_flag: AtomicBool
+  pause_flag: AtomicBool
+  key_held: AtomicBool
+  recline_held: AtomicBool
+
+impl RoutineSequencer
+  pub def new ctrl:ChairController -> RoutineSequencer
+    RoutineSequencer
+      ctrl: ctrl
+      run_gen: AtomicUsize.new 0
+      active: AtomicBool.new false
+      skip_flag: AtomicBool.new false
+      pause_flag: AtomicBool.new false
+      key_held: AtomicBool.new false
+      recline_held: AtomicBool.new false
+
+  pub def start self routine:Routine -> Result[(), String]
+    if self.ctrl.get_snapshot.read_only
+      return Err "Unlock Control Mode before running a custom routine."
+    if routine.steps.is_empty
+      return Err "Routine has no stages."
+    self.stop ()
+
+    my_gen = (self.run_gen.fetch_add 1) + 1
+    self.active.store true
+    self.skip_flag.store false
+    self.pause_flag.store false
+
+    seq = self
+    ctrl = self.ctrl
+    _ = spawn fn ()
+      seq.run_worker routine my_gen
+    Ok ()
+
+  def run_worker self routine:Routine my_gen:i64 -> ()
+    ctrl = self.ctrl
+    log.info "Starting custom routine '${routine.name}' (${routine.steps.length} stages)"
+    started = os_monotonic_ms ()
+
+    mut needs_fast = false
+    for s in routine.steps
+      if (StageSteering.for_step s).is_some or s.recline.is_some
+        needs_fast = true
+        break
+    if needs_fast
+      ctrl.set_poll_boost POLL_BOOST_ROUTINE true
+
+    mut recline = ReclineSteering.new ()
+
+    if not ctrl.get_snapshot.status.powered_on
+      if let Err(e) = ctrl.send_command (ChairCommand.Power true)
+        log.warn "Routine power-on failed: $e"
+        RoutineSequencer.clear_state ctrl
+        return ()
+      sync.sleep_ms 2200
+
+    if self.run_gen.load != my_gen
+      return ()
+
+    total_mins = ((routine.total_secs ()) + 59) / 60
+    mut hw_timer: u8 = trunc_u8 30
+    if total_mins <= 10
+      hw_timer = trunc_u8 10
+    elif total_mins <= 15
+      hw_timer = trunc_u8 15
+    elif total_mins <= 20
+      hw_timer = trunc_u8 20
+    elif total_mins <= 25
+      hw_timer = trunc_u8 25
+    _ = ctrl.send_command (ChairCommand.SessionTimer hw_timer)
+    sync.sleep_ms 350
+
+    frames = ctrl.subscribe_telemetry ()
+    total_steps = routine.steps.length
+    mut idx: i64 = 0
+    while idx < total_steps
+      if self.run_gen.load != my_gen
+        break
+      step = routine.steps[idx]
+      self.skip_flag.store false
+
+      mut aborted = false
+      for cmd in (step.to_commands ())
+        if self.run_gen.load != my_gen
+          aborted = true
+          break
+        if command_already_active ctrl.get_snapshot.status cmd
+          log.info "Stage ${idx + 1}: command already running — not re-sending"
+          continue
+        if let Err(e) = ctrl.send_command cmd
+          log.warn "Routine step command failed: $e"
+          RoutineSequencer.clear_state ctrl
+          aborted = true
+          break
+        sync.sleep_ms 350
+      if aborted
+        break
+
+      match step.mode
+        StepMode.Manual(_, lower_opt, _, _, _, _) ->
+          if lower_opt.is_none
+            if let Some(tech) = decode_lower_mode ctrl.get_snapshot.status.lower_manual_mode
+              log.info "Stage ${idx + 1}: lower mech off"
+              _ = ctrl.send_command (ChairCommand.LowerTechnique tech)
+              sync.sleep_ms 350
+          if step.upper_off
+            if let Some(utech) = decode_upper_mode ctrl.get_snapshot.status.upper_manual_mode
+              log.info "Stage ${idx + 1}: upper mech off"
+              _ = ctrl.send_command (ChairCommand.UpperTechnique utech)
+              sync.sleep_ms 350
+        _ -> ()
+
+      now_ms_u = trunc_u64 ((os_monotonic_ms ()) - started)
+      if recline.target != step.recline
+        if let Some(pose) = step.recline
+          log.info "Stage ${idx + 1}: recline to backrest ${pose.backrest} / legrest ${pose.legrest}"
+      for cmd in (recline.set_target now_ms_u step.recline)
+        _ = ctrl.send_command cmd
+      self.recline_held.store recline.is_moving
+
+      mut steering = StageSteering.for_step step
+      mut remaining = step.duration_secs as i64
+
+      mut future_secs: i64 = 0
+      mut fi = idx + 1
+      while fi < total_steps
+        future_secs += (routine.steps[fi].duration_secs as i64)
+        fi += 1
+
+      while remaining > 0
+        if self.run_gen.load != my_gen
+          break
+        snap_now = ctrl.get_snapshot
+        if snap_now.status.pinch.any_triggered
+          log.warn "Pinch safety sensor triggered — pausing routine!"
+          self.pause_flag.store true
+        is_paused = self.pause_flag.load
+        run_state = RoutineRunState
+          active: true
+          paused: is_paused
+          routine_id: Some routine.id
+          routine_name: Some routine.name
+          step_index: trunc_u32 idx
+          total_steps: trunc_u32 total_steps
+          step_title: step.title
+          step_remaining_secs: trunc_u32 remaining
+          total_remaining_secs: trunc_u32 (remaining + future_secs)
+        ctrl.set_routine_run run_state
+
+        ## Wait 1 second, steering on each telemetry frame
+        sec_end = (os_monotonic_ms ()) + 1000
+        while (os_monotonic_ms ()) < sec_end
+          if self.run_gen.load != my_gen or self.skip_flag.load
+            break
+          wait_left = sec_end - (os_monotonic_ms ())
+          mut chunk: i64 = 100
+          if wait_left < chunk
+            chunk = wait_left
+          if chunk < 1
+            chunk = 1
+          if let Some(ev) = frames.recv_timeout chunk
+            if steering.is_some or recline.is_active
+              t_ms = trunc_u64 ((os_monotonic_ms ()) - started)
+              paused_now = self.pause_flag.load
+              mut cmds: Array[ChairCommand] = []
+              if let Some(st0) = steering
+                mut steer = st0
+                for c in (steer.on_status t_ms ev.status paused_now)
+                  cmds.push c
+                steering = Some steer
+              for rc in (recline.on_status t_ms ev.status paused_now)
+                cmds.push rc
+              several = cmds.length > 1
+              for c in cmds
+                _ = ctrl.send_command c
+                if several
+                  sync.sleep_ms STEERING_COMMAND_GAP_MS
+              if let Some(st1) = steering
+                self.key_held.store st1.is_moving
+              self.recline_held.store recline.is_moving
+
+        if self.skip_flag.swap false
+          break
+        if self.run_gen.load != my_gen
+          break
+        if not self.pause_flag.load
+          remaining -= 1
+
+      if let Some(st_end) = steering
+        mut steer_h = st_end
+        for c in (steer_h.halt ())
+          _ = ctrl.send_command c
+        self.key_held.store false
+      idx += 1
+
+    frames.close
+    if self.run_gen.load == my_gen
+      for c in (recline.halt (trunc_u64 ((os_monotonic_ms ()) - started)))
+        _ = ctrl.send_command c
+      self.recline_held.store false
+      if routine.power_off_at_end
+        _ = ctrl.send_command (ChairCommand.Power false)
+      log.info "Completed custom routine '${routine.name}'"
+      self.active.store false
+      RoutineSequencer.clear_state ctrl
+
+  pub def pause self -> ()
+    self.pause_flag.store true
+    _ = self.ctrl.send_command (ChairCommand.Pause true)
+    self.ctrl.set_routine_paused true
+
+  pub def resume self -> ()
+    self.pause_flag.store false
+    _ = self.ctrl.send_command (ChairCommand.Pause false)
+    self.ctrl.set_routine_paused false
+
+  pub def skip_step self -> ()
+    self.skip_flag.store true
+
+  pub def stop self -> ()
+    _ = self.run_gen.fetch_add 1
+    if self.active.swap false
+      sync.sleep_ms 60
+    if self.key_held.swap false
+      _ = self.ctrl.send_command (mech_stop ())
+    if self.recline_held.swap false
+      for axis in [ActuatorAxis.Backrest, ActuatorAxis.Footrest]
+        _ = self.ctrl.send_command (ChairCommand.Actuator axis ActuatorDirection.Stop)
+    RoutineSequencer.clear_state self.ctrl
+
+  def clear_state ctrl:ChairController -> ()
+    ctrl.set_poll_boost POLL_BOOST_ROUTINE false
+    ctrl.set_routine_run (RoutineRunState.default_val ())
+
+test "sequencer_safety_and_lifecycle"
+  ctrl = ChairController.new true true [] []
+  seq = RoutineSequencer.new ctrl
+  routines = default_starter_routines ()
+  r0 = routines[0]
+  ## Blocked while read_only
+  assert (seq.start r0).is_err
+  ctrl.set_read_only false
+  assert (seq.start r0).is_ok
+  sync.sleep_ms 150
+  seq.stop ()
+  assert (not ctrl.get_snapshot.routine_run.active)

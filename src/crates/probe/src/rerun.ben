@@ -1,0 +1,533 @@
+## Auto-ported from rerun.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+import json
+import fs
+import env
+import path
+import process
+from chair import abort
+from chair import check_pinch
+from chair import hands_off
+from chair import send
+from chair import wait_connected
+from chair import wait_off
+from chair import wait_scan
+from chair import Chair
+from chair import Res
+from chair import Stop
+from chair import View
+from imperial_protocol import auto_program_name
+from imperial_protocol import ChairCommand
+from imperial_protocol import ClientAction
+from chair import snapshot_of
+from imperial_protocol import AppSnapshot
+
+def _ben_fmt_float val:f64 prec:i64 -> String
+  mut neg = false
+  mut v = val
+  if v < 0.0
+    neg = true
+    v = -v
+  mut scale: f64 = 1.0
+  mut p: i64 = 0
+  while p < prec
+    scale = scale * 10.0
+    p += 1
+  whole = (trunc_i32 (math_floor v)) as i64
+  iscale = (trunc_i32 scale) as i64
+  mut frac = (trunc_i32 ((v - (whole as f64)) * scale + 0.5)) as i64
+  mut w_out = whole
+  if iscale > 0 and frac >= iscale
+    w_out += 1
+    frac -= iscale
+  sgn = if neg == true then "-" else ""
+  if prec <= 0
+    return "$sgn$w_out"
+  mut fs = "$frac"
+  while fs.length < prec
+    fs = "0$fs"
+  "$sgn$w_out.$fs"
+def _ben_fmt_dec val:i64 width:i64 -> String
+  mut neg = false
+  mut v = val
+  if v < 0
+    neg = true
+    v = -v
+  mut s = "$v"
+  target_w = if neg == true then (width - 1) else width
+  while s.length < target_w
+    s = "0$s"
+  if neg
+    return "-$s"
+  s
+def _ben_fmt_hex val:i64 width:i64 upper:bool -> String
+  digits = if upper == true then "0123456789ABCDEF" else "0123456789abcdef"
+  if val == 0
+    mut z = "0"
+    while z.length < width
+      z = "0$z"
+    return z
+  mut u = val
+  mut out = ""
+  mut steps: i64 = 0
+  while u != 0 and steps < 16
+    nib = u & 15
+    out = digits[nib:(nib + 1)] + out
+    u = (u >> 4) & 0x0fffffffffffffff
+    steps += 1
+  while out.length < width
+    out = "0$out"
+  out
+def _ben_from_str_radix_i64 s:String radix:i64 -> Result[i64, String]
+  if s.is_empty
+    return Err "empty"
+  mut acc: i64 = 0
+  mut i: i64 = 0
+  while i < s.length
+    b = str_byte_at s i
+    mut d: i64 = -1
+    if b >= 48 and b <= 57
+      d = b - 48
+    elif b >= 97 and b <= 122
+      d = (b - 97) + 10
+    elif b >= 65 and b <= 90
+      d = (b - 65) + 10
+    if d < 0 or d >= radix
+      return Err "invalid digit"
+    acc = (acc * radix) + d
+    i += 1
+  Ok acc
+
+def _ben_from_str_radix_u8 s:String radix:i64 -> Result[u8, String]
+  r = _ben_from_str_radix_i64 s radix
+  if r.is_err
+    return Err "invalid"
+  Ok (trunc_u8 r.unwrap)
+
+def _ben_from_str_radix_u32 s:String radix:i64 -> Result[u32, String]
+  r = _ben_from_str_radix_i64 s radix
+  if r.is_err
+    return Err "invalid"
+  Ok (trunc_u32 r.unwrap)
+## The programs recorded when none are named.
+pub const PROGRAMS: Array[u8] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+## What the chair's timer key accepts, in minutes.
+pub const TIMERS: Array[u8] = [10, 15, 20, 25, 30]
+## After power off: the chair returns upright and the motors rest.
+const REST_BETWEEN_S: f64 = 90.0
+## A running program whose timer has not moved for this long is stuck.
+const STALL_S: f64 = 180.0
+## Give up on a program after this long without the Bluetooth link.
+const LINK_LOST_S: f64 = 300.0
+## One program's outcome.
+@derive(Debug, Eq)
+pub struct Outcome
+  ok: bool
+  note: String
+
+## Watch the program until the chair ends it. Returns what went wrong, or `None`.
+pub def follow inout c:Chair pid:u8 minutes:u8 -> Res[Option[String]]
+  mut limit = (c.now + (((trunc_i64 minutes) as f64) * 60.0)) + 300.0
+  mut gone_since: Option[f64] = None
+  mut lost_since: Option[f64] = None
+  mut trouble: Option[String] = None
+  mut last_remain: Option[u16] = None
+  mut last_tick = c.now
+  mut last_note = c.now
+  while true
+    if c.now >= limit
+      return Ok (trouble.or_else (fn () = (Some "still running 5 min past its time")))
+    (c.sleep 2.0)?
+    mut v = View.r_from (c.snapshot?)
+    mut now = c.now
+    if not v.connected
+      mut since = lost_since.get_or_insert now
+      if (now - since) > LINK_LOST_S
+        return Ok (Some "the Bluetooth link was gone for ${_ben_fmt_float LINK_LOST_S 0} s")
+      last_tick = now
+      continue
+    lost_since = None
+    (check_pinch v)?
+    if not v.recording
+      if trouble.is_none
+        c.log "   the recording stopped (server restart?); recording the rest and repeating this program later"
+      trouble = Some "interrupted by a server restart"
+      if v.powered_on
+        (c.act (ClientAction.SetReadOnly { read_only: false }))?
+        (c.act ClientAction.StartPassiveCapture)?
+    mut running = (v.powered_on and (v.running_state >= 2)) and (v.program == pid)
+    if (running and true)
+      gone_since = None
+      if last_remain != (Some v.remain_s)
+        last_remain = Some v.remain_s
+        last_tick = now
+      elif (last_remain == (Some 0)) and ((now - last_tick) > 20.0)
+        return Ok trouble
+      elif (now - last_tick) > STALL_S
+        return Ok (Some "the timer stopped at ${v.remain_s} s left")
+    else
+      mut since = gone_since.get_or_insert now
+      if (now - since) >= 12.0
+        _ifl0 = (last_remain, trouble)
+        if ((_ifl0.0.is_some) and (_ifl0.1.is_none))
+          mut left = (_ifl0.0.unwrap)
+          if left > 30
+            return hands_off "the program ended with $left s left: someone may be at the chair"
+        return Ok trouble
+    if (now - last_note) >= 300.0
+      last_note = now
+      c.log "   ... ${v.remain_s / 60}:${_ben_fmt_dec ((v.remain_s % 60) as i64) 2} left, upper ${v.upper_track} lower ${v.lower_track} back ${v.backrest} legs ${v.legrest}"
+  ()
+
+## One program from a cold start, as far as the chair goes: returns what went wrong, or
+## `None`. The recording it made is judged afterwards from the saved file.
+pub def run_on_chair inout c:Chair pid:u8 minutes:u8 -> Res[Option[String]]
+  mut v = (wait_off c 300.0)?
+  if v.recording or v.routine
+    return abort "a recording or routine is already running"
+  (c.act (ClientAction.SetReadOnly { read_only: false }))?
+  (c.act ClientAction.StartPassiveCapture)?
+  (c.sleep 1.0)?
+  (send c (ChairCommand.Power { on: true }))?
+  (c.sleep 6.0)?
+  (send c (ChairCommand.AutoProgram { program_id: pid }))?
+  (send c (ChairCommand.SessionTimer { minutes: minutes }))?
+  mut t0 = c.now
+  mut scanned = (wait_scan c pid)?
+  mut v = View.r_from (c.snapshot?)
+  _fmt1 = if (scanned) == true then "done" else "NOT finished"
+  c.log "   scan $_fmt1 after ${_ben_fmt_float (c.now - t0) 0} s; remaining ${v.remain_s} s, elapsed ${v.elapsed_s} s"
+  _ifv3 = do
+    if (scanned and true)
+      if (trunc_u32 v.remain_s) < (((trunc_u32 minutes) * 60) - 60)
+        (send c (ChairCommand.SessionTimer { minutes: minutes }))?
+      mut trouble = (follow c pid minutes)?
+      if let Some(_ifb2) = trouble
+        mut t = _ifb2
+        c.log "   $t"
+      trouble
+    else
+      Some "the program never got past the body scan"
+  mut trouble = _ifv3
+  (c.act ClientAction.StopCapture)?
+  (c.sleep 1.5)?
+  if (View.r_from (c.snapshot?)).running_state >= 2
+    (send c (ChairCommand.Power { on: false }))?
+  (c.act (ClientAction.SetReadOnly { read_only: true }))?
+  Ok trouble
+
+## Leave things tidy however the run ended: chair off (unless told to keep hands off),
+## recording stopped, app read-only again. Never fails; says what it could not do.
+pub def tidy_up inout c:Chair hands_off:bool -> ()
+  _tmp4 = fn ()
+    mut v = View.r_from (c.snapshot?)
+    if ((v.running_state >= 2) and (not hands_off)) and (not v.pinch)
+      (c.act (ClientAction.SetReadOnly { read_only: false }))?
+      (c.act (ClientAction.SendCommand { command: ChairCommand.Power { on: false } }))?
+    (c.act ClientAction.StopCapture)?
+    c.act (ClientAction.SetReadOnly { read_only: true })
+  mut result: Res[()] = _tmp4
+  if let Err(_ifb5) = result
+    mut e = _ifb5
+    c.log "could not tidy up: $e"
+
+## What a recording shows of the program really running.
+@derive(Debug, Eq)
+pub struct Measured
+  ## Minutes the program ran; gaps over 10 s are holes and do not count.
+  ran_min: f64
+  ## Median time between frames.
+  gap_ms: u64
+  longest_gap_s: f64
+  ## Distinct track positions of the two mechs.
+  positions: i64
+
+## `[(t_ms, 128 bytes)]` from a saved recording's `raw_frames`.
+## 
+## After the server has reconnected to the chair within one process it receives every
+## notification twice (seen 2026-12-01: identical frames 0-1 ms apart from the reconnect
+## on). The chair answers one poll with one frame and polls are 150 ms apart, so an
+## identical frame within 30 ms is such a copy and is dropped here.
+pub def frames_of recording:json.Json -> Array[(u64, Array[u8])]
+  mut out: Array[(u64, Array[u8])] = []
+  for f in (recording["raw_frames"].as_array.map (fn (_v) = _v)) ?? []
+    _le6 = (f[0].as_u64, f[1].as_str)
+    if not (((_le6.0.is_some) and (_le6.1.is_some)))
+      continue
+    mut t = (_le6.0.unwrap)
+    mut hex = (_le6.1.unwrap)
+    if hex.length != 256
+      continue
+    mut bytes: Array[u8] = []
+    mut bi: i64 = 0
+    mut hex_ok = true
+    while bi < 128
+      parsed_b = _ben_from_str_radix_u8 hex[2 * bi:(2 * bi) + 2] (16 as i64)
+      match parsed_b
+        Ok(b) -> bytes.push b
+        Err(_) ->
+          hex_ok = false
+          break
+      bi += 1
+    if not hex_ok
+      continue
+    _ifl8 = out.last
+    if (_ifl8.is_some)
+      mut pt = ((_ifl8.unwrap)).0
+      mut pb = ((_ifl8.unwrap)).1
+      if ((if (t > pt) == true then (t - pt) else 0) < 30) and (pb == bytes)
+        continue
+    out.push (t, bytes)
+  out
+
+pub def load_frames path:Path -> Array[(u64, Array[u8])]
+  (((fs.read_bytes path).ok.and_then (fn (b:Array[u8]) = (json.try_parse b).ok)).map (fn (v) = frames_of v)) ?? []
+
+## Only frames in which the chair reports this program in massage with the scan behind it
+## count (byte 16 the program, byte 24 state 3, byte 26 bits 0-2 = 7, byte 27 bits 0-2 = 0,
+## byte 6 = 0; see docs/status-frame.md), so a chair that sat idle or never left the scan
+## measures as nothing.
+pub def measure frames:Array[(u64, Array[u8])] pid:u8 -> Measured
+  mut live: Array[(u64, Array[u8])] = frames.filter (fn (_cp0) = ((((_cp0.1[16] == pid) and ((_cp0.1[24] & 0x0F) == 3)) and ((_cp0.1[26] & 7) == 7)) and ((_cp0.1[27] & 7) == 0)) and (_cp0.1[6] == 0))
+  if live.length < 10
+    return Measured { ran_min: 0.0, gap_ms: 0, longest_gap_s: 0.0, positions: 0 }
+  _call11 = (live.windows 2).map fn (w)
+    _ss9 = w[1].0
+    _ss10 = w[0].0
+    if (_ss9 > _ss10) == true then (_ss9 - _ss10) else 0
+  mut gaps: Array[u64] = _call11
+  mut ran_ms: u64 = (gaps.filter (fn (g:u64) = g <= 10000)).sum
+  mut longest = gaps.max ?? 0
+  gaps.sort_unstable
+  _tmp12 = fn (i:i64)
+    (live.map (fn (_cp0) = _cp0.1[i])).length
+  _ca13 = do
+    mut i: i64 = 8
+    (live.map (fn (_cp0) = _cp0.1[i])).length
+  _ca14 = do
+    mut i: i64 = 9
+    (live.map (fn (_cp0) = _cp0.1[i])).length
+  Measured { ran_min: ((trunc_i64 ran_ms) as f64) / 60000.0, gap_ms: gaps[gaps.length / 2], longest_gap_s: ((trunc_i64 longest) as f64) / 1000.0, positions: _ca13 + _ca14 }
+
+## Whether a recording is good, and a line about it. `trouble` is what went wrong while it
+## ran, if anything.
+pub def judge name:String m:Measured minutes:u8 trouble:Option[String] -> Outcome
+  want = if (minutes as i64) > 4 then ((minutes as i64) - 4) else 0
+  mut problems: Array[String] = []
+  if let Some(t) = trouble
+    problems.push t
+  if m.ran_min < (want as f64)
+    problems.push "shorter than the $want min wanted"
+  if (m.gap_ms == (trunc_u64 0)) or (m.gap_ms > (trunc_u64 300))
+    problems.push "not at full rate"
+  if m.longest_gap_s > 60.0
+    problems.push "has a hole"
+  if m.positions < 20
+    problems.push "the mechs hardly moved"
+  mut note = "$name: ran ${_ben_fmt_float m.ran_min 1} min, a frame every ${m.gap_ms} ms, longest gap ${_ben_fmt_float m.longest_gap_s 1} s, ${m.positions} mech positions"
+  if not problems.is_empty
+    note += "; "
+    note += problems.string.join ", "
+  Outcome { ok: problems.is_empty, note: note }
+
+## The newest saved recording of this program started at or after `since_s` (epoch seconds,
+## which is what the file names carry: `auto-<program>-<started>.json`).
+pub def recording_for captures:Path pid:u8 since_s:u64 -> Option[Path]
+  mut prefix = "auto-$pid-"
+  mut best: Option[(u64, Path)] = None
+  for entry in ((fs.read_dir captures).ok?).flatten
+    mut name = entry.file_name
+    _sp16 = name
+    _pfx17 = prefix
+    _call20 = (if (_sp16.starts_with _pfx17) == true then Some _sp16[_pfx17.length:] else None).and_then fn (r)
+      _ss18 = r
+      _sfx19 = ".json"
+      if (_ss18.ends_with _sfx19) == true then Some _ss18[0:(_ss18.length - _sfx19.length)] else None
+    _call22 = _call20.and_then fn (s)
+      _prs21 = s.parse[u64]
+      (if (_prs21.is_some) == true then Ok (_prs21.unwrap) else Err "parse error").ok
+    _le23 = _call22
+    if _le23.is_none
+      continue
+    mut started = (_le23.unwrap)
+    if ((started + 5) >= since_s) and (best.map_or true (fn (_cp0) = started > _cp0.0))
+      best = Some (started, entry.path)
+  best.map (fn (_cp0) = _cp0.1)
+
+## The newest saved recording started at or after `since_s`, whatever it holds (the
+## server names a recording after the first program it sees: `auto-<program>-<started>`).
+pub def newest_recording captures:Path since_s:u64 -> Option[Path]
+  mut best: Option[(u64, Path)] = None
+  for entry in ((fs.read_dir captures).ok?).flatten
+    mut name = entry.file_name
+    _ss24 = name
+    _sfx25 = ".json"
+    _call29 = (if (_ss24.ends_with _sfx25) == true then Some _ss24[0:(_ss24.length - _sfx25.length)] else None).and_then fn (s)
+      _rso26 = s
+      _dlm27 = "-"
+      _rsoi28 = str_rfind _rso26 _dlm27
+      if _rsoi28 >= 0 then Some (_rso26[0:_rsoi28], _rso26[(_rsoi28 + _dlm27.length):]) else None
+    _call31 = _call29.and_then fn (_cp0)
+      mut s = _cp0.1
+      _prs30 = s.parse[u64]
+      (if (_prs30.is_some) == true then Ok (_prs30.unwrap) else Err "parse error").ok
+    _le32 = _call31
+    if _le32.is_none
+      continue
+    mut started = (_le32.unwrap)
+    if ((started + 5) >= since_s) and (best.map_or true (fn (_cp0) = started > _cp0.0))
+      best = Some (started, entry.path)
+  best.map (fn (_cp0) = _cp0.1)
+
+## Find the recording a program left, keep a copy, and judge it.
+pub def check_recording captures:Path keep:Path pid:u8 since_s:u64 minutes:u8 trouble:Option[String] -> Outcome
+  _le33 = recording_for captures pid since_s
+  if _le33.is_none
+    mut note = "no recording was saved"
+    if let Some(_ifb34) = trouble
+      mut t = _ifb34
+      note += "; $t"
+    return Outcome { ok: false, note: note }
+  mut path = (_le33.unwrap)
+  mut name = (path.file_name.map (fn (n) = n)) ?? ""
+  mut out = judge name (measure (load_frames path) pid) minutes trouble
+  _call35 = (fs.mkdir_p keep).and_then fn (_)
+    (fs.copy path (keep.join name)).map (fn (_) = ())
+  _ifl36 = _call35
+  mut _ifm37 = false
+  if not _ifm37
+    match _ifl36
+      Err(e) ->
+        _ifm37 = true
+        out.note += "; no copy kept ($e)"
+      _ -> ()
+  out
+
+pub struct Plan
+  programs: Array[u8]
+  minutes: u8
+  ## Where the server saves its recordings.
+  captures: Path
+  ## Where copies of this run's recordings are kept.
+  keep: Path
+
+impl Plan
+  ## Checks the programs and timer; the message says what is wrong.
+  pub def check self -> Result[(), String]
+    if not (TIMERS.contains self.minutes)
+      return Err "the chair's timer takes $TIMERS minutes"
+    mut unknown: Array[u8] = self.programs.filter (fn (p:u8) = not (PROGRAMS.contains p))
+    if not unknown.is_empty
+      return Err "not recorded by this tool: $unknown (Demo, 199, does not massage an empty chair)"
+    Ok ()
+
+  pub def estimate_min self -> u32
+    (trunc_u32 self.programs.length) * ((trunc_u32 self.minutes) + 4)
+
+
+## Say what would be done and how the chair looks. Returns the view, or why not to start.
+pub def preflight inout c:Chair plan:Plan wait_for_link:bool -> Res[View]
+  mut v = if (wait_for_link) == true then ((wait_connected c 600.0)?) else (View.r_from (c.snapshot?))
+  mut names: Array[String] = plan.programs.map (fn (p:u8) = auto_program_name p)
+  mut est = plan.estimate_min
+  _fmt38 = names.join ", "
+  c.log "plan: $_fmt38, ${plan.minutes} min each, about ${est / 60} h ${_ben_fmt_dec ((est % 60) as i64) 2} min"
+  _fmt39 = if (v.connected) == true then "connected" else "NOT connected"
+  c.log "chair: $_fmt39, powered ${v.powered_on}, recording ${v.recording}, routine ${v.routine}, pose ${v.backrest}/${v.legrest}"
+  Ok v
+
+## Run the plan. `epoch_s` reads the wall clock (the recordings' file names carry it).
+## Returns each program's outcome, in plan order, for the summary.
+pub def run inout c:Chair plan:Plan epoch_s:fn () -> u64 -> Array[(u8, Outcome)]
+  mut results: Array[(u8, Outcome)] = []
+  mut stopped: Option[Stop] = None
+  mut again: Array[u8] = []
+  mut _brk_rounds = false
+  mut _cnt_rounds = false
+  for round in 1..=2
+    mut queue = if (round == 1) == true then plan.programs else again
+    for pid in queue
+      _fmt40 = if (round == 2) == true then " again" else ""
+      c.log "== ${auto_program_name pid} (program $pid)$_fmt40"
+      mut since_s = epoch_s
+      _mv46 = do
+        _m41 = run_on_chair c pid plan.minutes
+        match _m41
+          Ok(trouble) ->
+            mut trouble = trouble
+            trouble
+          Err(stop) ->
+            mut stop = stop
+            _mv45 = do
+              _ms42 = stop
+              mut _mf43 = false
+              mut _mres44: Option[String] = None
+              if not _mf43
+                match _ms42
+                  Stop.Abort(why, _) ->
+                    _mf43 = true
+                    _mres44 = Some (why)
+                  _ -> ()
+              if not _mf43
+                if (_ms42 == Stop.Outside)
+                  _mf43 = true
+                  _mres44 = Some ("stopped from outside")
+              _mres44.unwrap
+            mut why = _mv45
+            results.retain (fn (_cp0) = _cp0.0 != pid)
+            results.push (pid, Outcome { ok: false, note: "stopped: $why" })
+            stopped = Some stop
+            _brk_rounds = true
+            break
+            ()
+      mut trouble = _mv46
+      mut out = check_recording plan.captures plan.keep pid since_s plan.minutes trouble
+      _fmt47 = if (out.ok) == true then "ok" else "NOT GOOD"
+      c.log "   $_fmt47: ${out.note}"
+      if (not out.ok) and (round == 1)
+        again.push pid
+      results.retain (fn (_cp0) = _cp0.0 != pid)
+      results.push (pid, out)
+      c.log "   resting ${_ben_fmt_float REST_BETWEEN_S 0} s"
+      if let Err(_ifb48) = c.sleep REST_BETWEEN_S
+        mut stop = _ifb48
+        stopped = Some stop
+        _brk_rounds = true
+        break
+    if _brk_rounds
+      break
+    if _cnt_rounds
+      _cnt_rounds = false
+      continue
+  mut hands_off = false
+  if let Some(st_val) = stopped
+    match st_val
+      Stop.Abort(why, h) ->
+        _fmt53 = if h then " (sending the chair nothing more)" else ""
+        c.log "STOPPED: $why$_fmt53"
+        hands_off = h
+      Stop.Outside ->
+        c.log "STOPPED from outside"
+        hands_off = false
+  tidy_up c hands_off
+  c.log "summary:"
+  mut summary: Array[(u8, Outcome)] = []
+  for pid in plan.programs
+    mut out = ((results.find (fn (_cp0) = _cp0.0 == pid)).map (fn (_cp0) = _cp0.1)) ?? (Outcome { ok: false, note: "not run" })
+    _fmt55 = if (out.ok) == true then "ok   " else "CHECK"
+    c.log "   ${auto_program_name pid} $_fmt55 ${out.note}"
+    summary.push (pid, out)
+  c.log "copies of the recordings: ${plan.keep.display}"
+  summary
+
+## A chair that follows a script: `script(t, &mut view)` adjusts the default view of a
+## program 3 run that started at t = 0 with a 30 minute timer.
+
+test "rerun_judge_measure_and_plan_checks"
+  m_short = Measured { ran_min: 12.0, gap_ms: trunc_u64 150, longest_gap_s: 1.0, positions: 30 }
+  out_bad = judge "test" m_short (trunc_u8 30) None
+  assert (not out_bad.ok)
+  assert (out_bad.note.contains "shorter than")
+  m_good = Measured { ran_min: 28.0, gap_ms: trunc_u64 150, longest_gap_s: 2.0, positions: 45 }
+  out_good = judge "test" m_good (trunc_u8 30) None
+  assert out_good.ok

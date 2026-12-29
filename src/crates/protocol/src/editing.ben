@@ -1,0 +1,71 @@
+## Auto-ported from editing.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import routine
+from commands import FocusZone
+from commands import LowerMechTechnique
+from commands import MassageTechnique
+from commands import MassageWidth
+from routine import is_builtin_routine_id
+from routine import Routine
+from routine import RoutineStep
+from routine import StepMode
+
+def _ben_trim_end_matches s:String pat:String -> String
+  if pat.is_empty
+    return s
+  mut cur = s
+  while cur.ends_with pat
+    cur = cur[0:(cur.length - pat.length)]
+  cur
+## A new manual stage, numbered `n` ("Stage 3").
+pub def blank_step n:u32 -> RoutineStep
+  RoutineStep { title: "Stage $n", duration_secs: 240, mode: StepMode.Manual MassageTechnique.Knead (Some LowerMechTechnique.Knead) FocusZone.Whole MassageWidth.Medium 3 3, zero_gravity: 1, heat_back: 2, heat_foot: 1, air_all: 3, foot_rollers: 2, calf_rollers: 2, airbags: None, upper_range: None, lower_range: None, recline: None, lower_speed: None, upper_off: false }
+
+## A new two-stage routine with an id and name none of `existing` has.
+pub def new_routine_template existing:Array[Routine] -> Routine
+  mut n = 1
+  mut _lres0 = None
+  while true
+    mut candidate = "custom-$n"
+    if (not (is_builtin_routine_id candidate)) and (not (existing.any (fn (r:Routine) = r.id == candidate)))
+      _lres0 = Some (candidate)
+      break
+    n += 1
+  mut id = _lres0.unwrap
+  Routine { id: id, name: "Custom Program $n", description: "Multi-stage custom massage sequence", power_off_at_end: false, steps: [blank_step 1, blank_step 2] }
+
+## A copy of `source` with a new id and a "(Copy)" name.
+pub def clone_routine source:Routine existing:Array[Routine] -> Routine
+  mut id_stem = _ben_trim_end_matches ((source.id.split "-copy-").next ?? source.id) "-copy"
+  mut n = 1
+  mut _lres1 = None
+  while true
+    mut candidate = "$id_stem-copy-$n"
+    if (not (is_builtin_routine_id candidate)) and (not (existing.any (fn (r:Routine) = r.id == candidate)))
+      _lres1 = Some (candidate)
+      break
+    n += 1
+  mut id = _lres1.unwrap
+  mut base_name = ((source.name.split " (Copy").next ?? source.name).trim
+  _blk2 = do
+    mut first = "$base_name (Copy)"
+    if not (existing.any (fn (r:Routine) = r.name == first))
+      first
+    else
+      mut k = 2
+      mut found_name = "$base_name (Copy 2)"
+      while true
+        mut candidate = "$base_name (Copy $k)"
+        if not (existing.any (fn (r:Routine) = r.name == candidate))
+          found_name = candidate
+          break
+        k += 1
+      found_name
+  mut name = _blk2
+  Routine { id: id, name: name, description: source.description, power_off_at_end: source.power_off_at_end, steps: source.steps }
+
+## The steps stretched or shrunk to last `minutes` in all.
+pub def fit_steps_to_minutes steps:Array[RoutineStep] minutes:u32 -> Array[RoutineStep]
+  mut steps = steps
+  routine.scale_step_durations_to_minutes steps minutes
+  steps
+

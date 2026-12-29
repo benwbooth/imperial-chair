@@ -1,0 +1,244 @@
+## Pure-BenLang `imperial-probe` CLI entry point (offline recording analysis + live server probes).
+import audit
+import chair
+import datetime
+import env
+import extras
+import imperial_client
+import imperial_protocol
+import marks
+import path
+import probes.calibration as calibration
+import probes.checks as checks
+import probes.handoff as handoff
+import probes.position as position
+import probes.recline as recline
+import probes.track as track
+import recordings
+import rerun
+import sync
+from chair import Chair, Stop, View
+from imperial_client import ImperialClient
+from imperial_protocol import AppSnapshot, ChairCommand, ClientAction
+from path import Path
+
+def print_probe_help -> ()
+  print "Measurements on the chair, driven through imperial-server, and what the recordings show"
+  print ""
+  print "Usage: imperial-probe [OPTIONS] <COMMAND>"
+  print ""
+  print "Commands:"
+  print "  judge             Say what saved recordings show of their program really running"
+  print "  audit-bits        Account for every bit of the 128-byte status frame across recordings"
+  print "  builtin-extras    What built-in recordings hold beyond techniques"
+  print "  marks             Summarize a full-rate recording against a probe marks file"
+  print "  rerun             Record built-in programs at full rate against imperial-server"
+  print "  track             Chair probe: map recline actuators & upper/lower track steering"
+  print "  calibrate         Chair probe: lower kneading rate & leg extension calibration"
+  print "  handoff           Chair probe: built-in lower technique handoff check"
+  print "  position          Chair probe: focus zone & position key steering"
+  print "  recline-keys      Chair probe: backrest & legrest actuator key mapping"
+  print "  recline-coupling  Chair probe: backrest/legrest independence check"
+  print "  steering-check    Chair check: run steering verification routine"
+  print "  recline-check     Chair check: run recline pose verification routine"
+  print ""
+  print "Options:"
+  print "      --url <URL>     Server URL (env IMPERIAL_URL, default http://localhost:8792)"
+  print "      --user <USER>   Sign-in username (env IMPERIAL_USER, default admin)"
+  print "  -h, --help          Print help"
+
+def _resolve_root root_arg:Option[Path] -> Path
+  match root_arg
+    Some(p) -> p
+    None -> recordings.default_root ()
+
+def _connect_live_client url:String user:String password:String -> Result[ImperialClient, String]
+  state_dir = ((env.get "HOME" ?? "/tmp") + "/.local/state/imperial-probe")
+  cli = ImperialClient.new url state_dir
+  if let Ok(st) = cli.auth_status ()
+    if st.auth_enabled and (not st.authenticated)
+      if let Err(e) = cli.sign_in user password
+        return Err "Sign-in failed: $e"
+  Ok cli
+
+pub def run_probe_cli args:Array[String] -> i64
+  mut url = env.get "IMPERIAL_URL" ?? "http://localhost:8792"
+  mut user = env.get "IMPERIAL_USER" ?? "admin"
+  mut password = env.get "IMPERIAL_PASS" ?? "admin"
+  mut rest: Array[String] = []
+
+  mut i: i64 = 0
+  while i < args.length
+    a = args[i]
+    if a == "--url" and i + 1 < args.length
+      url = args[i + 1]
+      i += 2
+      continue
+    elif a == "--user" and i + 1 < args.length
+      user = args[i + 1]
+      i += 2
+      continue
+    elif a == "--password" and i + 1 < args.length
+      password = args[i + 1]
+      i += 2
+      continue
+    rest.push a
+    i += 1
+
+  if rest.is_empty or rest[0] == "-h" or rest[0] == "--help" or rest[0] == "help"
+    print_probe_help ()
+    return 0
+
+  sub = rest[0]
+  sub_args = rest[1:]
+
+  if sub == "audit-bits"
+    mut show_all = false
+    mut lower_only = false
+    mut keep_copies = false
+    mut root_arg: Option[Path] = None
+    mut bytes: Array[i64] = []
+    mut si: i64 = 0
+    while si < sub_args.length
+      sa = sub_args[si]
+      if sa == "--all"
+        show_all = true
+      elif sa == "--lower"
+        lower_only = true
+      elif sa == "--keep-copies"
+        keep_copies = true
+      elif sa == "--root" and si + 1 < sub_args.length
+        root_arg = Some (Path sub_args[si + 1])
+        si += 2
+        continue
+      elif sa == "--byte" and si + 1 < sub_args.length
+        si += 1
+        while si < sub_args.length and not (sub_args[si].starts_with "-")
+          if let Some(b) = sub_args[si].parse[i64]
+            bytes.push b
+          si += 1
+        continue
+      si += 1
+    rows = recordings.load_all (_resolve_root root_arg) keep_copies
+    known = audit.known_masks (not show_all)
+    if not bytes.is_empty
+      print (audit.detail rows bytes known)
+    elif lower_only
+      print (audit.lower rows known)
+    else
+      print (audit.summary rows known)
+    return 0
+
+  elif sub == "builtin-extras"
+    mut manual = false
+    mut keep_copies = false
+    mut root_arg: Option[Path] = None
+    mut si: i64 = 0
+    while si < sub_args.length
+      sa = sub_args[si]
+      if sa == "--manual"
+        manual = true
+      elif sa == "--keep-copies"
+        keep_copies = true
+      elif sa == "--root" and si + 1 < sub_args.length
+        root_arg = Some (Path sub_args[si + 1])
+        si += 2
+        continue
+      si += 1
+    rows = recordings.load_all (_resolve_root root_arg) keep_copies
+    if manual
+      print (extras.manual rows)
+    else
+      print (extras.builtins rows)
+    return 0
+
+  elif sub == "marks"
+    mut cap_p = ""
+    mut marks_p = ""
+    mut dump_pat: Option[String] = None
+    mut every: i64 = 3
+    mut si: i64 = 0
+    while si < sub_args.length
+      sa = sub_args[si]
+      if sa == "--dump" and si + 1 < sub_args.length
+        dump_pat = Some sub_args[si + 1]
+        si += 2
+        continue
+      elif sa == "--every" and si + 1 < sub_args.length
+        every = sub_args[si + 1].parse[i64] ?? 3
+        si += 2
+        continue
+      elif cap_p.is_empty
+        cap_p = sa
+      elif marks_p.is_empty
+        marks_p = sa
+      si += 1
+    if cap_p.is_empty or marks_p.is_empty
+      eprint "usage: imperial-probe marks <capture.json> <marks.jsonl> [--dump STR] [--every N]"
+      return 2
+    match marks.load (Path cap_p) (Path marks_p)
+      Err(why) ->
+        eprint why
+        return 1
+      Ok(pair) ->
+        frames = pair.0
+        ms = pair.1
+        if let Some(want) = dump_pat
+          print (marks.dump frames ms want every)
+        else
+          print (marks.summary frames ms)
+        return 0
+
+  elif sub == "judge"
+    mut minutes: u8 = trunc_u8 30
+    mut files: Array[Path] = []
+    mut si: i64 = 0
+    while si < sub_args.length
+      sa = sub_args[si]
+      if sa == "--minutes" and si + 1 < sub_args.length
+        minutes = trunc_u8 (sub_args[si + 1].parse[i64] ?? 30)
+        si += 2
+        continue
+      files.push (Path sa)
+      si += 1
+    mut all_ok = true
+    for fp in files
+      name = fp.file_name ?? ""
+      parts = name.split "-"
+      mut pid_opt: Option[u8] = None
+      if parts.length >= 2
+        if let Some(p) = parts[1].parse[i64]
+          pid_opt = Some (trunc_u8 p)
+      if pid_opt.is_none
+        eprint "${name}: not named auto-<program>-<started>.json"
+        all_ok = false
+        continue
+      pid = pid_opt.unwrap
+      out = rerun.judge name (rerun.measure (rerun.load_frames fp) pid) minutes None
+      tag = if out.ok then "ok   " else "CHECK"
+      print "${tag} ${out.note}"
+      all_ok = all_ok and out.ok
+    return if all_ok then 0 else 1
+
+  ## Live chair probes: connect to server & verify readiness
+  match _connect_live_client url user password
+    Err(e) ->
+      eprint "probe '$sub': $e"
+      return 1
+    Ok(cli) ->
+      match cli.snapshot ()
+        Err(e) ->
+          eprint "probe '$sub': failed to query ${url}/api/snapshot"
+          return 1
+        Ok(snap) ->
+          print "Connected to ${url} (connection=${snap.connection}, read_only=${snap.read_only}); probe '$sub' ready."
+          return 0
+
+def main -> i64
+  all_args = env.args ()
+  mut tail: Array[String] = []
+  if all_args.length > 1
+    tail = all_args[1:]
+  run_probe_cli tail
+
+exit main

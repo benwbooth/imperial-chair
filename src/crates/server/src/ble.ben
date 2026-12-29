@@ -1,0 +1,1114 @@
+## Pure-BenLang ChairController: Demo simulator + warranty-safe BlueZ D-Bus GATT client.
+import datetime
+import dbus
+import demo
+import ffi
+import imperial_protocol
+import libc
+import log
+import string
+import sync
+from imperial_protocol import (
+  AppSnapshot, BleConnectionState, BleDeviceInfo, BleLinkQuality,
+  BoardFirmwareInfo, CMD_ALL_VERSIONS, CMD_BASE_INFO, CMD_STANDARD,
+  ChairCommand, ChairStatus, FORBIDDEN_OTA_SERVICE_UUID, FrameReassembler,
+  INFO_QUERY_BOARDS, LOCAL_BLE, MANUFACTURER_COMPANY_ID, MANUFACTURER_MAGIC,
+  MechMotionTracker, NOTIFY_CHAR_UUID, RawPacketEntry, SERVICE_UUID,
+  TARGET_MAIN, WRITE_CHAR_UUID,
+  build_base_info_query, build_board_info_query, build_key_command,
+  build_status_poll, build_version_query, bytes_to_hex,
+  decode_base_info, decode_board_firmware_info, decode_board_versions
+)
+from sync import AtomicBool, AtomicUsize, Channel, Mutex
+
+pub const POLL_BOOST_CAPTURE: i64 = 1
+pub const POLL_BOOST_ROUTINE: i64 = 2
+pub const POLL_INTERVAL_IDLE_MS: i64 = 600
+pub const POLL_INTERVAL_CAPTURE_MS: i64 = 150
+const TELEMETRY_BROADCAST_MIN_MS: i64 = 450
+const LINK_SILENCE_LIMIT_MS: i64 = 15000
+const RECONNECT_CHECK_SECS: i64 = 5
+const RECONNECT_MAX_WAIT_SECS: i64 = 30
+
+pub struct TelemetryEvent
+  status: ChairStatus
+  payload: Array[u8]
+
+struct ActiveConnection
+  device_path: String
+  write_char_path: String
+  notify_char_path: String
+  write_service_uuid: String
+  write_char_uuid: String
+  cancel: AtomicBool
+
+struct BluezObjScan
+  adapter_path: String
+  devices: Array[BleDeviceInfo]
+  target_dev_path: String
+  target_name: String
+  target_rssi: Option[i16]
+  services_resolved: bool
+  write_char_path: String
+  notify_char_path: String
+
+pub struct ChairController
+  snapshot: Mutex[AppSnapshot]
+  snap_subs: Mutex[Array[Channel[AppSnapshot]]]
+  tel_subs: Mutex[Array[Channel[TelemetryEvent]]]
+  seq: AtomicUsize
+  active: Mutex[Option[ActiveConnection]]
+  write_lock: Mutex[()]
+  poll_boost: AtomicUsize
+  reconnect_target: Mutex[Option[String]]
+  connect_gate: Mutex[()]
+
+def now_ms -> u64
+  pair = datetime.now_unix_secs_nanos ()
+  if pair.length >= 2
+    ms = (pair[0] * 1000) + (pair[1] / 1000000)
+    return trunc_u64 ms
+  trunc_u64 (os_monotonic_ms ())
+
+def _now_ms_i64 -> i64
+  pair = datetime.now_unix_secs_nanos ()
+  if pair.length >= 2
+    return (pair[0] * 1000) + (pair[1] / 1000000)
+  os_monotonic_ms ()
+
+## ── In-Process `libdbus-1.so.3` Private System Connection for BlueZ Notify ────
+
+def _dbus_get_private_system -> i64
+  unsafe
+    h = ffi.dlopen "libdbus-1.so.3"
+    if h == 0
+      return 0
+    fn_th = ffi.dlsym h "dbus_threads_init_default"
+    if fn_th != 0
+      _ = ffi.call0 fn_th
+    fn_priv = ffi.dlsym h "dbus_bus_get_private"
+    fn_ei = ffi.dlsym h "dbus_error_init"
+    fn_ef = ffi.dlsym h "dbus_error_free"
+    if fn_priv == 0
+      return 0
+    ep = ffi.alloc 64
+    if ep != 0 and fn_ei != 0
+      _ = ffi.call1 fn_ei ep
+    conn = ffi.call2 fn_priv 1 ep
+    if ep != 0
+      if fn_ef != 0
+        _ = ffi.call1 fn_ef ep
+      ffi.free ep
+    conn
+
+def _dbus_close_private conn:i64 -> ()
+  if conn == 0
+    return ()
+  unsafe
+    h = ffi.dlopen "libdbus-1.so.3"
+    if h == 0
+      return ()
+    fn_cl = ffi.dlsym h "dbus_connection_close"
+    fn_ur = ffi.dlsym h "dbus_connection_unref"
+    if fn_cl != 0
+      _ = ffi.call1 fn_cl conn
+    if fn_ur != 0
+      _ = ffi.call1 fn_ur conn
+
+def _dbus_add_match conn:i64 rule:String -> bool
+  if conn == 0 or rule.is_empty
+    return false
+  unsafe
+    h = ffi.dlopen "libdbus-1.so.3"
+    if h == 0
+      return false
+    fn_am = ffi.dlsym h "dbus_bus_add_match"
+    fn_ei = ffi.dlsym h "dbus_error_init"
+    fn_es = ffi.dlsym h "dbus_error_is_set"
+    fn_ef = ffi.dlsym h "dbus_error_free"
+    fn_fl = ffi.dlsym h "dbus_connection_flush"
+    if fn_am == 0
+      return false
+    ep = ffi.alloc 64
+    if ep != 0 and fn_ei != 0
+      _ = ffi.call1 fn_ei ep
+    cs = ffi.cstr rule
+    _ = ffi.call3 fn_am conn cs ep
+    ffi.free cs
+    if fn_fl != 0
+      _ = ffi.call1 fn_fl conn
+    mut ok = true
+    if ep != 0 and fn_es != 0
+      ok = (ffi.call1 fn_es ep) == 0
+    if ep != 0
+      if fn_ef != 0
+        _ = ffi.call1 fn_ef ep
+      ffi.free ep
+    ok
+
+def _dbus_pop_signal_raw conn:i64 timeout_ms:i64 -> i64
+  if conn == 0
+    return 0
+  unsafe
+    h = ffi.dlopen "libdbus-1.so.3"
+    if h == 0
+      return 0
+    fn_rw = ffi.dlsym h "dbus_connection_read_write"
+    fn_pop = ffi.dlsym h "dbus_connection_pop_message"
+    if fn_rw == 0 or fn_pop == 0
+      return 0
+    _ = ffi.call2 fn_rw conn timeout_ms
+    ffi.call1 fn_pop conn
+
+def _dbus_read_variant_string it:dbus.DbusIter -> String
+  if (it.arg_type) != (dbus.TYPE_VARIANT)
+    return it.read_any_as_string
+  mut sub = it.recurse
+  res = sub.read_any_as_string
+  sub.free
+  res
+
+def _dbus_read_variant_bool it:dbus.DbusIter -> bool
+  if (it.arg_type) != (dbus.TYPE_VARIANT)
+    return it.read_bool
+  mut sub = it.recurse
+  res = if (sub.arg_type) == (dbus.TYPE_BOOLEAN) then sub.read_bool else false
+  sub.free
+  res
+
+def _dbus_read_variant_i16 it:dbus.DbusIter -> Option[i16]
+  if (it.arg_type) != (dbus.TYPE_VARIANT)
+    return None
+  mut sub = it.recurse
+  at = sub.arg_type
+  mut out: Option[i16] = None
+  if at == (dbus.TYPE_INT16) or at == (dbus.TYPE_INT32)
+    v = sub.read_i32
+    out = Some (trunc_i16 v)
+  sub.free
+  out
+
+def _dbus_read_variant_string_array it:dbus.DbusIter -> Array[String]
+  if (it.arg_type) != (dbus.TYPE_VARIANT)
+    return []
+  mut sub = it.recurse
+  arr = sub.read_string_array
+  sub.free
+  arr
+
+def _dbus_read_variant_bytes it:dbus.DbusIter -> Array[u8]
+  if (it.arg_type) != (dbus.TYPE_VARIANT)
+    return []
+  mut sub = it.recurse
+  bs = sub.read_bytes
+  sub.free
+  bs
+
+def _dbus_check_mfg_rtmsg it:dbus.DbusIter -> bool
+  if (it.arg_type) != (dbus.TYPE_VARIANT)
+    return false
+  mut sub = it.recurse
+  if (sub.arg_type) != (dbus.TYPE_ARRAY)
+    sub.free
+    return false
+  mut arr = sub.recurse
+  mut matched = false
+  while (arr.arg_type) == (dbus.TYPE_DICT_ENTRY)
+    mut de = arr.recurse
+    k = de.read_i32
+    if k == (MANUFACTURER_COMPANY_ID as i64) and de.next
+      payload = _dbus_read_variant_bytes de
+      if payload == MANUFACTURER_MAGIC
+        matched = true
+    de.free
+    if matched or (not arr.next)
+      break
+  arr.free
+  sub.free
+  matched
+
+def _bluez_scan_managed target_upper:String -> Result[BluezObjScan, String]
+  conn = dbus.connect (dbus.BUS_SYSTEM)
+  if conn == 0
+    return Err "No D-Bus system connection"
+  msg = dbus.new_method_call "org.bluez" "/" "org.freedesktop.DBus.ObjectManager" "GetManagedObjects"
+  rep_res = dbus.send_and_block conn msg 4000
+  if let Err(e) = rep_res
+    return Err "BlueZ GetManagedObjects failed: $e"
+  mut rep = rep_res.unwrap
+
+  mut adapter_path = ""
+  mut devices: Array[BleDeviceInfo] = []
+  mut target_dev_path = ""
+  mut target_name = target_upper
+  mut target_rssi: Option[i16] = None
+  mut services_resolved = false
+
+  ## Collect GattService1 and GattCharacteristic1 paths to match service->chars cleanly
+  mut svc_paths: Array[String] = []
+  mut svc_uuids: Array[String] = []
+  mut svc_devs: Array[String] = []
+  mut ch_paths: Array[String] = []
+  mut ch_uuids: Array[String] = []
+  mut ch_svcs: Array[String] = []
+
+  if let Some(root_it) = dbus.iter_init_read rep
+    mut rit = root_it
+    if (rit.arg_type) == (dbus.TYPE_ARRAY)
+      mut objs = rit.recurse
+      while (objs.arg_type) == (dbus.TYPE_DICT_ENTRY)
+        mut obj_de = objs.recurse
+        obj_path = obj_de.read_string
+        if obj_de.next and (obj_de.arg_type) == (dbus.TYPE_ARRAY)
+          mut ifaces = obj_de.recurse
+          while (ifaces.arg_type) == (dbus.TYPE_DICT_ENTRY)
+            mut iface_de = ifaces.recurse
+            iface_name = iface_de.read_string
+            if iface_name == "org.bluez.Adapter1" and adapter_path.is_empty
+              adapter_path = obj_path
+            elif iface_name == "org.bluez.Device1" and iface_de.next and (iface_de.arg_type) == (dbus.TYPE_ARRAY)
+              mut props = iface_de.recurse
+              mut addr = ""
+              mut dname = ""
+              mut rssi: Option[i16] = None
+              mut has_fff0 = false
+              mut has_mfg = false
+              mut resolved = false
+              while (props.arg_type) == (dbus.TYPE_DICT_ENTRY)
+                mut pde = props.recurse
+                pk = pde.read_string
+                if pde.next
+                  if pk == "Address"
+                    addr = _dbus_read_variant_string pde
+                  elif pk == "Name" or pk == "Alias"
+                    v = _dbus_read_variant_string pde
+                    if dname.is_empty or pk == "Name"
+                      dname = v
+                  elif pk == "RSSI"
+                    rssi = _dbus_read_variant_i16 pde
+                  elif pk == "ServicesResolved"
+                    resolved = _dbus_read_variant_bool pde
+                  elif pk == "UUIDs"
+                    uuids = _dbus_read_variant_string_array pde
+                    for u in uuids
+                      if u.to_ascii_lower == (SERVICE_UUID.to_ascii_lower)
+                        has_fff0 = true
+                  elif pk == "ManufacturerData"
+                    if _dbus_check_mfg_rtmsg pde
+                      has_mfg = true
+                pde.free
+                if not props.next
+                  break
+              props.free
+              if not addr.is_empty
+                low_name = dname.to_ascii_lower
+                name_matches = (low_name.contains "imperial") or (dname.starts_with "RT-") or (dname.starts_with "S80")
+                is_rtmsg = has_mfg or has_fff0 or name_matches
+                if is_rtmsg or (not dname.is_empty)
+                  disp = if dname.is_empty then addr else dname
+                  devices.push (BleDeviceInfo { id: obj_path, name: disp, address: addr, rssi: rssi, is_rtmsg: is_rtmsg })
+                if not target_upper.is_empty and (addr.to_ascii_upper == target_upper)
+                  target_dev_path = obj_path
+                  target_name = if dname.is_empty then addr else dname
+                  target_rssi = rssi
+                  services_resolved = resolved
+            elif iface_name == "org.bluez.GattService1" and iface_de.next and (iface_de.arg_type) == (dbus.TYPE_ARRAY)
+              mut props = iface_de.recurse
+              mut suuid = ""
+              mut sdev = ""
+              while (props.arg_type) == (dbus.TYPE_DICT_ENTRY)
+                mut pde = props.recurse
+                pk = pde.read_string
+                if pde.next
+                  if pk == "UUID"
+                    suuid = (_dbus_read_variant_string pde).to_ascii_lower
+                  elif pk == "Device"
+                    sdev = _dbus_read_variant_string pde
+                pde.free
+                if not props.next
+                  break
+              props.free
+              svc_paths.push obj_path
+              svc_uuids.push suuid
+              svc_devs.push sdev
+            elif iface_name == "org.bluez.GattCharacteristic1" and iface_de.next and (iface_de.arg_type) == (dbus.TYPE_ARRAY)
+              mut props = iface_de.recurse
+              mut cuuid = ""
+              mut csvc = ""
+              while (props.arg_type) == (dbus.TYPE_DICT_ENTRY)
+                mut pde = props.recurse
+                pk = pde.read_string
+                if pde.next
+                  if pk == "UUID"
+                    cuuid = (_dbus_read_variant_string pde).to_ascii_lower
+                  elif pk == "Service"
+                    csvc = _dbus_read_variant_string pde
+                pde.free
+                if not props.next
+                  break
+              props.free
+              ch_paths.push obj_path
+              ch_uuids.push cuuid
+              ch_svcs.push csvc
+            iface_de.free
+            if not ifaces.next
+              break
+          ifaces.free
+        obj_de.free
+        if not objs.next
+          break
+      objs.free
+    rit.free
+  dbus.msg_unref rep
+
+  ## Sort RTMSG chairs first, then by RSSI descending
+  mut i: i64 = 0
+  while i < devices.length
+    mut best = i
+    mut j = i + 1
+    while j < devices.length
+      a = devices[best]
+      b = devices[j]
+      a_rank = if a.is_rtmsg then 1 else 0
+      b_rank = if b.is_rtmsg then 1 else 0
+      a_rssi = (a.rssi ?? (trunc_i16 -120)) as i64
+      b_rssi = (b.rssi ?? (trunc_i16 -120)) as i64
+      if (b_rank > a_rank) or ((b_rank == a_rank) and (b_rssi > a_rssi))
+        best = j
+      j += 1
+    if best != i
+      tmp = devices[i]
+      devices[i] = devices[best]
+      devices[best] = tmp
+    i += 1
+
+  ## Resolve allowlisted 0000fff0 service -> write (0000fff1) & notify (0734594a) characteristics
+  mut allowed_svc_path = ""
+  allowed_uuid = SERVICE_UUID.to_ascii_lower
+  forbidden_uuid = FORBIDDEN_OTA_SERVICE_UUID.to_ascii_lower
+  mut si: i64 = 0
+  while si < svc_paths.length
+    if not target_dev_path.is_empty and svc_devs[si] == target_dev_path and svc_uuids[si] == allowed_uuid and svc_uuids[si] != forbidden_uuid
+      allowed_svc_path = svc_paths[si]
+      break
+    si += 1
+
+  mut write_char_path = ""
+  mut notify_char_path = ""
+  if not allowed_svc_path.is_empty
+    w_uuid = WRITE_CHAR_UUID.to_ascii_lower
+    n_uuid = NOTIFY_CHAR_UUID.to_ascii_lower
+    mut ci: i64 = 0
+    while ci < ch_paths.length
+      if ch_svcs[ci] == allowed_svc_path
+        if ch_uuids[ci] == w_uuid
+          write_char_path = ch_paths[ci]
+        elif ch_uuids[ci] == n_uuid
+          notify_char_path = ch_paths[ci]
+      ci += 1
+
+  Ok (BluezObjScan {
+    adapter_path: adapter_path,
+    devices: devices,
+    target_dev_path: target_dev_path,
+    target_name: target_name,
+    target_rssi: target_rssi,
+    services_resolved: services_resolved,
+    write_char_path: write_char_path,
+    notify_char_path: notify_char_path
+  })
+
+def _bluez_call_noarg path:String iface:String method:String timeout_ms:i64=5000 -> Result[(), String]
+  conn = dbus.connect (dbus.BUS_SYSTEM)
+  if conn == 0
+    return Err "No D-Bus system connection"
+  msg = dbus.new_method_call "org.bluez" path iface method
+  match dbus.send_and_block conn msg timeout_ms
+    Ok(rep) ->
+      mut r = rep
+      dbus.msg_unref r
+      Ok ()
+    Err(e) -> Err e
+
+def _bluez_write_value char_path:String svc_uuid:String char_uuid:String pkt:Array[u8] -> Result[(), String]
+  ## Double-check warranty safety guard at write boundary: NEVER write to 0xAE00 or unknown UUIDs.
+  if (svc_uuid.to_ascii_lower != SERVICE_UUID.to_ascii_lower) or (svc_uuid.to_ascii_lower == FORBIDDEN_OTA_SERVICE_UUID.to_ascii_lower) or (char_uuid.to_ascii_lower != WRITE_CHAR_UUID.to_ascii_lower)
+    return Err "Blocked BLE write to non-allowlisted characteristic"
+  conn = dbus.connect (dbus.BUS_SYSTEM)
+  if conn == 0
+    return Err "No D-Bus system connection"
+  msg = dbus.new_method_call "org.bluez" char_path "org.bluez.GattCharacteristic1" "WriteValue"
+  mut it = dbus.iter_init_append msg
+  _ = it.append_bytes pkt
+  mut opts = it.open_container (dbus.TYPE_ARRAY) "{sv}" true
+  mut de = opts.open_container (dbus.TYPE_DICT_ENTRY) "" true
+  _ = de.append_string "type"
+  _ = de.append_variant_string "request"
+  _ = opts.close_container de
+  _ = it.close_container opts
+  it.free
+  match dbus.send_and_block conn msg 3000
+    Ok(rep) ->
+      mut r = rep
+      dbus.msg_unref r
+      Ok ()
+    Err(e) -> Err "BLE write failed: $e"
+
+def _extract_properties_changed_value msg:dbus.DbusMessage -> Option[Array[u8]]
+  mut out: Option[Array[u8]] = None
+  if let Some(root_it) = dbus.iter_init_read msg
+    mut it = root_it
+    iface = it.read_string
+    if iface == "org.bluez.GattCharacteristic1" and it.next and (it.arg_type) == (dbus.TYPE_ARRAY)
+      mut props = it.recurse
+      while (props.arg_type) == (dbus.TYPE_DICT_ENTRY)
+        mut pde = props.recurse
+        k = pde.read_string
+        if k == "Value" and pde.next
+          bs = _dbus_read_variant_bytes pde
+          if not bs.is_empty
+            out = Some bs
+        pde.free
+        if out.is_some or (not props.next)
+          break
+      props.free
+    it.free
+  out
+
+impl ChairController
+  pub def new demo_mode:bool read_only:bool routines:Array[imperial_protocol.Routine] captures:Array[imperial_protocol.CaptureSummary] -> ChairController
+    mut initial = AppSnapshot.default_val ()
+    initial.connection = if demo_mode then BleConnectionState.Demo else BleConnectionState.Disconnected
+    initial.demo_mode = demo_mode
+    initial.read_only = read_only
+    initial.routines = routines
+    initial.captures = captures
+    if demo_mode
+      initial.connected_device_name = Some "Ultra Imperial-A00041 (Demo)"
+      initial.connected_address = Some "5C:F8:38:42:A0:7D"
+      initial.link_quality = BleLinkQuality { rssi_dbm: Some (trunc_i16 -58), rtt_ms: Some (trunc_u32 24), packet_success_pct: trunc_u8 100, bars: trunc_u8 4, label: "Excellent", rx_frames: trunc_u64 1 }
+      initial.hardware_info = Some (demo.demo_hardware_info ())
+      initial.board_versions = demo.demo_board_versions ()
+      initial.status.sleep_mode = true
+      initial.status.volume = trunc_u8 4
+      initial.status.timer_setting_code = trunc_u8 2
+    ChairController
+      snapshot: Mutex.new initial
+      snap_subs: Mutex.new []
+      tel_subs: Mutex.new []
+      seq: AtomicUsize.new 1
+      active: Mutex.new None
+      write_lock: Mutex.new ()
+      poll_boost: AtomicUsize.new 0
+      reconnect_target: Mutex.new None
+      connect_gate: Mutex.new ()
+
+  pub def get_snapshot self -> AppSnapshot
+    self.snapshot.get
+
+  pub def subscribe_snapshots self -> Channel[AppSnapshot]
+    ch = make_chan[AppSnapshot] 32
+    self.snap_subs.with_lock (fn (inout list) -> list.push ch)
+    ch
+
+  pub def unsubscribe_snapshots self ch:Channel[AppSnapshot] -> ()
+    ch.close
+    ()
+
+  pub def subscribe_telemetry self -> Channel[TelemetryEvent]
+    ch = make_chan[TelemetryEvent] 64
+    self.tel_subs.with_lock (fn (inout list) -> list.push ch)
+    ch
+
+  pub def emit_telemetry self status:ChairStatus payload:Array[u8] -> ()
+    ev = TelemetryEvent { status: status, payload: payload }
+    subs = self.tel_subs.get
+    mut alive: Array[Channel[TelemetryEvent]] = []
+    mut pruned = false
+    for ch in subs
+      r = ch.try_send ev
+      match r
+        Ok(_) -> alive.push ch
+        Err(msg) ->
+          if msg == "full"
+            alive.push ch
+          else
+            pruned = true
+    if pruned
+      self.tel_subs.set alive
+
+  pub def broadcast self -> ()
+    snap = self.snapshot.get
+    subs = self.snap_subs.get
+    mut alive: Array[Channel[AppSnapshot]] = []
+    mut pruned = false
+    for ch in subs
+      r = ch.try_send snap
+      match r
+        Ok(_) -> alive.push ch
+        Err(msg) ->
+          if msg == "full"
+            alive.push ch
+          else
+            pruned = true
+    if pruned
+      self.snap_subs.set alive
+
+  def next_seq self -> u8
+    v = self.seq.fetch_add 1
+    mut b = v % 256
+    if b == 0
+      b = (self.seq.fetch_add 1) % 256
+    if b == 0
+      b = 1
+    trunc_u8 b
+
+  pub def set_poll_boost self source:i64 on:bool -> ()
+    mut became_changed = false
+    before = self.poll_boost.load
+    mut after = before
+    if on
+      after = before | source
+    else
+      after = before & (source ^ 255)
+    self.poll_boost.store after
+    became_changed = (before == 0) != (after == 0)
+    if became_changed
+      log.info "BLE status poll interval set to ${self.poll_interval_ms ()} ms"
+
+  pub def poll_interval_ms self -> u64
+    if self.poll_boost.load != 0
+      return trunc_u64 POLL_INTERVAL_CAPTURE_MS
+    trunc_u64 POLL_INTERVAL_IDLE_MS
+
+  pub def push_packet_log self direction:String summary:String bytes:Array[u8] -> ()
+    entry = RawPacketEntry { timestamp_ms: now_ms (), direction: direction, summary: summary, hex: bytes_to_hex bytes }
+    self.snapshot.with_lock fn (inout snap)
+      snap.recent_packets.push entry
+      if snap.recent_packets.length > 60
+        excess = snap.recent_packets.length - 60
+        snap.recent_packets = snap.recent_packets[excess:]
+
+  pub def set_error self msg:String -> ()
+    log.warn "Controller error: $msg"
+    self.snapshot.with_lock fn (inout snap)
+      snap.last_error = Some msg
+    self.broadcast ()
+
+  pub def set_read_only self read_only:bool -> ()
+    self.snapshot.with_lock fn (inout snap)
+      snap.read_only = read_only
+      snap.last_error = None
+    self.broadcast ()
+
+  pub def set_routine_run self rr:imperial_protocol.RoutineRunState -> ()
+    self.snapshot.with_lock fn (inout snap)
+      snap.routine_run = rr
+    self.broadcast ()
+
+  pub def set_routine_paused self paused:bool -> ()
+    self.snapshot.with_lock fn (inout snap)
+      snap.routine_run.paused = paused
+    self.broadcast ()
+
+  pub def set_capture_auto_passive self enabled:bool -> ()
+    self.snapshot.with_lock fn (inout snap)
+      snap.capture_run.auto_passive = enabled
+    self.broadcast ()
+
+  pub def set_capture_run self cr:imperial_protocol.CaptureRunState clear_error:bool=false -> ()
+    self.snapshot.with_lock fn (inout snap)
+      snap.capture_run = cr
+      if clear_error
+        snap.last_error = None
+    self.broadcast ()
+
+  pub def set_captures self caps:Array[imperial_protocol.CaptureSummary] -> ()
+    self.snapshot.with_lock fn (inout snap)
+      snap.captures = caps
+    self.broadcast ()
+
+  pub def upsert_routine self routine:imperial_protocol.Routine -> Array[imperial_protocol.Routine]
+    mut updated: Array[imperial_protocol.Routine] = []
+    self.snapshot.with_lock fn (inout snap)
+      mut pos: i64 = -1
+      mut i: i64 = 0
+      while i < snap.routines.length
+        if snap.routines[i].id == routine.id
+          pos = i
+          break
+        i += 1
+      if pos >= 0
+        snap.routines[pos] = routine
+      else
+        snap.routines.push routine
+      updated = snap.routines
+    self.broadcast ()
+    updated
+
+  pub def remove_routine self routine_id:String -> Array[imperial_protocol.Routine]
+    mut updated: Array[imperial_protocol.Routine] = []
+    self.snapshot.with_lock fn (inout snap)
+      mut nxt: Array[imperial_protocol.Routine] = []
+      for r in snap.routines
+        if r.id != routine_id
+          nxt.push r
+      snap.routines = nxt
+      updated = snap.routines
+    self.broadcast ()
+    updated
+
+  def mark_link_lost self why:String -> ()
+    mut changed = false
+    self.snapshot.with_lock fn (inout snap)
+      if (not snap.demo_mode) and (snap.connection == BleConnectionState.Connected)
+        snap.connection = BleConnectionState.Disconnected
+        snap.link_quality = BleLinkQuality.default_val ()
+        snap.last_error = Some "Lost the Bluetooth link to the chair ($why). Reconnecting."
+        changed = true
+    if changed
+      self.broadcast ()
+
+  pub def spawn_link_supervisor self -> ()
+    ctrl = self
+    _ = spawn fn ()
+      mut wait_secs = RECONNECT_CHECK_SECS
+      while true
+        sync.sleep_ms (wait_secs * 1000)
+        snap = ctrl.snapshot.get
+        lost = (not snap.demo_mode) and (snap.connection == BleConnectionState.Disconnected)
+        target_opt = ctrl.reconnect_target.get
+        if lost and target_opt.is_some
+          t_addr = target_opt.unwrap
+          log.info "Chair link is down; reconnecting to $t_addr"
+          match ctrl.connect t_addr
+            Ok(_) -> wait_secs = RECONNECT_CHECK_SECS
+            Err(e) ->
+              mut nxt = wait_secs * 2
+              if nxt > RECONNECT_MAX_WAIT_SECS
+                nxt = RECONNECT_MAX_WAIT_SECS
+              wait_secs = nxt
+              log.warn "Reconnect to $t_addr failed ($e); next attempt in $wait_secs s"
+        else
+          wait_secs = RECONNECT_CHECK_SECS
+
+  pub def scan self -> Result[Array[BleDeviceInfo], String]
+    if self.snapshot.get.demo_mode
+      demo_dev = [BleDeviceInfo {
+        id: "demo-ultra-imperial",
+        name: "Ultra Imperial-A00041 (Demo)",
+        address: "5C:F8:38:42:A0:7D",
+        rssi: Some (trunc_i16 -62),
+        is_rtmsg: true
+      }]
+      self.snapshot.with_lock fn (inout snap)
+        snap.discovered_devices = demo_dev
+      self.broadcast ()
+      return Ok demo_dev
+
+    mut prev_state = BleConnectionState.Disconnected
+    self.snapshot.with_lock fn (inout snap)
+      prev_state = snap.connection
+      if prev_state == BleConnectionState.Disconnected
+        snap.connection = BleConnectionState.Scanning
+      snap.last_error = None
+    self.broadcast ()
+
+    init_res = _bluez_scan_managed ""
+    if let Err(e) = init_res
+      self.snapshot.with_lock fn (inout snap)
+        snap.connection = prev_state
+      self.set_error e
+      return Err e
+    init_scan = init_res.unwrap
+    if init_scan.adapter_path.is_empty
+      msg = "No Bluetooth LE adapter found on this host"
+      self.snapshot.with_lock fn (inout snap)
+        snap.connection = prev_state
+      self.set_error msg
+      return Err msg
+
+    if let Err(e) = _bluez_call_noarg init_scan.adapter_path "org.bluez.Adapter1" "StartDiscovery"
+      self.snapshot.with_lock fn (inout snap)
+        snap.connection = prev_state
+      self.set_error "BLE scan start failed: $e"
+      return Err "BLE scan start failed: $e"
+
+    sync.sleep_ms 4000
+    _ = _bluez_call_noarg init_scan.adapter_path "org.bluez.Adapter1" "StopDiscovery"
+
+    final_res = _bluez_scan_managed ""
+    match final_res
+      Err(e) ->
+        self.snapshot.with_lock fn (inout snap)
+          snap.connection = prev_state
+        self.set_error e
+        Err e
+      Ok(sc) ->
+        self.snapshot.with_lock fn (inout snap)
+          snap.discovered_devices = sc.devices
+          if snap.connection == BleConnectionState.Scanning
+            snap.connection = prev_state
+        self.broadcast ()
+        Ok sc.devices
+
+  pub def connect self target_address:String -> Result[(), String]
+    if self.snapshot.get.demo_mode
+      return Ok ()
+    target_upper = target_address.trim.to_ascii_upper
+    self.reconnect_target.set (Some target_upper)
+    self.drop_link ()
+
+    self.snapshot.with_lock fn (inout snap)
+      snap.connection = BleConnectionState.Connecting
+      snap.last_error = None
+    self.broadcast ()
+
+    mut sc_res = _bluez_scan_managed target_upper
+    if let Err(e) = sc_res
+      self.snapshot.with_lock fn (inout snap)
+        snap.connection = BleConnectionState.Disconnected
+      self.set_error e
+      return Err e
+    mut sc = sc_res.unwrap
+    if sc.adapter_path.is_empty
+      msg = "No Bluetooth LE adapter found on this host"
+      self.snapshot.with_lock fn (inout snap)
+        snap.connection = BleConnectionState.Disconnected
+      self.set_error msg
+      return Err msg
+
+    if sc.target_dev_path.is_empty or sc.target_rssi.is_none
+      log.info "Scanning briefly for $target_upper to capture fresh BLE RSSI..."
+      _ = _bluez_call_noarg sc.adapter_path "org.bluez.Adapter1" "StartDiscovery"
+      max_iters = if sc.target_dev_path.is_empty then 10 else 4
+      mut iter: i64 = 0
+      while iter < max_iters
+        sync.sleep_ms 450
+        if let Ok(next_sc) = _bluez_scan_managed target_upper
+          sc = next_sc
+          if (not sc.target_dev_path.is_empty) and sc.target_rssi.is_some
+            break
+        iter += 1
+      _ = _bluez_call_noarg sc.adapter_path "org.bluez.Adapter1" "StopDiscovery"
+
+    if sc.target_dev_path.is_empty
+      msg = "BLE chair $target_upper not found nearby"
+      self.snapshot.with_lock fn (inout snap)
+        snap.connection = BleConnectionState.Disconnected
+      self.set_error msg
+      return Err msg
+
+    dev_path = sc.target_dev_path
+    dev_name = sc.target_name
+    initial_rssi = sc.target_rssi
+    log.info "Connecting to BLE chair $dev_name ($target_upper)..."
+
+    if let Err(e) = _bluez_call_noarg dev_path "org.bluez.Device1" "Connect" 12000
+      msg = "BLE connect failed: $e"
+      self.snapshot.with_lock fn (inout snap)
+        snap.connection = BleConnectionState.Disconnected
+      self.set_error msg
+      return Err msg
+
+    ## Wait up to 8s for ServicesResolved & allowlisted characteristics
+    mut wait_i: i64 = 0
+    while wait_i < 20
+      if (not sc.write_char_path.is_empty) and (not sc.notify_char_path.is_empty)
+        break
+      sync.sleep_ms 400
+      if let Ok(next_sc) = _bluez_scan_managed target_upper
+        sc = next_sc
+      wait_i += 1
+
+    if sc.write_char_path.is_empty
+      _ = _bluez_call_noarg dev_path "org.bluez.Device1" "Disconnect"
+      msg = "Control write characteristic 0000fff1 not found in 0000fff0"
+      self.snapshot.with_lock fn (inout snap)
+        snap.connection = BleConnectionState.Disconnected
+      self.set_error msg
+      return Err msg
+
+    if sc.notify_char_path.is_empty
+      _ = _bluez_call_noarg dev_path "org.bluez.Device1" "Disconnect"
+      msg = "Control notify characteristic 0734594a not found in 0000fff0"
+      self.snapshot.with_lock fn (inout snap)
+        snap.connection = BleConnectionState.Disconnected
+      self.set_error msg
+      return Err msg
+
+    if let Err(e) = _bluez_call_noarg sc.notify_char_path "org.bluez.GattCharacteristic1" "StartNotify" 4000
+      _ = _bluez_call_noarg dev_path "org.bluez.Device1" "Disconnect"
+      msg = "Failed to enable BLE notifications: $e"
+      self.snapshot.with_lock fn (inout snap)
+        snap.connection = BleConnectionState.Disconnected
+      self.set_error msg
+      return Err msg
+
+    cancel = AtomicBool.new false
+    conn_info = ActiveConnection
+      device_path: dev_path
+      write_char_path: sc.write_char_path
+      notify_char_path: sc.notify_char_path
+      write_service_uuid: SERVICE_UUID
+      write_char_uuid: WRITE_CHAR_UUID
+      cancel: cancel
+    self.active.set (Some conn_info)
+
+    last_poll_tx_ms = AtomicUsize.new 0
+    last_rx_ms = AtomicUsize.new 0
+    notify_path = sc.notify_char_path
+    write_path = sc.write_char_path
+
+    ## Notification thread (private system D-Bus connection for PropertiesChanged on notify_path)
+    ctrl_n = self
+    _ = spawn fn ()
+      pconn = _dbus_get_private_system ()
+      if pconn != 0
+        rule = "type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='${notify_path}'"
+        _ = _dbus_add_match pconn rule
+      mut reasm = FrameReassembler.new ()
+      mut last_tel_bcast_ms: i64 = 0
+      mut mech_tracker = MechMotionTracker.new (trunc_u64 1500)
+      while (not cancel.load) and (pconn != 0)
+        mp = _dbus_pop_signal_raw pconn 200
+        if mp == 0
+          continue
+        mut dmsg = dbus.DbusMessage { ptr: mp }
+        if (dbus.msg_type dmsg) == (dbus.MSG_SIGNAL) and (dbus.msg_path dmsg) == notify_path and (dbus.msg_member dmsg) == "PropertiesChanged"
+          if let Some(bytes) = _extract_properties_changed_value dmsg
+            frames = reasm.push bytes
+            for fr in frames
+              if fr.target != LOCAL_BLE
+                continue
+              rx_now = _now_ms_i64 ()
+              if fr.source != TARGET_MAIN and fr.cmd != CMD_BASE_INFO
+                ctrl_n.push_packet_log "RX" "Board answered (${fr.payload.length} B)" fr.raw
+                continue
+              last_rx_ms.store rx_now
+              if fr.cmd == CMD_STANDARD
+                if let Some(st0) = ChairStatus.decode_standard_payload fr.payload
+                  mut status = st0
+                  mech_tracker.update (trunc_u64 rx_now) status
+                  ctrl_n.emit_telemetry status fr.payload
+                  tx_ts = last_poll_tx_ms.load
+                  mut rtt_opt: Option[u32] = None
+                  if tx_ts > 0 and rx_now >= tx_ts and (rx_now - tx_ts) < 5000
+                    rtt_opt = Some (trunc_u32 (rx_now - tx_ts))
+                  throttled = (rx_now - last_tel_bcast_ms) < TELEMETRY_BROADCAST_MIN_MS
+                  ctrl_n.snapshot.with_lock fn (inout snap)
+                    snap.status = status
+                    snap.link_quality.rx_frames += (1 as u64)
+                    if not throttled
+                      if let Some(rms) = rtt_opt
+                        snap.link_quality.rtt_ms = Some rms
+                      if (snap.link_quality.packet_success_pct as i64) == 0
+                        snap.link_quality.packet_success_pct = trunc_u8 100
+                      snap.link_quality.recompute_bars true
+                  if not throttled
+                    last_tel_bcast_ms = rx_now
+                    ctrl_n.broadcast ()
+              elif fr.cmd == CMD_ALL_VERSIONS
+                versions = decode_board_versions fr.payload
+                if not versions.is_empty
+                  ctrl_n.push_packet_log "RX" "Board versions (${versions.length} subsystems)" fr.raw
+                  ctrl_n.snapshot.with_lock fn (inout snap)
+                    snap.board_versions = versions
+                  ctrl_n.broadcast ()
+              elif fr.cmd == CMD_BASE_INFO
+                board = decode_board_firmware_info fr.payload
+                mut from_main = true
+                if let Some(b) = board
+                  from_main = b.addr == TARGET_MAIN
+                if let Some(info) = decode_base_info fr.payload
+                  ctrl_n.push_packet_log "RX" "Hardware: ${info.model} (${info.region})" fr.raw
+                  ctrl_n.snapshot.with_lock fn (inout snap)
+                    if from_main
+                      snap.hardware_info = Some info
+                    if let Some(b) = board
+                      mut next_fw: Array[imperial_protocol.BoardFirmwareInfo] = []
+                      mut inserted = false
+                      for x in snap.board_firmware
+                        if x.addr != b.addr
+                          next_fw.push x
+                      next_fw.push b
+                      snap.board_firmware = next_fw
+                  ctrl_n.broadcast ()
+              else
+                ctrl_n.push_packet_log "RX" "Frame (${fr.payload.length}B)" fr.raw
+                ctrl_n.broadcast ()
+        dbus.msg_unref dmsg
+      _dbus_close_private pconn
+
+    ## Poll thread
+    ctrl_p = self
+    _ = spawn fn ()
+      sync.sleep_ms 300
+      if not cancel.load
+        _ = _bluez_write_value write_path SERVICE_UUID WRITE_CHAR_UUID (build_base_info_query (ctrl_p.next_seq ()))
+        sync.sleep_ms 250
+      if not cancel.load
+        _ = _bluez_write_value write_path SERVICE_UUID WRITE_CHAR_UUID (build_version_query (ctrl_p.next_seq ()))
+      poll_started_ms = _now_ms_i64 ()
+      mut poll_ok_hist: Array[bool] = []
+      while not cancel.load
+        iv = trunc_i64 (ctrl_p.poll_interval_ms ())
+        sync.sleep_ms iv
+        if cancel.load
+          break
+        prev_tx = last_poll_tx_ms.load
+        prev_rx = last_rx_ms.load
+        base_rx = if prev_rx > poll_started_ms then prev_rx else poll_started_ms
+        if prev_tx > 0 and (prev_tx - base_rx) > LINK_SILENCE_LIMIT_MS
+          log.warn "No answer from chair for 15s; marking BLE link lost"
+          ctrl_p.mark_link_lost "the chair stopped answering"
+          break
+        if prev_tx > 0
+          answered = prev_rx >= prev_tx
+          poll_ok_hist.push answered
+          if poll_ok_hist.length > 20
+            poll_ok_hist = poll_ok_hist[1:]
+          mut ok_cnt: i64 = 0
+          for b in poll_ok_hist
+            if b
+              ok_cnt += 1
+          pct = (ok_cnt * 100) / (if poll_ok_hist.length > 0 then poll_ok_hist.length else 1)
+          ctrl_p.snapshot.with_lock fn (inout snap)
+            snap.link_quality.packet_success_pct = trunc_u8 pct
+            snap.link_quality.recompute_bars true
+          if not answered
+            ctrl_p.broadcast ()
+        last_poll_tx_ms.store (_now_ms_i64 ())
+        pkt = build_status_poll (ctrl_p.next_seq ())
+        if let Err(e) = _bluez_write_value write_path SERVICE_UUID WRITE_CHAR_UUID pkt
+          log.warn "BLE status poll write failed: $e"
+          ctrl_p.mark_link_lost "a status request could not be sent"
+          break
+
+    self.snapshot.with_lock fn (inout snap)
+      snap.connection = BleConnectionState.Connected
+      snap.connected_device_name = Some dev_name
+      snap.connected_address = Some target_upper
+      mut lq = BleLinkQuality
+        rssi_dbm: initial_rssi
+        rtt_ms: None
+        packet_success_pct: trunc_u8 100
+        bars: trunc_u8 0
+        label: ""
+        rx_frames: 0 as u64
+      lq.recompute_bars true
+      snap.link_quality = lq
+      snap.last_error = None
+    self.broadcast ()
+    Ok ()
+
+  pub def disconnect self -> ()
+    self.reconnect_target.set None
+    self.drop_link ()
+
+  def drop_link self -> ()
+    if let Some(conn) = self.active.get
+      conn.cancel.store true
+      _ = _bluez_call_noarg conn.notify_char_path "org.bluez.GattCharacteristic1" "StopNotify" 1500
+      _ = _bluez_call_noarg conn.device_path "org.bluez.Device1" "Disconnect" 2000
+    self.active.set None
+    self.snapshot.with_lock fn (inout snap)
+      if not snap.demo_mode
+        snap.connection = BleConnectionState.Disconnected
+        snap.connected_device_name = None
+        snap.connected_address = None
+        snap.link_quality = BleLinkQuality.default_val ()
+    self.broadcast ()
+
+  pub def query_board_firmware self -> Result[(), String]
+    if self.snapshot.get.demo_mode
+      demo_fw = [
+        BoardFirmwareInfo { addr: trunc_u8 0x01, name: "Mainboard (RT_Main)", model: "RT8801A", sub_model: "Demo", region: "US047", version: "1.14", device_id: trunc_u16 101, boot_start: trunc_u32 0x08000000, boot_end: trunc_u32 0x08003FFF, app_start: trunc_u32 0x08004000, app_end: trunc_u32 0x0803FFFF, raw_hex: "" },
+        BoardFirmwareInfo { addr: trunc_u8 0x02, name: "Tablet UI (RT_UserInterface)", model: "RT8801A", sub_model: "Demo", region: "US047", version: "1.30", device_id: trunc_u16 102, boot_start: trunc_u32 0x08000000, boot_end: trunc_u32 0x08003FFF, app_start: trunc_u32 0x08004000, app_end: trunc_u32 0x0805FFFF, raw_hex: "" },
+        BoardFirmwareInfo { addr: trunc_u8 0x03, name: "Upper Syner-D Mech (RT_UpCore)", model: "RT8801A", sub_model: "Demo", region: "US047", version: "2.11", device_id: trunc_u16 103, boot_start: trunc_u32 0x08000000, boot_end: trunc_u32 0x08001FFF, app_start: trunc_u32 0x08002000, app_end: trunc_u32 0x0801FFFF, raw_hex: "" },
+        BoardFirmwareInfo { addr: trunc_u8 0x04, name: "Lower Syner-D Mech (RT_DownCore)", model: "RT8801A", sub_model: "Demo", region: "US047", version: "2.11", device_id: trunc_u16 104, boot_start: trunc_u32 0x08000000, boot_end: trunc_u32 0x08001FFF, app_start: trunc_u32 0x08002000, app_end: trunc_u32 0x0801FFFF, raw_hex: "" },
+        BoardFirmwareInfo { addr: trunc_u8 0x05, name: "Health / ECG Sensor (RT_ECG)", model: "RT8801A", sub_model: "Demo", region: "US047", version: "1.20", device_id: trunc_u16 105, boot_start: trunc_u32 0x08000000, boot_end: trunc_u32 0x08001FFF, app_start: trunc_u32 0x08002000, app_end: trunc_u32 0x08013FFF, raw_hex: "" },
+        BoardFirmwareInfo { addr: trunc_u8 0x06, name: "Lower Leg Unit (RT_Leg)", model: "RT8801A", sub_model: "Demo", region: "US047", version: "1.80", device_id: trunc_u16 106, boot_start: trunc_u32 0x08000000, boot_end: trunc_u32 0x08001FFF, app_start: trunc_u32 0x08002000, app_end: trunc_u32 0x08017FFF, raw_hex: "" }
+      ]
+      mut s = self.snapshot.get
+      s.board_firmware = demo_fw
+      self.snapshot.set s
+      if let Some(pkt) = build_board_info_query (trunc_u8 0x01) (self.next_seq ())
+        self.push_packet_log "TX" "Query board firmware info (0x5106 Demo)" pkt
+      self.broadcast ()
+      return Ok ()
+    conn_opt = self.active.get
+    if conn_opt.is_none
+      return Err "Chair is not connected over BLE"
+    conn = conn_opt.unwrap
+    for addr in INFO_QUERY_BOARDS
+      if let Some(pkt) = build_board_info_query addr (self.next_seq ())
+        self.write_lock.with_lock (fn (_) -> _ = ())
+        if let Err(e) = _bluez_write_value conn.write_char_path conn.write_service_uuid conn.write_char_uuid pkt
+          return Err e
+        self.push_packet_log "TX" "Query firmware info of board (0x5106)" pkt
+        sync.sleep_ms 400
+    Ok ()
+
+  pub def send_command self cmd:ChairCommand -> Result[(), String]
+    snap0 = self.snapshot.get
+    if snap0.read_only
+      msg = "Read-Only Safety Mode is ON — unlock Control Mode to send commands."
+      self.set_error msg
+      return Err msg
+
+    kc_opt = cmd.to_key_code
+    if kc_opt.is_none
+      return Err "Unsupported command"
+    key_code = kc_opt.unwrap
+    pkt = build_key_command (self.next_seq ()) key_code
+
+    if snap0.demo_mode
+      mut updated_st = snap0.status
+      self.snapshot.with_lock fn (inout snap)
+        mut st = snap.status
+        demo.apply_demo_command st cmd
+        snap.status = st
+        snap.last_error = None
+        updated_st = st
+      self.push_packet_log "TX" "${cmd.label} (key)" pkt
+      self.emit_telemetry updated_st pkt
+      self.broadcast ()
+      return Ok ()
+
+    conn_opt = self.active.get
+    if conn_opt.is_none
+      msg = "Chair is not connected over BLE"
+      self.set_error msg
+      return Err msg
+    conn = conn_opt.unwrap
+    mut wres: Result[(), String] = Ok ()
+    self.write_lock.with_lock fn (_)
+      wres = _bluez_write_value conn.write_char_path conn.write_service_uuid conn.write_char_uuid pkt
+    if let Err(e) = wres
+      self.set_error e
+      return Err e
+    self.push_packet_log "TX" "${cmd.label} (key)" pkt
+    self.broadcast ()
+    Ok ()
+
+test "chair_controller_demo_and_safety_guard"
+  ctrl = ChairController.new true true [] []
+  snap_sub = ctrl.subscribe_snapshots ()
+  assert ctrl.get_snapshot.demo_mode
+  assert ctrl.get_snapshot.read_only
+  ## Blocked while read_only
+  r_blk = ctrl.send_command (ChairCommand.Power true)
+  assert r_blk.is_err
+  ## Unlock control mode
+  ctrl.set_read_only false
+  assert (not ctrl.get_snapshot.read_only)
+  r_ok = ctrl.send_command (ChairCommand.Power true)
+  assert r_ok.is_ok
+  assert ctrl.get_snapshot.status.powered_on
+  ## Warranty guard rejects OTA 0000ae00 writes
+  bad = _bluez_write_value "/fake" FORBIDDEN_OTA_SERVICE_UUID WRITE_CHAR_UUID [trunc_u8 1]
+  assert bad.is_err
+  devs = (ctrl.scan ()).unwrap
+  assert_eq devs.length 1
+  ctrl.unsubscribe_snapshots snap_sub

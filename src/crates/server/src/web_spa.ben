@@ -1,0 +1,1215 @@
+## Pure-BenLang asset resolver & SPA HTML generator matching `crates/web/style.css` & views 1:1.
+import ffi
+import fs
+import imperial_protocol
+import json
+from imperial_protocol import ULTRA_IMPERIAL_AUTO_PROGRAMS, default_starter_routines
+
+pub def read_binary_file path:String -> Option[Array[u8]]
+  if not (fs.path_exists path)
+    return None
+  mut out: Array[u8] = []
+  mut ok = false
+  unsafe
+    h = ffi.dlopen ""
+    fn_fopen = ffi.dlsym h "fopen"
+    fn_fseek = ffi.dlsym h "fseek"
+    fn_ftell = ffi.dlsym h "ftell"
+    fn_fread = ffi.dlsym h "fread"
+    fn_fclose = ffi.dlsym h "fclose"
+    if fn_fopen != 0 and fn_fseek != 0 and fn_ftell != 0 and fn_fread != 0 and fn_fclose != 0
+      cp = ffi.cstr path
+      cm = ffi.cstr "rb"
+      fp = ffi.call2 fn_fopen cp cm
+      ffi.free cp
+      ffi.free cm
+      if fp != 0
+        _ = ffi.call3 fn_fseek fp 0 2
+        sz = ffi.call1 fn_ftell fp
+        _ = ffi.call3 fn_fseek fp 0 0
+        if sz > 0 and sz < 8388608
+          buf = ffi.alloc sz
+          if buf != 0
+            got = ffi.call4 fn_fread buf 1 sz fp
+            if got > 0
+              mut i: i64 = 0
+              while i < got
+                out.push (trunc_u8 (ffi.read_u8 buf i))
+                i += 1
+              ok = true
+            ffi.free buf
+        _ = ffi.call1 fn_fclose fp
+  if ok
+    return Some out
+  None
+
+pub def resolve_asset_path static_dir:String rel:String -> String
+  cands = [
+    "${static_dir}/${rel}",
+    "packaging/${rel}",
+    "crates/web/${rel}",
+    "/home/ben/src/imperial-chair/packaging/${rel}",
+    "/home/ben/src/imperial-chair/crates/web/${rel}"
+  ]
+  for c in cands
+    if fs.path_exists c
+      return c
+  ""
+
+pub def build_spa_html -> String
+  mut progs_json_items: Array[String] = []
+  for p in ULTRA_IMPERIAL_AUTO_PROGRAMS
+    progs_json_items.push (p.to_json)
+  progs_json = json.arr progs_json_items
+  mut starters_json_items: Array[String] = []
+  for r in (default_starter_routines ())
+    starters_json_items.push (r.to_json)
+  starters_json = json.arr starters_json_items
+  """
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b1220" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Imperial" />
+  <title>Ultra Imperial — Chair Control</title>
+  <link rel="apple-touch-icon" sizes="180x180" href="/imperial-app-icon-180.png" />
+  <link rel="apple-touch-icon" href="/imperial-app-icon-180.png" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
+  <link rel="icon" type="image/svg+xml" href="/imperial.svg" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div id="app">
+    <div class="auth-shell">
+      <div class="auth-card">
+        <div class="auth-header">
+          <img src="/imperial.svg" alt="Ultra Imperial" class="auth-logo" />
+          <h1 class="auth-title">Ultra Imperial</h1>
+          <p class="card-sub">Checking session...</p>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script>
+  const AUTO_PROGRAMS = ${progs_json};
+  const BUILTIN_STARTERS = ${starters_json};
+  const BUILTIN_IDS = new Set(BUILTIN_STARTERS.map(r => r.id));
+  const UPPER_TECHS = [
+    ['knead','Knead',1],['tap','Tap',3],['knock','Knock',4],['shiatsu','Shiatsu',10],
+    ['sync','Sync',5],['shiatsu4_d','4D Shiatsu',26],['knead_reverse','Rev. Knead',2],['knead_rub','Rub Knead',7],
+    ['tapping_rhythm','Rhythm Tap',13],['tapping_variable','Var. Tap',25],['tuina','Tuina',14],['bone_relax','Decompress',11]
+  ];
+  const LOWER_TECHS = [['knead','Lower Knead',1],['tap','Lower Tap',3],['knock','Lower Knock',4],['sync','Lower Sync',5]];
+  const TECH_LABELS = { knead:'Knead', tap:'Tap', knock:'Knock', shiatsu:'Shiatsu', sync:'Sync (Knead + Tap)', shiatsu4_d:'4D Shiatsu', knead_reverse:'Reverse Knead', knead_rub:'Knead & Rub', tapping_rhythm:'Rhythm Tap', tapping_variable:'Variable Tap', tuina:'Tuina', bone_relax:'Bone Relax' };
+  const ZONE_LABELS = { whole:'Whole Track', partial:'Partial Zone', point:'Point Focus' };
+  const WIDTH_LABELS = { narrow:'Narrow', medium:'Medium', wide:'Wide' };
+  const AIRBAG_ZONES = [['shoulder','Shoulder/Arm'],['back','Back'],['hips','Hips'],['calf_leg','Calf/Leg'],['foot','Foot']];
+
+  const state = {
+    auth: { checking: true, auth_enabled: false, authenticated: false, username: null, error: null, busy: false },
+    tab: new URLSearchParams(location.search).get('tab') || 'home',
+    wsConnected: false,
+    snap: null,
+    mech: 'upper',
+    inspectingId: null,
+    inspectingCapture: null,
+    inspectingCaptureLoading: false,
+    batchPreset: 'remaining',
+    perProgramMins: 30,
+    cooldownMins: 5,
+    macInput: '5C:F8:38:42:A0:7D',
+    routineMode: 'list',
+    viewingRoutineId: null,
+    editorRoutine: null,
+    editorIsNew: false,
+    editorTargetMins: 30,
+    editorTemplate: 'builtin:neck-back-recovery',
+    acctCurPw: '',
+    acctNewUser: '',
+    acctNewPw: '',
+    acctConfirmPw: '',
+    acctBusy: false,
+    acctStatus: null,
+    ws: null,
+  };
+
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const mmss = sec => { const n = Math.max(0, sec|0); return String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0'); };
+  const fmtHM = mins => { const h = Math.floor(mins/60), m = mins%60; return h === 0 ? (m+'m') : m === 0 ? (h+'h') : (h+'h '+m+'m'); };
+  const progName = id => { const p = AUTO_PROGRAMS.find(x => x.id === id); return p ? p.name : (id === 0 ? 'Manual / Live Session' : ('Auto Program #' + id)); };
+  const hex4 = v => '0x' + Number(v||0).toString(16).toUpperCase().padStart(4,'0');
+  const upperPct = raw => { const c = Math.max(65, Math.min(250, raw|0)); return Math.round(((c - 65) * 100) / (250 - 65)); };
+  const lowerPct = raw => { const c = Math.max(0, Math.min(119, raw|0)); return Math.round((c * 100) / 119); };
+  const upperFromPct = (a, b) => {
+    const cv = p => 65 + Math.round((Math.max(0, Math.min(100, p|0)) * (250 - 65)) / 100);
+    const x = cv(a), y = cv(b); return { min: Math.min(x,y), max: Math.max(x,y) };
+  };
+  const lowerFromPct = (a, b) => {
+    const cv = p => Math.round((Math.max(0, Math.min(100, p|0)) * 119) / 100);
+    const x = cv(a), y = cv(b); return { min: Math.min(x,y), max: Math.max(x,y) };
+  };
+  const reclineFromPct = (b, l) => ({
+    backrest: Math.round((Math.max(0, Math.min(100, b|0)) * 200) / 100),
+    legrest: Math.round((Math.max(0, Math.min(100, l|0)) * 200) / 100),
+  });
+  const reclineToPct = r => [Math.round((Math.min(200, r.backrest|0) * 100) / 200), Math.round((Math.min(200, r.legrest|0) * 100) / 200)];
+  const deepClone = o => JSON.parse(JSON.stringify(o));
+
+  function blankStep(n) {
+    return {
+      title: 'Stage ' + n,
+      duration_secs: 240,
+      mode: { kind: 'manual', upper_technique: 'knead', lower_technique: 'knead', focus_zone: 'whole', width: 'medium', speed: 3, strength_4d: 3 },
+      zero_gravity: 1, heat_back: 2, heat_foot: 1, air_all: 3, foot_rollers: 2, calf_rollers: 2,
+      airbags: null, upper_range: null, lower_range: null, recline: null, lower_speed: null, upper_off: false
+    };
+  }
+  function newRoutineTemplate(existing) {
+    const ids = new Set((existing||[]).map(r => r.id));
+    let n = 1; while (BUILTIN_IDS.has('custom-' + n) || ids.has('custom-' + n)) n++;
+    return { id: 'custom-' + n, name: 'Custom Program ' + n, description: 'Multi-stage custom massage sequence', power_off_at_end: false, steps: [blankStep(1), blankStep(2)] };
+  }
+  function cloneRoutine(src, existing) {
+    const ids = new Set((existing||[]).map(r => r.id));
+    const names = new Set((existing||[]).map(r => r.name));
+    const stem = src.id.split('-copy-')[0].replace(/-copy+$/, '');
+    let n = 1; while (BUILTIN_IDS.has(stem + '-copy-' + n) || ids.has(stem + '-copy-' + n)) n++;
+    const baseName = src.name.split(' (Copy')[0].trim();
+    let name = baseName + ' (Copy)';
+    if (names.has(name)) { let k = 2; while (names.has(baseName + ' (Copy ' + k + ')')) k++; name = baseName + ' (Copy ' + k + ')'; }
+    const copy = deepClone(src);
+    copy.id = stem + '-copy-' + n;
+    copy.name = name;
+    return copy;
+  }
+  function routineFromAuto(pid) {
+    const p = AUTO_PROGRAMS.find(x => x.id === pid);
+    if (!p) return null;
+    return {
+      id: 'auto-' + p.id + '-copy',
+      name: p.name + ' (Custom)',
+      description: p.subtitle,
+      power_off_at_end: false,
+      steps: [{
+        title: p.name, duration_secs: p.id === 199 ? 480 : 1800,
+        mode: { kind: 'auto', program_id: p.id },
+        zero_gravity: 1, heat_back: 2, heat_foot: 1, air_all: 3, foot_rollers: 2, calf_rollers: 2,
+        airbags: null, upper_range: null, lower_range: null, recline: null, lower_speed: null, upper_off: false
+      }]
+    };
+  }
+  function scaleStepsToMinutes(steps, targetMins) {
+    if (!steps || !steps.length) return;
+    const n = steps.length;
+    const target = Math.max(n, Math.min(180, targetMins|0));
+    const weights = steps.map(s => Math.max(60, s.duration_secs|0));
+    const locked = new Array(n).fill(false);
+    const mins = new Array(n).fill(0);
+    let remaining = target;
+    while (true) {
+      let fw = 0; for (let i = 0; i < n; i++) if (!locked[i]) fw += weights[i];
+      if (fw <= 0) break;
+      let clamped = false;
+      for (let i = 0; i < n; i++) {
+        if (!locked[i] && (remaining * weights[i]) / fw < 1) {
+          locked[i] = true; mins[i] = 1; remaining = Math.max(0, remaining - 1); clamped = true;
+        }
+      }
+      if (clamped) continue;
+      const rems = []; let assigned = 0;
+      for (let i = 0; i < n; i++) {
+        if (!locked[i]) {
+          const ex = (remaining * weights[i]) / fw;
+          const b = Math.max(1, Math.floor(ex));
+          mins[i] = b; assigned += b; rems.push([i, ex - b]);
+        }
+      }
+      let left = Math.max(0, remaining - assigned);
+      rems.sort((a,b) => b[1] - a[1] || a[0] - b[0]);
+      for (const [i] of rems) { if (left <= 0) break; mins[i]++; left--; }
+      break;
+    }
+    for (let i = 0; i < n; i++) steps[i].duration_secs = Math.max(1, mins[i]) * 60;
+  }
+
+  function isProgramCaptured(captures, pid, perMins) {
+    const pm = pid === 199 ? Math.min(perMins, 8) : perMins;
+    const minSecs = Math.floor((pm * 60 * 3) / 4);
+    return (captures||[]).some(c => c.program_id === pid && c.duration_secs >= minSecs);
+  }
+  function presetProgramIds(preset, captures, perMins) {
+    if (preset === 'remaining') return AUTO_PROGRAMS.filter(p => !isProgramCaptured(captures, p.id, perMins)).map(p => p.id);
+    if (preset === 'demo') return [199];
+    if (preset === 'core4') return [3, 7, 11, 6];
+    return AUTO_PROGRAMS.map(p => p.id);
+  }
+  function estimateBatchMinutes(ids, perMins, coolMins) {
+    if (!ids.length) return 0;
+    const run = ids.reduce((a, pid) => a + (pid === 199 ? Math.min(perMins, 8) : perMins), 0);
+    return run + Math.max(0, ids.length - 1) * coolMins + 3;
+  }
+  function airbagSummary(ab) {
+    const parts = AIRBAG_ZONES.filter(([k]) => (ab[k]|0) > 0).map(([k, lbl]) => lbl + ' ' + ab[k]);
+    return parts.length ? parts.join(' · ') : 'off';
+  }
+
+  async function postJson(url, body) {
+    const r = await fetch(url, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body||{}) });
+    return { status: r.status, data: await r.json().catch(() => ({})) };
+  }
+  function sendAction(actionObj) {
+    postJson('/api/action', actionObj).then(res => { if (res.status === 401) location.reload(); });
+  }
+  function sendCmd(command) { sendAction({ action: 'send_command', command }); }
+  async function openCaptureInspector(cid) {
+    state.inspectingCaptureLoading = true;
+    state.inspectingCapture = { id: cid, loading: true };
+    render();
+    try {
+      const r = await fetch('/api/captures/' + encodeURIComponent(cid));
+      if (r.ok) state.inspectingCapture = await r.json();
+      else state.inspectingCapture = { id: cid, error: 'Failed to load capture (' + r.status + ')' };
+    } catch (e) {
+      state.inspectingCapture = { id: cid, error: String(e) };
+    }
+    state.inspectingCaptureLoading = false;
+    render();
+  }
+
+  function connMeta(s) {
+    if (!s) return { cls: 'status-dot', label: 'Connecting...' };
+    const map = { connected: 'status-dot connected', demo: 'status-dot demo', scanning: 'status-dot connecting', connecting: 'status-dot connecting' };
+    const cls = map[s.connection] || 'status-dot';
+    if (!state.wsConnected && s.connection !== 'demo') return { cls, label: 'Reconnecting to server...' };
+    if (s.connection === 'demo') return { cls, label: 'Demo Simulator · -58 dBm' };
+    if (s.connection === 'connected') {
+      const h = s.hardware_info ? (s.hardware_info.model + ' · ' + s.hardware_info.region) : 'BLE Connected';
+      return { cls, label: s.link_quality && s.link_quality.rssi_dbm != null ? (h + ' · ' + s.link_quality.rssi_dbm + ' dBm') : h };
+    }
+    return { cls, label: s.connection === 'scanning' ? 'Scanning BLE...' : s.connection === 'connecting' ? 'Connecting BLE...' : 'Chair Disconnected' };
+  }
+  function activeModeLabel(st) {
+    if (!st.powered_on) return 'Standby';
+    if (st.paused) return 'Paused';
+    if (st.auto_program_id > 0) return 'Auto: ' + progName(st.auto_program_id);
+    if (st.upper_manual_mode > 0 || st.lower_manual_mode > 0) return 'Manual Syner-D (Up #' + st.upper_manual_mode + ', Low #' + st.lower_manual_mode + ')';
+    return 'Ready';
+  }
+  function anyPinch(p) {
+    return p && (p.back || p.cabinet || p.left_hand || p.right_hand || p.left_leg_angle || p.right_leg_angle || p.leg_side || p.crotch || p.leg_summary || p.foot_bottom || p.leg_back || p.leg_left_down || p.leg_left_up || p.leg_right_down || p.leg_right_up || p.leg_mid);
+  }
+  function renderLogin() {
+    return `<div class="auth-shell"><form class="auth-card" id="login-form">
+      <div class="auth-header"><img src="/imperial.svg" class="auth-logo"/><h1 class="auth-title">Ultra Imperial</h1><p class="card-sub">Sign in to control your massage chair</p></div>
+      \${state.auth.error ? `<div class="banner danger"><span>\${esc(state.auth.error)}</span></div>` : ''}
+      <div class="field"><label for="lu">Username</label><input id="lu" class="input" type="text" placeholder="admin"/></div>
+      <div class="field"><label for="lp">Password</label><input id="lp" class="input" type="password" placeholder="••••••••"/></div>
+      <button class="btn primary" type="submit">\${state.auth.busy ? 'Signing in...' : 'Sign In'}</button>
+    </form></div>`;
+  }
+
+  function renderHome(s) {
+    const st = s.status;
+    return `<section class="hero-card">
+      <div class="hero-top">
+        <div>
+          <div class="badge accent">\${esc(activeModeLabel(st))}</div>
+          <div style="margin-top:10px;font-size:0.84rem;color:var(--muted)">4D Level \${st.strength_4d} · Zero-G \${st.zero_gravity} · Back Heat \${st.heat_back} · Foot Heat \${st.heat_foot}</div>
+        </div>
+        <div style="text-align:right">
+          <div class="hero-timer">\${mmss(st.remain_seconds)}</div>
+          <div style="font-size:0.74rem;color:var(--muted);margin-top:4px">Timer: \${st.timer_setting_code === 1 ? 10 : st.timer_setting_code === 3 ? 30 : 20} min</div>
+        </div>
+      </div>
+      <div class="grid-3">
+        <button class="btn \${st.powered_on ? 'primary' : 'teal'}" data-cmd='{"type":"power","on":\${!st.powered_on}}'>\${st.powered_on ? '⏻ Power Off' : '⏻ Power On'}</button>
+        <button class="btn \${st.paused ? 'active' : ''}" data-cmd='{"type":"pause","paused":\${!st.paused}}'>\${st.paused ? '▶ Resume' : '⏸ Pause'}</button>
+        <button class="btn danger" data-act='{"action":"emergency_stop"}'>⏹ Stop All</button>
+      </div>
+    </section>
+    <div class="desktop-cols-2">
+      <section class="card">
+        <div class="card-header"><h2 class="card-title">Zero Gravity &amp; Posture</h2><span class="badge">ZG \${st.zero_gravity}</span></div>
+        <div class="seg-row">\${[[0,'Upright'],[1,'Zero-G 1'],[2,'Zero-G 2']].map(([p,lbl])=>`<button class="seg-btn \${st.zero_gravity===p?'active':''}" data-cmd='{"type":"zero_gravity","position":\${p}}'>\${lbl}</button>`).join('')}</div>
+        <p class="card-sub">Press &amp; hold to adjust angle (releases stop automatically):</p>
+        <div class="grid-2">
+          <button class="btn" data-hold="backrest:up_or_extend">⬆ Backrest Up</button>
+          <button class="btn" data-hold="backrest:down_or_retract">⬇ Backrest Recline</button>
+          <button class="btn" data-hold="footrest:up_or_extend">⬆ Footrest Up</button>
+          <button class="btn" data-hold="footrest:down_or_retract">⬇ Footrest Down</button>
+          <button class="btn" data-hold="leg_extension:up_or_extend">↔ Leg Extend</button>
+          <button class="btn" data-hold="leg_extension:down_or_retract">↔ Leg Retract</button>
+        </div>
+      </section>
+      <section class="card">
+        <div class="card-header"><h2 class="card-title">Quick Comfort &amp; Environment</h2></div>
+        <div class="zone-row"><div class="row-between"><span style="font-size:0.84rem;font-weight:600">Back Heat</span><span class="badge">Level \${st.heat_back}</span></div>
+          <div class="seg-row">\${[0,1,2,3].map(l=>`<button class="seg-btn \${st.heat_back===l?'active':''}" data-cmd='{"type":"heat","zone":"back","level":\${l}}'>\${l===0?'Off':l}</button>`).join('')}</div></div>
+        <div class="zone-row"><div class="row-between"><span style="font-size:0.84rem;font-weight:600">Foot Heat</span><span class="badge">Level \${st.heat_foot}</span></div>
+          <div class="seg-row">\${[0,1,2,3].map(l=>`<button class="seg-btn \${st.heat_foot===l?'active':''}" data-cmd='{"type":"heat","zone":"foot","level":\${l}}'>\${l===0?'Off':l}</button>`).join('')}</div></div>
+        <div class="zone-row"><div class="row-between"><span style="font-size:0.84rem;font-weight:600">Speaker Volume</span><span class="badge">\${st.volume}</span></div>
+          <div class="seg-row">\${[0,2,4,6,8,9].map(v=>`<button class="seg-btn \${st.volume===v?'active':''}" data-cmd='{"type":"volume","level":\${v}}'>\${v===0?'Mute':v}</button>`).join('')}</div></div>
+        <div class="grid-2" style="margin-top:4px">
+          <button class="btn \${st.led_on?'active':''}" data-cmd='{"type":"led_lights","on":\${!st.led_on}}'>\${st.led_on?'💡 LED On':'💡 LED Off'}</button>
+          <button class="btn \${st.sleep_mode?'active':''}" data-cmd='{"type":"sleep_mode","on":\${!st.sleep_mode}}'>\${st.sleep_mode?'🌙 Sleep Mode On':'🌙 Sleep Mode Off'}</button>
+          <button class="btn \${st.voice_control?'active':''}" data-cmd='{"type":"voice_control","on":\${!st.voice_control}}'>\${st.voice_control?'🎙️ Voice On':'🎙️ Voice Off'}</button>
+          <button class="btn \${st.rocking_chair?'active':''}" data-cmd='{"type":"rocking_chair","on":\${!st.rocking_chair}}'>\${st.rocking_chair?'🪑 Rocking On':'🪑 Rocking Off'}</button>
+        </div>
+      </section>
+    </div>`;
+  }
+
+  function renderCaptureTimeline(rec) {
+    if (rec.loading) return `<section class="card"><div class="row-between"><h2 class="card-title">Loading Capture Telemetry...</h2><button class="btn sm" id="cap-insp-back">← Back</button></div></section>`;
+    if (rec.error) return `<section class="card"><div class="row-between"><h2 class="card-title">Capture Telemetry Error</h2><button class="btn sm" id="cap-insp-back">← Back</button></div><div class="banner danger"><span>\${esc(rec.error)}</span></div></section>`;
+    const frames = rec.frames || [];
+    const segs = rec.segments || [];
+    const deltas = rec.unmapped_byte_changes || [];
+    const maxT = Math.max(1, frames.length ? frames[frames.length - 1].t_ms : (rec.duration_secs || 1) * 1000);
+    return `<section class="card">
+      <div class="card-header" style="flex-wrap:wrap">
+        <div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <h2 class="card-title">Telemetry Timeline: \${esc(rec.program_name)}</h2>
+            <span class="badge \${rec.exposed_manual_telemetry?'success':'accent'}">\${rec.exposed_manual_telemetry?'Manual Techs Exposed':'Firmware-Internal'}</span>
+            <span class="badge teal">\${mmss(rec.duration_secs)}</span>
+          </div>
+          <p class="card-sub">Capture ID: \${esc(rec.id)} · \${rec.sample_count} samples · Track \${rec.min_walk_pct}–\${rec.max_walk_pct}%</p>
+        </div>
+        <div style="display:flex;gap:8px">
+          <button class="btn sm" id="cap-insp-back">← Back</button>
+          <button class="btn sm teal" data-act='{"action":"transform_capture","capture_id":"\${esc(rec.id)}"}'>🔄 Rebuild Routine</button>
+        </div>
+      </div>
+      \${segs.length ? `<div class="card" style="background:rgba(10,16,29,0.55)">
+        <h3 class="card-title">Labeled Probe Segments (\${segs.length})</h3>
+        <div class="queue-chips">\${segs.map(sg => `<span class="badge teal">\${esc(sg.label)} (\${mmss(Math.floor(sg.start_ms/1000))}–\${mmss(Math.floor(sg.end_ms/1000))})</span>`).join('')}</div>
+      </div>` : ''}
+      <div class="card" style="background:rgba(10,16,29,0.55)">
+        <h3 class="card-title">Hidden Firmware Byte Deltas (\${deltas.length})</h3>
+        <div style="display:flex;flex-wrap:wrap;gap:6px">
+          \${deltas.length ? deltas.slice(0, 24).map(d => `<span class="badge">byte[\${d.offset}]: \${(d.values||[]).slice(0,6).map(v=>'0x'+Number(v).toString(16).padStart(2,'0')).join(',')}</span>`).join('') : '<span class="card-sub">No unmapped byte changes detected.</span>'}
+        </div>
+      </div>
+      <div class="card" style="background:rgba(10,16,29,0.55)">
+        <h3 class="card-title">Recorded Frame Timeline (\${frames.length} deduplicated transitions)</h3>
+        <div class="hex-log">
+          \${frames.slice(0, 120).map(fr => {
+            const st = fr.status || {};
+            const m = st.mechs || {};
+            const pct = Math.round(((fr.t_ms||0) / maxT) * 100);
+            return `<div class="hex-line hex-rx"><strong>[\${mmss(Math.floor((fr.t_ms||0)/1000))} · \${pct}%]</strong> Auto#\${st.auto_program_id||0} Up#\${st.upper_manual_mode||0} Low#\${st.lower_manual_mode||0} · Track Up \${upperPct(m.upper_track||65)}% / Low \${lowerPct(m.lower_track||0)}% · ZG\${st.zero_gravity||0} 4D:\${st.strength_4d||0} Air:\${st.air_all_level||0}</div>`;
+          }).join('') || '<div class="card-sub">No transition frames in record.</div>'}
+        </div>
+      </div>
+    </section>`;
+  }
+
+  function renderAuto(s) {
+    const st = s.status;
+    if (state.inspectingCapture) return renderCaptureTimeline(state.inspectingCapture);
+    if (state.inspectingId != null) {
+      const prog = AUTO_PROGRAMS.find(p => p.id === state.inspectingId);
+      if (prog) {
+        const cap = (s.captures||[]).find(c => c.program_id === prog.id);
+        const capRou = (s.routines||[]).find(r => r.id === ('captured-auto-' + prog.id));
+        return `<section class="card">
+          <div class="card-header" style="flex-wrap:wrap">
+            <div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <h2 class="card-title">\${esc(prog.name)}</h2>
+                <span class="badge accent">Chair Firmware · Read-Only</span>
+                <span class="badge">\${esc(prog.category)}</span>
+              </div>
+              <p class="card-sub" style="margin-top:4px">\${esc(prog.subtitle)}</p>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;flex-shrink:0">
+              <button class="btn sm" id="auto-insp-back">← Back</button>
+              <button class="btn sm \${st.auto_program_id===prog.id?'teal':'primary'}" data-cmd='{"type":"auto_program","program_id":\${prog.id}}'>\${st.auto_program_id===prog.id?'▶ Running on Chair':'▶ Launch on Chair'}</button>
+              <button class="btn sm teal" data-clone-auto="\${prog.id}">📋 Clone to Custom Routine</button>
+            </div>
+          </div>
+          <div class="banner info"><span>This preset lives inside the chair's onboard firmware and cannot be modified. Run a Telemetry Capture on the Auto tab to record its exact live phases and convert it into an inspectable Custom Routine.</span></div>
+          <div class="card" style="background:rgba(10,16,29,0.65)">
+            <div class="grid-2">
+              <div class="field"><label>Target Body Zones</label><div style="font-size:0.9rem;font-weight:600">\${esc(prog.target_zones)}</div></div>
+              <div class="field"><label>Primary Techniques</label><div style="font-size:0.9rem;font-weight:600">\${esc(prog.techniques)}</div></div>
+              <div class="field"><label>Intensity Profile</label><div style="font-size:0.9rem;font-weight:600">\${esc(prog.intensity)}</div></div>
+              <div class="field"><label>Chair Firmware Preset</label><div style="font-size:0.9rem;font-weight:600">Program #\${prog.id} · BLE Key \${hex4(prog.ble_code)} · Default \${prog.default_mins} min</div></div>
+            </div>
+          </div>
+          \${cap ? `<div class="card" style="background:rgba(45,212,191,0.06);border-color:rgba(45,212,191,0.28)">
+            <div class="row-between" style="flex-wrap:wrap">
+              <div><div style="font-weight:700;font-size:0.92rem">✓ Captured Live Telemetry</div>
+                <div class="card-sub">\${cap.duration_secs}s recorded · \${cap.sample_count} samples · Track \${cap.min_walk_pct}–\${cap.max_walk_pct}% · \${cap.unmapped_bytes_changed} hidden firmware bytes changed</div></div>
+              <div style="display:flex;gap:8px">
+                <button class="btn sm" data-cap-inspect="\${esc(cap.id)}">📊 Inspect Timeline</button>
+                <button class="btn sm teal" data-tab="routines">Open Captured Routine →</button>
+              </div>
+            </div>
+            \${capRou ? `<div style="display:flex;flex-wrap:wrap;gap:6px">\${capRou.steps.map((step,i)=>`<span class="badge">\${i+1}. \${esc(step.title)} (\${Math.ceil((step.duration_secs||60)/60)}m)</span>`).join('')}</div>` : ''}
+          </div>` : ''}
+        </section>`;
+      }
+    }
+    const caps = s.captures || [];
+    const cr = s.capture_run || { active: false };
+    const doneCount = AUTO_PROGRAMS.filter(p => isProgramCaptured(caps, p.id, state.perProgramMins)).length;
+    const remIds = presetProgramIds('remaining', caps, state.perProgramMins);
+    const batchIds = presetProgramIds(state.batchPreset, caps, state.perProgramMins);
+    const estMins = estimateBatchMinutes(batchIds, state.perProgramMins, state.cooldownMins);
+    const tMins = st.timer_setting_code === 1 ? 10 : st.timer_setting_code === 3 ? 30 : 20;
+
+    let liveHtml = '';
+    if (cr.active) {
+      const qtot = Math.max(1, cr.queue_total || 1);
+      const qidx = cr.queue_index || 0;
+      const cls = cr.cooling_down ? 'capture-live-card cooling' : cr.adjusting ? 'capture-live-card adjusting' : 'capture-live-card';
+      let title = 'Recording Live: ' + (cr.current_program_name || 'Active Session');
+      let badge = 'REC · ' + mmss(cr.elapsed_secs);
+      let bar = '<div class="progress-fill indeterminate"></div>';
+      if (cr.cooling_down) {
+        const tot = Math.max(1, cr.cooldown_total_secs || 1);
+        const pct = Math.min(100, Math.max(0, Math.round(((tot - (cr.cooldown_remaining_secs||0)) / tot) * 100)));
+        title = 'Paused Motor Cool-Down (' + (qidx+1) + '/' + qtot + ') — Next: ' + (cr.current_program_name||'') + ' in ' + mmss(cr.cooldown_remaining_secs);
+        badge = 'COOL · ' + pct + '%';
+        bar = `<div class="progress-fill cool" style="width:\${pct}%"></div>`;
+      } else if (cr.adjusting) {
+        title = 'Auto-Adjust / Skipping Scan (' + (qidx+1) + '/' + qtot + '): ' + (cr.current_program_name||'');
+        badge = 'ADJUSTING · ' + mmss(cr.elapsed_secs);
+        bar = '<div class="progress-fill adjust"></div>';
+      } else if ((cr.mode === 'batch' || cr.mode === 'probe') && cr.target_secs > 0) {
+        const pct = Math.min(100, Math.max(0, Math.round((cr.elapsed_secs / cr.target_secs) * 100)));
+        title = 'Capturing ' + (qidx+1) + '/' + qtot + ': ' + (cr.current_program_name||'');
+        badge = mmss(cr.elapsed_secs) + ' / ' + mmss(cr.target_secs) + ' · ' + pct + '%';
+        bar = `<div class="progress-fill" style="width:\${pct}%"></div>`;
+      }
+      liveHtml = `<div class="\${cls}">
+        <div class="row-between" style="flex-wrap:wrap">
+          <div style="display:flex;align-items:center;gap:8px">\${cr.cooling_down?'❄️':cr.adjusting?'⚙️':'<span class="rec-dot"></span>'}<strong>\${esc(title)}</strong></div>
+          <div style="display:flex;align-items:center;gap:8px">
+            <span class="badge \${cr.cooling_down||cr.adjusting?'accent':'danger'}">\${esc(badge)}</span>
+            <button class="btn sm danger" data-act='{"action":"stop_capture"}'>⏹ Stop &amp; Save Now</button>
+          </div>
+        </div>
+        <div class="progress-track">\${bar}</div>
+        \${(cr.queue_program_ids && cr.queue_program_ids.length > 1) ? `<div class="queue-chips">\${cr.queue_program_ids.map((pid,i)=>{
+          const c = i < qidx ? 'queue-chip done' : (i === qidx && cr.cooling_down) ? 'queue-chip cool' : i === qidx ? 'queue-chip active' : 'queue-chip';
+          const ic = i < qidx ? '✓' : (i === qidx && cr.cooling_down) ? '❄️' : i === qidx ? '●' : '⏳';
+          return `<span class="\${c}">\${ic} \${esc(progName(pid))}</span>`;
+        }).join('')}</div>` : ''}
+        <div style="font-size:0.78rem;color:var(--muted)">\${cr.frames_recorded||0} live BLE frames captured · \${cr.phases_detected||0} distinct phases detected · 16 pinch sensors monitored</div>
+      </div>`;
+    }
+
+    return `<section class="card">
+      <div class="card-header"><div><h2 class="card-title">12 Ultra Imperial Auto Programs</h2><p class="card-sub">Tap any chair preset to inspect its details, launch it, or clone it into a custom routine.</p></div></div>
+      <div class="grid-auto">\${AUTO_PROGRAMS.map(p=>{
+        const complete = isProgramCaptured(caps, p.id, state.perProgramMins);
+        const partial = caps.some(c => c.program_id === p.id);
+        const statusLbl = complete ? ('✓ Captured · ' + p.intensity) : partial ? ('◐ Partial · ' + p.intensity) : p.intensity;
+        return `<button class="prog-card \${st.auto_program_id===p.id?'active':''}" data-inspect-auto="\${p.id}">
+          <div class="row-between"><span class="prog-name">\${esc(p.name)}</span><span class="badge">\${esc(p.category)}</span></div>
+          <div class="prog-desc">\${esc(p.subtitle)}</div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px;font-size:0.72rem;color:var(--accent)"><span>\${esc(statusLbl)}</span><span>Inspect →</span></div>
+        </button>`;
+      }).join('')}</div>
+    </section>
+    <section class="card">
+      <div class="card-header" style="flex-wrap:wrap">
+        <div><h2 class="card-title">Auto-Program Telemetry Capture &amp; Routine Extractor</h2>
+          <p class="card-sub">Records all 128-byte BLE frames (including hidden firmware bytes) while built-in Auto Programs run, then converts each into a Custom Routine.</p></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn sm \${cr.auto_passive?'teal':''}" data-act='{"action":"set_auto_capture","enabled":\${!cr.auto_passive}}'>\${cr.auto_passive?'🟢 Auto-Record: ON':'⚪ Auto-Record: OFF'}</button>
+          \${cr.active ? `<button class="btn sm danger" data-act='{"action":"stop_capture"}'>⏹ Stop &amp; Save Now</button>` : (!cr.auto_passive ? `<button class="btn sm" data-act='{"action":"start_passive_capture"}'>🔴 Manual Record</button>` : '')}
+        </div>
+      </div>
+      \${liveHtml}
+      <div class="card" style="background:rgba(10,16,29,0.55)">
+        <div class="row-between" style="flex-wrap:wrap">
+          <div style="font-size:0.86rem;font-weight:700">Guided Batch Capture Queue (with Paused Motor Cool-Downs)</div>
+          <span class="badge teal">\${doneCount} / 12 fully captured</span>
+        </div>
+        <div class="grid-3">
+          <div class="field"><label>Programs to Capture</label>
+            <select class="select" id="batch-preset">
+              <option value="remaining" \${state.batchPreset==='remaining'?'selected':''}>\${remIds.length===12?'All 12 Remaining (Auto-Resume)':remIds.length===0?'Remaining Uncaptured (0 left — All Done!)':('Resume Remaining ('+remIds.length+' of 12 left)')}</option>
+              <option value="all12" \${state.batchPreset==='all12'?'selected':''}>All 12 Built-in Auto Programs (Re-run All)</option>
+              <option value="demo" \${state.batchPreset==='demo'?'selected':''}>Demo Only (8m quick test)</option>
+              <option value="core4" \${state.batchPreset==='core4'?'selected':''}>Neck + Back + Glutes + Vigor (4)</option>
+            </select>
+          </div>
+          <div class="field"><label>Capture Length / Program</label>
+            <select class="select" id="batch-mins">
+              \${[5,10,15,20,30].map(m=>`<option value="\${m}" \${state.perProgramMins===m?'selected':''}>\${m===5?'5 min sample':m===30?'30 min (full program; Demo 8m)':(m+' min')}</option>`).join('')}
+            </select>
+          </div>
+          <div class="field"><label>Motor Cool-Down Between</label>
+            <select class="select" id="batch-cool">
+              \${[[0,'None (0 min)'],[3,'3 min'],[5,'5 min (Recommended)'],[10,'10 min']].map(([c,lbl])=>`<option value="\${c}" \${state.cooldownMins===c?'selected':''}>\${lbl}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+        <div class="row-between" style="flex-wrap:wrap;gap:10px">
+          <div class="card-sub">\${batchIds.length ? (batchIds.length + ' program(s) starting at ' + progName(batchIds[0]) + ' · Est. total ' + fmtHM(estMins) + ' · Saves immediately to /data/captures/ with paused reclined cool-downs.') : "All 12 built-in Auto Programs are already captured! Switch to 'Re-run All' to capture again."}</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            \${s.read_only ? `<button class="btn sm" data-act='{"action":"set_read_only","read_only":false}'>🔓 Unlock Control First</button>` : ''}
+            <button class="btn primary sm" id="start-batch-btn" \${(cr.active && cr.mode==='batch') || !batchIds.length ? 'disabled' : ''}>\${cr.active&&cr.mode==='batch'?'🤖 Batch Capture Running...':!batchIds.length?'✓ All 12 Captured':(state.batchPreset==='remaining'&&batchIds.length<12)?('▶ Resume Batch ('+batchIds.length+' left)'):'🤖 Start Batch Capture'}</button>
+            <button class="btn sm" data-act='{"action":"start_telemetry_probe"}' \${s.read_only||cr.active?'disabled':''}>\${cr.active&&cr.mode==='probe'?'🧭 Mapping Airbags…':'🧭 Map Airbag Telemetry (~7 min)'}</button>
+          </div>
+        </div>
+      </div>
+      \${caps.length ? `<div style="display:flex;flex-direction:column;gap:8px">
+        <div style="font-size:0.84rem;font-weight:700">Captured Telemetry Logs (\${caps.length})</div>
+        \${caps.map(c=>`<div class="card" style="background:rgba(10,16,29,0.55);padding:12px">
+          <div class="row-between" style="flex-wrap:wrap">
+            <div><div style="font-weight:700;font-size:0.92rem">\${esc(c.program_name)} (\${c.duration_secs}s)</div>
+              <div class="card-sub">\${c.sample_count} frames · \${c.stage_count} stages extracted · Track \${c.min_walk_pct}–\${c.max_walk_pct}% · \${c.unmapped_bytes_changed} hidden firmware bytes [\${(c.unmapped_offsets||[]).join(', ')||'none'}]</div></div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+              <span class="badge \${c.exposed_manual_telemetry?'success':'accent'}">\${c.exposed_manual_telemetry?'Manual Techs Exposed':'Firmware-Internal'}</span>
+              <button class="btn sm" data-cap-inspect="\${esc(c.id)}">📊 Timeline</button>
+              <button class="btn sm" data-act='{"action":"transform_capture","capture_id":"\${esc(c.id)}"}'>🔄 Rebuild Routine</button>
+              <button class="btn sm danger" data-act='{"action":"delete_capture","capture_id":"\${esc(c.id)}"}'>🗑</button>
+            </div>
+          </div>
+        </div>`).join('')}
+      </div>` : '<p class="card-sub">No captures saved yet.</p>'}
+    </section>
+    <div class="desktop-cols-2">
+      <section class="card">
+        <div class="card-header"><h2 class="card-title">Session Duration</h2><span class="badge">\${tMins} min</span></div>
+        <div class="seg-row">\${[10,20,30].map(m=>`<button class="seg-btn \${tMins===m?'active':''}" data-cmd='{"type":"session_timer","minutes":\${m}}'>\${m} min</button>`).join('')}</div>
+      </section>
+      <section class="card">
+        <div class="card-header"><h2 class="card-title">Maximum 4D Intensity</h2><span class="badge">Level \${st.strength_4d}</span></div>
+        <div class="seg-row">\${[0,1,2,3,4,5].map(l=>`<button class="seg-btn \${st.strength_4d===l?'active':''}" data-cmd='{"type":"strength4_d","level":\${l}}'>\${l===0?'Off':l}</button>`).join('')}</div>
+      </section>
+    </div>`;
+  }
+
+  function renderManual(s) {
+    const st = s.status;
+    const m = st.mechs || {};
+    const upPct = upperPct(m.upper_track ?? 65);
+    const lowPct = lowerPct(m.lower_track ?? 0);
+    const backPct = Math.floor(Math.min(200, m.backrest || 0) / 2);
+    const legPct = Math.floor(Math.min(200, m.legrest || 0) / 2);
+    const curFz = state.mech === 'lower' ? st.lower_focus_zone : st.upper_focus_zone;
+    const curSp = state.mech === 'lower' ? st.lower_speed : st.upper_speed;
+    const al = st.air_live || {};
+    const airAny = !!(al.shoulder || al.back || al.hips || al.calf_leg || al.foot);
+
+    return `<div class="desktop-cols-2">
+      <section class="card">
+        <div class="card-header"><div><h2 class="card-title">Infinity Control · Syner-D Dual Mech</h2><p class="card-sub">Control Upper and Lower mechanisms independently</p></div></div>
+        <div class="zone-row">
+          <div class="row-between"><span style="font-size:0.84rem;font-weight:600">Upper mech</span>
+            <span style="display:flex;gap:6px;align-items:center">\${m.upper_kneading?'<span class="badge teal">● kneading</span>':''}\${m.upper_travelling?'<span class="badge accent">↕ travelling</span>':''}<span class="badge">\${upPct}%</span></span></div>
+          <div class="progress-track sm"><div class="progress-fill" style="width:\${upPct}%"></div></div>
+        </div>
+        <div class="zone-row">
+          <div class="row-between"><span style="font-size:0.84rem;font-weight:600">Lower mech</span>
+            <span style="display:flex;gap:6px;align-items:center">\${m.lower_kneading?'<span class="badge teal">● kneading</span>':''}\${m.lower_travelling?'<span class="badge accent">↕ travelling</span>':''}\${m.lower_percussing?'<span class="badge teal">● tapping in place</span>':''}<span class="badge">\${lowPct}%</span></span></div>
+          <div class="progress-track sm"><div class="progress-fill" style="width:\${lowPct}%"></div></div>
+        </div>
+        <div class="zone-row">
+          <div class="row-between"><span style="font-size:0.84rem;font-weight:600">Recline</span>
+            <span style="display:flex;gap:6px;align-items:center"><span class="badge">Backrest \${backPct}%</span><span class="badge">Legrest \${legPct}%</span></span></div>
+          <div class="card-sub">The chair reports kneading and position for each mech.</div>
+        </div>
+        <div class="seg-row">\${[['upper','Upper Mech'],['lower','Lower Mech'],['both','Both Sync']].map(([k,lbl])=>`<button class="seg-btn \${state.mech===k?'active':''}" data-mech="\${k}">\${lbl}</button>`).join('')}</div>
+        \${state.mech === 'lower'
+          ? `<div class="grid-2">\${LOWER_TECHS.map(([t,l,c])=>`<button class="btn \${st.lower_manual_mode===c?'active':''}" data-cmd='{"type":"lower_technique","technique":"\${t}"}'>\${l}</button>`).join('')}</div>`
+          : `<div class="grid-3">\${UPPER_TECHS.map(([t,l,c])=>`<button class="btn sm \${st.upper_manual_mode===c?'active':''}" data-cmd='{"type":"upper_technique","technique":"\${t}"}'>\${l}</button>`).join('')}</div>`}
+        <div class="zone-row"><div class="row-between"><span style="font-size:0.84rem;font-weight:600">Focus Zone</span><span class="badge">Up:\${st.upper_focus_zone} · Low:\${st.lower_focus_zone}</span></div>
+          <div class="seg-row">\${[['whole','Whole',1],['partial','Partial',2],['point','Point',3]].map(([z,l,c])=>`<button class="seg-btn \${curFz===c?'active':''}" data-cmd='{"type":"focus_zone","mech":"\${state.mech}","zone":"\${z}"}'>\${l}</button>`).join('')}</div>
+          <div class="grid-2" style="margin-top:6px">
+            <button class="btn sm" data-hold="mech_position:up_or_extend">⬆ Move Mech Up</button>
+            <button class="btn sm" data-hold="mech_position:down_or_retract">⬇ Move Mech Down</button>
+          </div>
+        </div>
+        <div class="zone-row"><div class="row-between"><span style="font-size:0.84rem;font-weight:600">Roller Width</span></div>
+          <div class="seg-row">\${[['narrow','Narrow',1],['medium','Medium',2],['wide','Wide',3]].map(([w,l,c])=>`<button class="seg-btn \${st.width_level===c?'active':''}" data-cmd='{"type":"width","width":"\${w}"}'>\${l}</button>`).join('')}</div></div>
+        <div class="zone-row"><div class="row-between"><span style="font-size:0.84rem;font-weight:600">Mech Speed</span><span class="badge">Up:\${st.upper_speed} · Low:\${st.lower_speed}</span></div>
+          <div class="seg-row">\${[1,2,3,4,5].map(l=>`<button class="seg-btn \${curSp===l?'active':''}" data-cmd='{"type":"speed","mech":"\${state.mech}","level":\${l}}'>\${l}</button>`).join('')}</div></div>
+        <div class="zone-row"><div class="row-between"><span style="font-size:0.84rem;font-weight:600">4D Depth Intensity</span><span class="badge">Level \${st.strength_4d}</span></div>
+          <div class="seg-row">\${[0,1,2,3,4,5].map(l=>`<button class="seg-btn \${st.strength_4d===l?'active':''}" data-cmd='{"type":"strength4_d","level":\${l}}'>\${l===0?'Off':l}</button>`).join('')}</div></div>
+      </section>
+      <div style="display:flex;flex-direction:column;gap:14px">
+        <section class="card">
+          <div class="card-header"><h2 class="card-title">Airbag Compression Zones</h2><button class="btn sm danger" data-cmd='{"type":"airbag_toggle","zone":"all","on":false}'>All Off</button></div>
+          \${[['All Airbags','all',st.air_all_level,airAny],['Shoulder','shoulder',st.air_shoulder_level,!!al.shoulder],['Arms','arm',st.air_arm_level,!!al.shoulder],['Back','back',st.air_back_level,!!al.back],['Hips / Seat','hips',st.air_hip_level,!!al.hips],['Calves / Legs','calf_leg',st.air_leg_level,!!al.calf_leg],['Feet','foot',st.air_foot_level,!!al.foot]].map(([lbl,z,cur,infl])=>`<div class="zone-row"><div class="row-between"><span style="font-size:0.84rem;font-weight:600">\${lbl}</span><span style="display:flex;gap:6px;align-items:center">\${infl?'<span class="badge teal">● inflating</span>':''}<span class="badge">\${cur||0}</span></span></div><div class="seg-row">\${[0,1,2,3,4,5].map(l=>`<button class="seg-btn \${(cur||0)===l?'active':''}" data-cmd='{"type":"airbag_strength","zone":"\${z}","level":\${l}}'>\${l===0?'Off':l}</button>`).join('')}</div></div>`).join('')}
+        </section>
+        <section class="card">
+          <h2 class="card-title">Rollers &amp; Heat</h2>
+          <div class="zone-row"><div class="row-between"><span style="font-size:0.84rem;font-weight:600">Foot Rollers (Reflexology)</span><span class="badge">\${st.foot_roller_speed||0}</span></div>
+            <div class="seg-row">\${[0,1,2,3].map(l=>`<button class="seg-btn \${(st.foot_roller_speed||0)===l?'active':''}" data-cmd='{"type":"foot_rollers","speed":\${l}}'>\${l===0?'Off':l}</button>`).join('')}</div></div>
+          <div class="zone-row"><div class="row-between"><span style="font-size:0.84rem;font-weight:600">Calf Rollers &amp; Oscillation</span><span class="badge">\${st.calf_roller_speed||0}</span></div>
+            <div class="seg-row">\${[0,1,2,3].map(l=>`<button class="seg-btn \${(st.calf_roller_speed||0)===l?'active':''}" data-cmd='{"type":"calf_rollers","speed":\${l}}'>\${l===0?'Off':l}</button>`).join('')}</div></div>
+          <div class="zone-row"><div class="row-between"><span style="font-size:0.84rem;font-weight:600">Back Heat</span><span class="badge">\${st.heat_back||0}</span></div>
+            <div class="seg-row">\${[0,1,2,3].map(l=>`<button class="seg-btn \${(st.heat_back||0)===l?'active':''}" data-cmd='{"type":"heat","zone":"back","level":\${l}}'>\${l===0?'Off':l}</button>`).join('')}</div></div>
+          <div class="zone-row"><div class="row-between"><span style="font-size:0.84rem;font-weight:600">Foot Heat</span><span class="badge">\${st.heat_foot||0}</span></div>
+            <div class="seg-row">\${[0,1,2,3].map(l=>`<button class="seg-btn \${(st.heat_foot||0)===l?'active':''}" data-cmd='{"type":"heat","zone":"foot","level":\${l}}'>\${l===0?'Off':l}</button>`).join('')}</div></div>
+        </section>
+      </div>
+    </div>`;
+  }
+
+  function renderRoutineViewer(r) {
+    const isB = BUILTIN_IDS.has(r.id);
+    const total = (r.steps||[]).reduce((a,b)=>a+(b.duration_secs||0),0);
+    return `<section class="card">
+      <div class="card-header" style="flex-wrap:wrap">
+        <div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <h2 class="card-title">\${esc(r.name)}</h2>
+            <span class="badge \${isB?'accent':''}">\${isB?'Built-in · Read-Only':'Custom'}</span>
+            <span class="badge teal">\${mmss(total)}</span>
+          </div>
+          <p class="card-sub" style="margin-top:4px">\${esc(r.description)}</p>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn sm" id="rou-back">← Back</button>
+          <button class="btn primary sm" data-act='{"action":"start_routine","routine_id":"\${esc(r.id)}"}'>▶ Run Routine</button>
+          \${isB ? `<button class="btn teal sm" data-rou-clone="\${esc(r.id)}">📋 Clone &amp; Edit</button>` : `<button class="btn sm" data-rou-edit="\${esc(r.id)}">✏️ Edit</button>`}
+        </div>
+      </div>
+      \${isB ? `<div class="banner info"><span>This is a protected built-in routine (read-only). Click "Clone &amp; Edit" to make your own customizable copy.</span></div>` : ''}
+      <div class="card-sub">\${r.steps.length} stages · \${mmss(total)} total · End behavior: \${r.power_off_at_end ? 'Power off & return upright' : 'Stay reclined in standby'}</div>
+      \${r.steps.map((step, idx) => {
+        const mins = Math.ceil((step.duration_secs||60)/60);
+        const md = step.mode && step.mode.kind === 'auto'
+          ? [['Mode','Chair Auto Program'],['Program', progName(step.mode.program_id) + ' (#' + step.mode.program_id + ')']]
+          : [
+              ['Mode','Manual Syner-D'],
+              ['Upper Mech', step.upper_off ? 'Off (rests)' : (TECH_LABELS[step.mode.upper_technique] || step.mode.upper_technique)],
+              ['Lower Mech', step.mode.lower_technique ? (TECH_LABELS[step.mode.lower_technique] || step.mode.lower_technique) : 'Off'],
+              ['Focus Zone', ZONE_LABELS[step.mode.focus_zone] || step.mode.focus_zone],
+              ['Width', WIDTH_LABELS[step.mode.width] || step.mode.width],
+              ['Speed / 4D Depth', (step.lower_speed && step.mode.lower_technique && step.lower_speed !== step.mode.speed) ? ('Speed '+step.mode.speed+'/5 (lower '+step.lower_speed+'/5) · 4D '+step.mode.strength_4d+'/5') : ('Speed '+step.mode.speed+'/5 · 4D '+step.mode.strength_4d+'/5')]
+            ];
+        return `<div class="card" style="background:rgba(10,16,29,0.65)">
+          <div class="row-between"><strong>Stage \${idx+1}: \${esc(step.title)}</strong><span class="badge teal">\${mins} min</span></div>
+          <div class="grid-3">\${md.map(([k,v])=>`<div class="field"><label>\${k}</label><div style="font-size:0.86rem;font-weight:600">\${esc(v)}</div></div>`).join('')}</div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px">
+            <span class="badge">Zero-G \${step.zero_gravity}</span>
+            <span class="badge">Back Heat \${step.heat_back}/3</span>
+            <span class="badge">Foot Heat \${step.heat_foot}/3</span>
+            <span class="badge">\${step.airbags ? ('Airbags: ' + airbagSummary(step.airbags)) : ('Airbags ' + step.air_all + '/5')}</span>
+            \${step.upper_range ? `<span class="badge teal">Upper at \${upperPct(step.upper_range.min)}–\${upperPct(step.upper_range.max)}%</span>` : ''}
+            \${step.lower_range ? `<span class="badge teal">Lower at \${lowerPct(step.lower_range.min)}–\${lowerPct(step.lower_range.max)}%</span>` : ''}
+            \${step.recline ? `<span class="badge teal">Recline: back \${reclineToPct(step.recline)[0]}% · legs \${reclineToPct(step.recline)[1]}%</span>` : ''}
+            <span class="badge">Foot Rollers \${step.foot_rollers}/3</span>
+            <span class="badge">Calf Rollers \${step.calf_rollers}/3</span>
+          </div>
+        </div>`;
+      }).join('')}
+    </section>`;
+  }
+
+  function renderRoutineEditor() {
+    const r = state.editorRoutine;
+    const totalMins = Math.ceil((r.steps||[]).reduce((a,b)=>a+(b.duration_secs||0),0) / 60);
+    return `<section class="card">
+      <div class="card-header">
+        <div><h2 class="card-title">\${state.editorIsNew ? 'Routine Builder (New Copy)' : 'Routine Builder'}</h2>
+          <p class="card-sub">Original built-in routines stay untouched — saving writes only this custom routine.</p></div>
+        <div style="display:flex;gap:8px;flex-shrink:0">
+          <button class="btn sm" id="ed-cancel">Cancel</button>
+          <button class="btn primary sm" id="ed-save">💾 Save Routine</button>
+        </div>
+      </div>
+      \${state.editorIsNew ? `<div class="card" style="background:rgba(56,189,248,0.06);border-color:rgba(56,189,248,0.25);padding:12px">
+        <div class="field"><label>Clone from Built-in Routine or Chair Auto Program</label>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <select class="select" id="ed-tpl-sel" style="flex:1;min-width:220px">
+              <optgroup label="Built-in Choreographed Routines">\${BUILTIN_STARTERS.map(b=>`<option value="builtin:\${esc(b.id)}" \${state.editorTemplate==='builtin:'+b.id?'selected':''}>\${esc(b.name)} (\${b.steps.length} stages)</option>`).join('')}</optgroup>
+              <optgroup label="Chair Built-in Auto Programs (12)">\${AUTO_PROGRAMS.map(p=>`<option value="auto:\${p.id}" \${state.editorTemplate==='auto:'+p.id?'selected':''}>\${esc(p.name)} — \${esc(p.category)}</option>`).join('')}</optgroup>
+            </select>
+            <button class="btn sm teal" id="ed-tpl-load">📋 Load Template</button>
+          </div>
+        </div>
+      </div>` : ''}
+      <div class="grid-2">
+        <div class="field"><label>Routine Name</label><input class="input" id="ed-name" value="\${esc(r.name)}"/></div>
+        <div class="field"><label>Description</label><input class="input" id="ed-desc" value="\${esc(r.description)}"/></div>
+      </div>
+      <label style="display:flex;align-items:center;gap:8px;font-size:0.84rem;cursor:pointer">
+        <input type="checkbox" id="ed-poff" \${r.power_off_at_end?'checked':''}/> Power off and return chair upright when routine completes
+      </label>
+      <div class="card" style="background:rgba(45,212,191,0.06);border-color:rgba(45,212,191,0.25);padding:12px">
+        <div class="row-between" style="flex-wrap:wrap;gap:8px">
+          <div><div style="font-size:0.84rem;font-weight:700">Fit All Stages to Time Window</div>
+            <div class="card-sub">Proportionally scales every stage so the full routine fits your exact session length.</div></div>
+          <span class="badge teal">Total: \${totalMins} min</span>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+          \${[10,15,20,30,45,60].map(m=>`<button class="btn sm \${totalMins===m?'active':''}" data-ed-fit="\${m}">\${m}m</button>`).join('')}
+          <div style="display:flex;gap:6px;align-items:center;margin-left:auto">
+            <input class="input" id="ed-fit-in" style="width:78px;padding:7px 10px" type="number" min="1" max="180" value="\${state.editorTargetMins}"/>
+            <button class="btn sm teal" id="ed-fit-btn">⚖️ Fit</button>
+          </div>
+        </div>
+      </div>
+      <div class="row-between" style="margin-top:6px"><h3 class="card-title">Stages</h3><button class="btn sm teal" id="ed-add-stage">+ Add Stage</button></div>
+      \${r.steps.map((step, idx) => {
+        const isAuto = step.mode && step.mode.kind === 'auto';
+        const durMins = Math.max(1, Math.round((step.duration_secs||60)/60));
+        const upRange = step.upper_range ? [upperPct(step.upper_range.min), upperPct(step.upper_range.max)] : null;
+        const lowRange = step.lower_range ? [lowerPct(step.lower_range.min), lowerPct(step.lower_range.max)] : null;
+        const recPct = step.recline ? reclineToPct(step.recline) : null;
+        return `<div class="card" style="background:rgba(10,16,29,0.65)">
+          <div class="row-between"><strong>Stage \${idx+1}</strong>
+            <div style="display:flex;gap:6px">
+              <button class="btn sm" data-ed-up="\${idx}" \${idx===0?'disabled':''}>↑</button>
+              <button class="btn sm" data-ed-down="\${idx}" \${idx+1>=r.steps.length?'disabled':''}>↓</button>
+              <button class="btn sm danger" data-ed-del="\${idx}" \${r.steps.length<=1?'disabled':''}>✕</button>
+            </div>
+          </div>
+          <div class="grid-2">
+            <div class="field"><label>Stage Title</label><input class="input" data-st="\${idx}:title" value="\${esc(step.title)}"/></div>
+            <div class="field"><label>Duration (minutes)</label><input class="input" type="number" min="1" max="120" data-st="\${idx}:dur" value="\${durMins}"/></div>
+          </div>
+          <div class="grid-2">
+            <div class="field"><label>Mode Type</label>
+              <select class="select" data-st="\${idx}:mode">
+                <option value="manual" \${!isAuto?'selected':''}>Manual Syner-D</option>
+                <option value="auto" \${isAuto?'selected':''}>Auto Program</option>
+              </select>
+            </div>
+            \${isAuto
+              ? `<div class="field"><label>Auto Program</label><select class="select" data-st="\${idx}:autoprog">\${AUTO_PROGRAMS.map(p=>`<option value="\${p.id}" \${step.mode.program_id===p.id?'selected':''}>\${esc(p.name)}</option>`).join('')}</select></div>`
+              : `<div class="field"><label>Upper Technique</label><select class="select" data-st="\${idx}:utech">
+                  <option value="off" \${step.upper_off?'selected':''}>Off (upper mech rests)</option>
+                  \${UPPER_TECHS.map(([k,lbl])=>`<option value="\${k}" \${!step.upper_off && step.mode.upper_technique===k?'selected':''}>\${lbl}</option>`).join('')}
+                </select></div>`}
+          </div>
+          \${!isAuto ? `<div class="grid-3">
+            <div class="field"><label>Lower Technique</label><select class="select" data-st="\${idx}:ltech">
+              <option value="off" \${!step.mode.lower_technique?'selected':''}>Off</option>
+              \${LOWER_TECHS.map(([k,lbl])=>`<option value="\${k}" \${step.mode.lower_technique===k?'selected':''}>\${lbl}</option>`).join('')}
+            </select></div>
+            <div class="field"><label>Focus Zone</label><select class="select" data-st="\${idx}:fz">
+              \${[['whole','Whole Track'],['partial','Partial Zone'],['point','Point Focus']].map(([k,lbl])=>`<option value="\${k}" \${step.mode.focus_zone===k?'selected':''}>\${lbl}</option>`).join('')}
+            </select></div>
+            <div class="field"><label>Roller Width</label><select class="select" data-st="\${idx}:width">
+              \${[['narrow','Narrow'],['medium','Medium'],['wide','Wide']].map(([k,lbl])=>`<option value="\${k}" \${step.mode.width===k?'selected':''}>\${lbl}</option>`).join('')}
+            </select></div>
+          </div>` : ''}
+          <div class="grid-3">
+            <div class="field"><label>Zero-G (0-2)</label><input class="input" type="number" min="0" max="2" data-st="\${idx}:zg" value="\${step.zero_gravity||0}"/></div>
+            <div class="field"><label>Back Heat (0-3)</label><input class="input" type="number" min="0" max="3" data-st="\${idx}:hback" value="\${step.heat_back||0}"/></div>
+            <div class="field"><label>Foot Heat (0-3)</label><input class="input" type="number" min="0" max="3" data-st="\${idx}:hfoot" value="\${step.heat_foot||0}"/></div>
+            <div class="field"><label>Airbags Mode</label><select class="select" data-st="\${idx}:airmode">
+              <option value="all" \${!step.airbags?'selected':''}>All zones</option>
+              <option value="zones" \${step.airbags?'selected':''}>Per zone</option>
+            </select></div>
+            \${!step.airbags
+              ? `<div class="field"><label>Airbags, all zones (0-5)</label><input class="input" type="number" min="0" max="5" data-st="\${idx}:airall" value="\${step.air_all||0}"/></div>`
+              : AIRBAG_ZONES.map(([zk,zl])=>`<div class="field"><label>\${zl} airbag (0-5)</label><input class="input" type="number" min="0" max="5" data-st="\${idx}:airz:\${zk}" value="\${step.airbags[zk]||0}"/></div>`).join('')}
+            <div class="field"><label>Recline</label><select class="select" data-st="\${idx}:recmode">
+              <option value="preset" \${!step.recline?'selected':''}>Zero-gravity preset</option>
+              <option value="pose" \${step.recline?'selected':''}>Hold a pose</option>
+            </select></div>
+            \${recPct ? `<div class="field"><label>Backrest (%)</label><input class="input" type="number" min="0" max="100" data-st="\${idx}:recback" value="\${recPct[0]}"/></div>
+              <div class="field"><label>Legrest (%)</label><input class="input" type="number" min="0" max="100" data-st="\${idx}:recleg" value="\${recPct[1]}"/></div>` : ''}
+            <div class="field"><label>Upper mech position</label><select class="select" data-st="\${idx}:upmode">
+              <option value="zone" \${!upRange?'selected':''}>Focus zone</option>
+              <option value="range" \${upRange?'selected':''}>Steer to a range</option>
+            </select></div>
+            \${upRange ? `<div class="field"><label>Upper from (%)</label><input class="input" type="number" min="0" max="100" data-st="\${idx}:upfrom" value="\${upRange[0]}"/></div>
+              <div class="field"><label>Upper to (%)</label><input class="input" type="number" min="0" max="100" data-st="\${idx}:upto" value="\${upRange[1]}"/></div>` : ''}
+            <div class="field"><label>Lower mech position</label><select class="select" data-st="\${idx}:lowmode">
+              <option value="zone" \${!lowRange?'selected':''}>Focus zone</option>
+              <option value="range" \${lowRange?'selected':''}>Steer to a range</option>
+            </select></div>
+            \${lowRange ? `<div class="field"><label>Lower from (%)</label><input class="input" type="number" min="0" max="100" data-st="\${idx}:lowfrom" value="\${lowRange[0]}"/></div>
+              <div class="field"><label>Lower to (%)</label><input class="input" type="number" min="0" max="100" data-st="\${idx}:lowto" value="\${lowRange[1]}"/></div>` : ''}
+            <div class="field"><label>Foot Rollers (0-3)</label><input class="input" type="number" min="0" max="3" data-st="\${idx}:froll" value="\${step.foot_rollers||0}"/></div>
+            <div class="field"><label>Calf Rollers (0-3)</label><input class="input" type="number" min="0" max="3" data-st="\${idx}:croll" value="\${step.calf_rollers||0}"/></div>
+            \${!isAuto ? `<div class="field"><label>Speed / 4D (1-5)</label><input class="input" type="number" min="1" max="5" data-st="\${idx}:sp4d" value="\${Math.max(step.mode.speed||3, step.mode.strength_4d||3)}"/></div>
+              <div class="field"><label>Lower mech speed</label><select class="select" data-st="\${idx}:lowsp">
+                <option value="same" \${step.lower_speed==null?'selected':''}>Same as the stage</option>
+                \${[1,2,3,4,5].map(l=>`<option value="\${l}" \${step.lower_speed===l?'selected':''}>Level \${l}</option>`).join('')}
+              </select></div>` : ''}
+          </div>
+        </div>`;
+      }).join('')}
+    </section>`;
+  }
+
+  function renderRoutines(s) {
+    if (state.routineMode === 'edit' && state.editorRoutine) return renderRoutineEditor();
+    if (state.routineMode === 'view' && state.viewingRoutineId) {
+      const r = (s.routines||[]).find(x => x.id === state.viewingRoutineId);
+      if (r) return renderRoutineViewer(r);
+    }
+    return `<section class="card">
+      <div class="card-header">
+        <div><h2 class="card-title">Custom Choreographed Routines</h2>
+          <p class="card-sub">Multi-stage timed sequences run in the server — tap any built-in routine to inspect its program (read-only) or clone it to customize.</p></div>
+        <button class="btn primary sm" id="rou-new-btn">+ New Routine</button>
+      </div>
+      \${(s.routines||[]).map(r=>{
+        const isB = BUILTIN_IDS.has(r.id);
+        const runningThis = s.routine_run && s.routine_run.routine_id === r.id;
+        const total = (r.steps||[]).reduce((a,b)=>a+(b.duration_secs||0),0);
+        return `<div class="card" style="background:rgba(10,16,29,0.55)">
+          <div class="row-between">
+            <div><div style="font-weight:700;font-size:0.98rem">\${esc(r.name)}</div><div class="card-sub">\${esc(r.description)}</div></div>
+            <div style="display:flex;gap:6px;align-items:center;flex-shrink:0">
+              <span class="badge \${isB?'accent':''}">\${isB?'Built-in':'Custom'}</span>
+              <span class="badge teal">\${mmss(total)}</span>
+            </div>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px">\${(r.steps||[]).map((step,i)=>`<span class="badge">\${i+1}. \${esc(step.title)} (\${Math.ceil((step.duration_secs||60)/60)}m)</span>`).join('')}</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn \${runningThis?'teal':'primary'} sm" data-act='{"action":"start_routine","routine_id":"\${esc(r.id)}"}'>▶ Run Routine</button>
+            \${isB
+              ? `<button class="btn sm" data-rou-view="\${esc(r.id)}">👁️ View Program</button><button class="btn sm" data-rou-clone="\${esc(r.id)}">📋 Clone &amp; Edit</button>`
+              : `<button class="btn sm" data-rou-view="\${esc(r.id)}">👁️ View</button><button class="btn sm" data-rou-edit="\${esc(r.id)}">✏️ Edit</button><button class="btn sm" data-rou-clone="\${esc(r.id)}">📋 Clone</button><button class="btn sm danger" data-act='{"action":"delete_routine","routine_id":"\${esc(r.id)}"}'>🗑 Delete</button>`}
+          </div>
+        </div>`;
+      }).join('')}
+    </section>`;
+  }
+
+  function renderDevice(s) {
+    const lq = s.link_quality || { bars: 0, label: 'Offline', packet_success_pct: 0, rx_frames: 0 };
+    const p = (s.status && s.status.pinch) || {};
+    const trig = anyPinch(p);
+    const pinchItems = [
+      ['Back', p.back], ['Cabinet', p.cabinet], ['Left Arm', p.left_hand], ['Right Arm', p.right_hand],
+      ['L Leg Angle', p.left_leg_angle], ['R Leg Angle', p.right_leg_angle], ['Leg Side', p.leg_side], ['Seat/Crotch', p.crotch],
+      ['Leg Total', p.leg_summary], ['Foot Bottom', p.foot_bottom], ['Leg Rear', p.leg_back], ['Leg L-Down', p.leg_left_down],
+      ['Leg L-Up', p.leg_left_up], ['Leg R-Down', p.leg_right_down], ['Leg R-Up', p.leg_right_up], ['Leg Mid', p.leg_mid]
+    ];
+    const hwLabel = s.hardware_info ? (s.hardware_info.model + ' · ' + s.hardware_info.region) : 'Awaiting 0x5106';
+    const bvers = s.board_versions || [];
+    const bfw = s.board_firmware || [];
+    const uname = state.acctNewUser || state.auth.username || 'admin';
+    return `<div class="desktop-cols-2">
+      <section class="card">
+        <div class="card-header"><div><h2 class="card-title">Bluetooth LE Connection</h2><p class="card-sub">In-process Linux BlueZ D-Bus GATT</p></div><button class="btn primary sm" data-act='{"action":"scan"}'>\${s.connection==='scanning'?'Scanning...':'🔍 Scan BLE'}</button></div>
+        <div class="link-strip">
+          <div style="display:flex;align-items:center;gap:10px">
+            <span class="sig-bars q\${lq.bars||0}">\${[1,2,3,4].map(i=>`<span class="sig-bar b\${i} \${(lq.bars||0)>=i?'on':''}"></span>`).join('')}</span>
+            <div><strong>BT Signal: \${esc(lq.label)}</strong><div class="card-sub">\${lq.rssi_dbm!=null?lq.rssi_dbm+' dBm':'RSSI pending'} · Latency \${lq.rtt_ms!=null?lq.rtt_ms+' ms':'—'} · \${lq.packet_success_pct}% link (\${lq.rx_frames} frames)</div></div>
+          </div>
+          <span class="badge \${lq.bars>=4?'success':lq.bars===3?'teal':lq.bars===1?'danger':''}">\${lq.rssi_dbm!=null?lq.rssi_dbm+' dBm':esc(lq.label)}</span>
+        </div>
+        <div class="row-between"><input class="input" id="mac-in" value="\${esc(state.macInput)}"/><button class="btn \${s.connection==='connected'?'danger':'teal'} sm" id="mac-btn" style="flex-shrink:0">\${s.connection==='connected'?'Disconnect':'Connect'}</button></div>
+        \${(s.discovered_devices||[]).map(d=>`<div class="row-between" style="padding:8px 10px;border-radius:10px;background:rgba(10,16,29,0.55);border:1px solid var(--border)"><div><strong>\${esc(d.name)}</strong>\${d.is_rtmsg?'<span class="badge teal" style="margin-left:6px">RTMSG</span>':''}<div class="card-sub">\${esc(d.address)} · \${d.rssi||0} dBm</div></div><button class="btn sm" data-act='{"action":"connect","address":"\${esc(d.address)}"}'>Connect</button></div>`).join('')}
+      </section>
+      <section class="card">
+        <div class="card-header"><h2 class="card-title">Warranty-Safe Guardrails</h2><span class="badge success">Active</span></div>
+        <ul style="margin:0;padding-left:18px;font-size:0.82rem;color:var(--muted);line-height:1.6">
+          <li>Only standard GATT service <code>0000fff0</code> (<code>0000fff1</code> write / <code>0734594a</code> notify) is ever accessed.</li>
+          <li>Jieli audio/OTA service <code>0000ae00</code> is hard-blocked in code.</li>
+          <li>Firmware upgrade (<code>0x60xx</code>) and flash-write (<code>0x0241-0x0243</code>) opcodes cannot be constructed.</li>
+          <li>Only verified official <code>0x2001</code> runtime commands and read-only status/version queries are sent.</li>
+          <li>16 pinch-safety sensors are monitored continuously; any trigger pauses custom routines.</li>
+        </ul>
+      </section>
+    </div>
+    <div class="desktop-cols-2">
+      <section class="card">
+        <div class="card-header"><h2 class="card-title">Chair Hardware &amp; Subsystems</h2><span class="badge accent">\${esc(hwLabel)}</span></div>
+        \${bvers.map(b=>`<div class="row-between" style="font-size:0.82rem;padding:5px 0;border-bottom:1px solid rgba(148,163,184,0.08)"><span>\${esc(b.name)}</span><span class="badge">\${esc(b.version)}</span></div>`).join('')}
+        <div class="row-between" style="margin-top:6px;gap:10px;flex-wrap:wrap">
+          <div class="card-sub" style="flex:1">Each board can describe its own firmware: version, board type and how much memory the program occupies.</div>
+          <button class="btn sm" data-act='{"action":"query_board_firmware"}'>Ask boards about their firmware</button>
+        </div>
+        \${bfw.length ? bfw.map(b=>{
+          const kb = Math.floor((Math.max(0, (b.app_end||0) - (b.app_start||0)) + 1) / 1024);
+          return `<div class="row-between" style="font-size:0.8rem;padding:5px 0;border-bottom:1px solid rgba(148,163,184,0.08)">
+            <span title="Program 0x\${Number(b.app_start||0).toString(16).toUpperCase().padStart(8,'0')}–0x\${Number(b.app_end||0).toString(16).toUpperCase().padStart(8,'0')}">\${esc(b.name)}</span>
+            <span style="display:flex;gap:6px;align-items:center"><span class="badge">type \${b.device_id}</span><span class="badge">\${kb} KB</span><span class="badge accent">v\${esc(b.version)}</span></span>
+          </div>`;
+        }).join('') : '<div class="card-sub">No firmware descriptors queried yet.</div>'}
+      </section>
+      <section class="card">
+        <div class="card-header"><h2 class="card-title">Pinch Safety Sensors (16)</h2><span class="badge \${trig?'danger':'success'}">\${trig?'TRIGGERED':'All Clear'}</span></div>
+        <div class="grid-3">\${pinchItems.map(([nm,t])=>`<div class="sensor-chip \${t?'triggered':''}">\${nm}</div>`).join('')}</div>
+      </section>
+    </div>
+    <section class="card">
+      <div class="card-header"><h2 class="card-title">Live Protocol Packet Log</h2><span class="card-sub">Most recent 60 frames</span></div>
+      <div class="hex-log">\${(s.recent_packets||[]).slice().reverse().map(pk=>`<div class="hex-line \${pk.direction==='TX'?'hex-tx':'hex-rx'}"><strong>[\${esc(pk.direction)}] \${esc(pk.summary)}:</strong> \${esc(pk.hex)}</div>`).join('') || '<div class="card-sub">No packets logged yet.</div>'}</div>
+    </section>
+    <section class="card">
+      <div class="card-header">
+        <div><h2 class="card-title">Account &amp; Security</h2>
+          <p class="card-sub">\${state.auth.auth_enabled ? ('Signed in as ' + esc(state.auth.username || 'admin') + ' · Credentials persist across restarts') : 'Authentication is currently disabled (--no-auth). Start server without --no-auth to enforce login.'}</p></div>
+        \${state.auth.auth_enabled ? `<button class="btn danger sm" id="acct-logout-btn">Sign Out</button>` : ''}
+      </div>
+      \${state.acctStatus ? `<div class="banner \${state.acctStatus.ok?'info':'danger'}"><span>\${esc(state.acctStatus.msg)}</span></div>` : ''}
+      <form id="acct-form" style="display:flex;flex-direction:column;gap:10px">
+        <div class="grid-2">
+          <div class="field"><label for="acct-cur-pw">Current Password</label><input id="acct-cur-pw" class="input" type="password" placeholder="Enter current password" value="\${esc(state.acctCurPw)}"/></div>
+          <div class="field"><label for="acct-new-user">Username</label><input id="acct-new-user" class="input" type="text" value="\${esc(uname)}"/></div>
+        </div>
+        <div class="grid-2">
+          <div class="field"><label for="acct-new-pw">New Password (optional)</label><input id="acct-new-pw" class="input" type="password" placeholder="Leave blank to keep current" value="\${esc(state.acctNewPw)}"/></div>
+          <div class="field"><label for="acct-confirm-pw">Confirm New Password</label><input id="acct-confirm-pw" class="input" type="password" placeholder="Repeat new password" value="\${esc(state.acctConfirmPw)}"/></div>
+        </div>
+        <div style="display:flex;justify-content:flex-end"><button class="btn primary sm" type="submit" \${state.acctBusy?'disabled':''}>\${state.acctBusy?'Saving...':'Save Credentials'}</button></div>
+      </form>
+    </section>`;
+  }
+
+  function bindRoutineEditorEvents() {
+    const r = state.editorRoutine;
+    if (!r) return;
+    const cancel = document.getElementById('ed-cancel');
+    if (cancel) cancel.onclick = () => { state.routineMode = 'list'; state.editorRoutine = null; render(); };
+    const save = document.getElementById('ed-save');
+    if (save) save.onclick = () => { sendAction({ action: 'save_routine', routine: r }); state.routineMode = 'list'; state.editorRoutine = null; render(); };
+    const tplSel = document.getElementById('ed-tpl-sel');
+    if (tplSel) tplSel.onchange = e => { state.editorTemplate = e.target.value; };
+    const tplLoad = document.getElementById('ed-tpl-load');
+    if (tplLoad) tplLoad.onclick = () => {
+      const k = state.editorTemplate || '';
+      let tpl = null;
+      if (k.startsWith('builtin:')) { const b = BUILTIN_STARTERS.find(x => x.id === k.slice(8)); if (b) { tpl = deepClone(b); tpl.name += ' (Copy)'; } }
+      else if (k.startsWith('auto:')) { tpl = routineFromAuto(Number(k.slice(5))); }
+      if (tpl) { r.name = tpl.name; r.description = tpl.description; r.power_off_at_end = tpl.power_off_at_end; r.steps = deepClone(tpl.steps); render(); }
+    };
+    const edName = document.getElementById('ed-name'); if (edName) edName.oninput = e => { r.name = e.target.value; };
+    const edDesc = document.getElementById('ed-desc'); if (edDesc) edDesc.oninput = e => { r.description = e.target.value; };
+    const edPoff = document.getElementById('ed-poff'); if (edPoff) edPoff.onchange = e => { r.power_off_at_end = !!e.target.checked; };
+    const fitIn = document.getElementById('ed-fit-in'); if (fitIn) fitIn.oninput = e => { const v = parseInt(e.target.value,10); if (v > 0) state.editorTargetMins = Math.min(180, v); };
+    const fitBtn = document.getElementById('ed-fit-btn'); if (fitBtn) fitBtn.onclick = () => { scaleStepsToMinutes(r.steps, state.editorTargetMins); render(); };
+    document.querySelectorAll('[data-ed-fit]').forEach(b => b.onclick = () => { state.editorTargetMins = Number(b.dataset.edFit); scaleStepsToMinutes(r.steps, state.editorTargetMins); render(); });
+    const addBtn = document.getElementById('ed-add-stage'); if (addBtn) addBtn.onclick = () => { r.steps.push(blankStep(r.steps.length + 1)); render(); };
+    document.querySelectorAll('[data-ed-up]').forEach(b => b.onclick = () => { const i = Number(b.dataset.edUp); if (i > 0) { [r.steps[i-1], r.steps[i]] = [r.steps[i], r.steps[i-1]]; render(); } });
+    document.querySelectorAll('[data-ed-down]').forEach(b => b.onclick = () => { const i = Number(b.dataset.edDown); if (i+1 < r.steps.length) { [r.steps[i+1], r.steps[i]] = [r.steps[i], r.steps[i+1]]; render(); } });
+    document.querySelectorAll('[data-ed-del]').forEach(b => b.onclick = () => { const i = Number(b.dataset.edDel); if (r.steps.length > 1) { r.steps.splice(i, 1); render(); } });
+    document.querySelectorAll('[data-st]').forEach(el => {
+      const parts = el.dataset.st.split(':');
+      const idx = Number(parts[0]), fld = parts[1], sub = parts[2];
+      const handler = () => {
+        const s = r.steps[idx]; if (!s) return;
+        const v = el.value;
+        if (fld === 'title') s.title = v;
+        else if (fld === 'dur') { const m = Math.max(1, Math.min(120, parseInt(v,10)||1)); s.duration_secs = m * 60; }
+        else if (fld === 'mode') { s.mode = v === 'auto' ? { kind:'auto', program_id:1 } : { kind:'manual', upper_technique:'knead', lower_technique:'knead', focus_zone:'whole', width:'medium', speed:3, strength_4d:3 }; render(); }
+        else if (fld === 'autoprog') s.mode = { kind:'auto', program_id: Number(v)||1 };
+        else if (fld === 'utech') { s.upper_off = (v === 'off'); if (!s.upper_off && s.mode.kind === 'manual') s.mode.upper_technique = v; }
+        else if (fld === 'ltech') { if (s.mode.kind === 'manual') s.mode.lower_technique = v === 'off' ? null : v; }
+        else if (fld === 'fz') { if (s.mode.kind === 'manual') s.mode.focus_zone = v; }
+        else if (fld === 'width') { if (s.mode.kind === 'manual') s.mode.width = v; }
+        else if (fld === 'sp4d') { const n = Math.max(1, Math.min(5, parseInt(v,10)||3)); if (s.mode.kind === 'manual') { s.mode.speed = n; s.mode.strength_4d = n; } }
+        else if (fld === 'lowsp') { s.lower_speed = v === 'same' ? null : Math.max(1, Math.min(5, parseInt(v,10)||3)); }
+        else if (fld === 'zg') s.zero_gravity = Math.max(0, Math.min(2, parseInt(v,10)||0));
+        else if (fld === 'hback') s.heat_back = Math.max(0, Math.min(3, parseInt(v,10)||0));
+        else if (fld === 'hfoot') s.heat_foot = Math.max(0, Math.min(3, parseInt(v,10)||0));
+        else if (fld === 'froll') s.foot_rollers = Math.max(0, Math.min(3, parseInt(v,10)||0));
+        else if (fld === 'croll') s.calf_rollers = Math.max(0, Math.min(3, parseInt(v,10)||0));
+        else if (fld === 'airmode') { if (v === 'zones') { const l = Math.min(5, s.air_all||0); s.airbags = { shoulder:l, back:l, hips:l, calf_leg:l, foot:l }; } else s.airbags = null; render(); }
+        else if (fld === 'airall') s.air_all = Math.max(0, Math.min(5, parseInt(v,10)||0));
+        else if (fld === 'airz' && s.airbags) s.airbags[sub] = Math.max(0, Math.min(5, parseInt(v,10)||0));
+        else if (fld === 'recmode') { s.recline = v === 'pose' ? reclineFromPct(35, 100) : null; render(); }
+        else if (fld === 'recback' && s.recline) { const p = reclineToPct(s.recline); s.recline = reclineFromPct(parseInt(v,10)||0, p[1]); }
+        else if (fld === 'recleg' && s.recline) { const p = reclineToPct(s.recline); s.recline = reclineFromPct(p[0], parseInt(v,10)||0); }
+        else if (fld === 'upmode') { s.upper_range = v === 'range' ? upperFromPct(30, 60) : null; render(); }
+        else if (fld === 'upfrom' && s.upper_range) s.upper_range = upperFromPct(parseInt(v,10)||0, upperPct(s.upper_range.max));
+        else if (fld === 'upto' && s.upper_range) s.upper_range = upperFromPct(upperPct(s.upper_range.min), parseInt(v,10)||0);
+        else if (fld === 'lowmode') { s.lower_range = v === 'range' ? lowerFromPct(30, 60) : null; render(); }
+        else if (fld === 'lowfrom' && s.lower_range) s.lower_range = lowerFromPct(parseInt(v,10)||0, lowerPct(s.lower_range.max));
+        else if (fld === 'lowto' && s.lower_range) s.lower_range = lowerFromPct(lowerPct(s.lower_range.min), parseInt(v,10)||0);
+      };
+      if (el.tagName === 'SELECT') el.onchange = handler; else el.oninput = handler;
+    });
+  }
+
+  function render() {
+    const root = document.getElementById('app');
+    if (state.auth.checking) return;
+    if (state.auth.auth_enabled && !state.auth.authenticated) {
+      root.innerHTML = renderLogin();
+      const f = document.getElementById('login-form');
+      if (f) f.onsubmit = async e => {
+        e.preventDefault();
+        const u = document.getElementById('lu').value, p = document.getElementById('lp').value;
+        state.auth.busy = true; state.auth.error = null; render();
+        const res = await postJson('/api/auth/login', { username: u, password: p });
+        state.auth.busy = false;
+        if (res.status === 200 && res.data.ok) { state.auth.authenticated = true; state.auth.username = res.data.username; state.acctNewUser = res.data.username; connectWs(); }
+        else state.auth.error = res.data.error || 'Invalid username or password';
+        render();
+      };
+      return;
+    }
+    const s = state.snap || { connection:'disconnected', read_only:true, status:{zero_gravity:0,heat_back:0,heat_foot:0,volume:4,strength_4d:0,timer_setting_code:2,remain_seconds:0,pinch:{},air_live:{},mechs:{}}, link_quality:{bars:0,label:'Offline'}, routines:[], captures:[], board_versions:[], board_firmware:[], routine_run:{active:false}, capture_run:{active:false} };
+    const cm = connMeta(s);
+    const tabs = [['home','🏠','Home'],['auto','✨','Auto'],['manual','🎛️','Manual'],['routines','⏱️','Routines'],['device','📡','Chair']];
+    const bars = (s.link_quality&&s.link_quality.bars)||0;
+    let body = state.tab==='auto'?renderAuto(s):state.tab==='manual'?renderManual(s):state.tab==='routines'?renderRoutines(s):state.tab==='device'?renderDevice(s):renderHome(s);
+    const rr = s.routine_run || { active: false };
+    root.innerHTML = `<div class="app-shell">
+      <header class="topbar">
+        <div class="brand" data-tab="device" style="cursor:pointer">
+          <span class="\${cm.cls}"></span>
+          <div style="min-width:0">
+            <div style="display:flex;align-items:center;gap:8px"><div class="brand-title">Ultra Imperial</div>
+              <span class="sig-bars q\${bars}">\${[1,2,3,4].map(i=>`<span class="sig-bar b\${i} \${bars>=i?'on':''}"></span>`).join('')}</span>
+            </div>
+            <div class="brand-sub">\${esc(cm.label)}</div>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <button class="pill-btn \${s.read_only?'safe-locked':'safe-unlocked'}" data-act='{"action":"set_read_only","read_only":\${!s.read_only}}'>\${s.read_only?'🔒 Read-Only':'🔓 Control'}</button>
+          <button class="pill-btn estop" data-act='{"action":"emergency_stop"}'>STOP</button>
+          \${state.auth.auth_enabled ? `<button class="pill-btn" id="logout-btn">Sign Out</button>` : ''}
+        </div>
+      </header>
+      <div class="layout-body">
+        <aside class="sidebar-nav">\${tabs.map(([id,ic,lb])=>`<button class="nav-item \${state.tab===id?'active':''}" data-tab="\${id}"><span class="nav-icon">\${ic}</span><span>\${lb}</span></button>`).join('')}</aside>
+        <main class="content">
+          \${anyPinch(s.status && s.status.pinch) ? `<div class="banner danger"><span>⚠️ Pinch safety sensor triggered! Clear the area around the backrest and legrest.</span></div>` : ''}
+          \${s.read_only ? `<div class="banner warn"><span>Read-Only Safety Mode active — live telemetry is streaming, writes are locked.</span><button class="btn sm" data-act='{"action":"set_read_only","read_only":false}'>Unlock</button></div>` : ''}
+          \${s.last_error ? `<div class="banner danger"><span>\${esc(s.last_error)}</span></div>` : ''}
+          \${body}
+        </main>
+      </div>
+      \${rr.active ? `<div class="routine-bar">
+        <div><div style="font-weight:700;font-size:0.86rem">\${esc(rr.routine_name||'Custom Routine')} · Step \${(rr.step_index||0)+1}/\${rr.total_steps||1}</div>
+          <div style="font-size:0.76rem;color:var(--teal)">\${esc(rr.step_title||'')} (\${mmss(rr.step_remaining_secs)} left)</div></div>
+        <div style="display:flex;gap:6px">
+          <button class="btn sm" data-act='{"action":"\${rr.paused?'resume_routine':'pause_routine'}"}'>\${rr.paused?'▶ Resume':'⏸ Pause'}</button>
+          <button class="btn sm" data-act='{"action":"next_routine_step"}'>⏭ Skip</button>
+          <button class="btn sm danger" data-act='{"action":"stop_routine"}'>⏹ Stop</button>
+        </div>
+      </div>` : ''}
+      <nav class="bottom-nav">\${tabs.map(([id,ic,lb])=>`<button class="nav-item \${state.tab===id?'active':''}" data-tab="\${id}"><span class="nav-icon">\${ic}</span><span>\${lb}</span></button>`).join('')}</nav>
+    </div>`;
+
+    root.querySelectorAll('[data-tab]').forEach(el => el.onclick = () => { state.tab = el.dataset.tab; render(); });
+    root.querySelectorAll('[data-cmd]').forEach(el => el.onclick = () => sendCmd(JSON.parse(el.dataset.cmd)));
+    root.querySelectorAll('[data-act]').forEach(el => el.onclick = () => sendAction(JSON.parse(el.dataset.act)));
+    root.querySelectorAll('[data-mech]').forEach(el => el.onclick = () => { state.mech = el.dataset.mech; render(); });
+    root.querySelectorAll('[data-inspect-auto]').forEach(el => el.onclick = () => { state.inspectingId = Number(el.dataset.inspectAuto); render(); });
+    root.querySelectorAll('[data-cap-inspect]').forEach(el => el.onclick = () => openCaptureInspector(el.dataset.capInspect));
+    root.querySelectorAll('[data-clone-auto]').forEach(el => el.onclick = () => {
+      const tpl = routineFromAuto(Number(el.dataset.cloneAuto));
+      if (tpl) { state.editorRoutine = cloneRoutine(tpl, s.routines||[]); state.editorRoutine.name = tpl.name; state.editorIsNew = true; state.routineMode = 'edit'; state.tab = 'routines'; state.inspectingId = null; render(); }
+    });
+    const aBack = document.getElementById('auto-insp-back'); if (aBack) aBack.onclick = () => { state.inspectingId = null; render(); };
+    const cBack = document.getElementById('cap-insp-back'); if (cBack) cBack.onclick = () => { state.inspectingCapture = null; render(); };
+    const bp = document.getElementById('batch-preset'); if (bp) bp.onchange = e => { state.batchPreset = e.target.value; render(); };
+    const bm = document.getElementById('batch-mins'); if (bm) bm.onchange = e => { state.perProgramMins = Number(e.target.value)||30; render(); };
+    const bc = document.getElementById('batch-cool'); if (bc) bc.onchange = e => { state.cooldownMins = Number(e.target.value)||0; render(); };
+    const sb = document.getElementById('start-batch-btn');
+    if (sb) sb.onclick = () => {
+      const ids = presetProgramIds(state.batchPreset, s.captures||[], state.perProgramMins);
+      if (ids.length) sendAction({ action: 'start_batch_capture', program_ids: ids, per_program_mins: state.perProgramMins, cooldown_mins: state.cooldownMins });
+    };
+    const rNew = document.getElementById('rou-new-btn');
+    if (rNew) rNew.onclick = () => { state.editorRoutine = newRoutineTemplate(s.routines||[]); state.editorIsNew = true; state.routineMode = 'edit'; render(); };
+    const rBack = document.getElementById('rou-back'); if (rBack) rBack.onclick = () => { state.routineMode = 'list'; state.viewingRoutineId = null; render(); };
+    root.querySelectorAll('[data-rou-view]').forEach(el => el.onclick = () => { state.viewingRoutineId = el.dataset.rouView; state.routineMode = 'view'; render(); });
+    root.querySelectorAll('[data-rou-edit]').forEach(el => el.onclick = () => {
+      const r = (s.routines||[]).find(x => x.id === el.dataset.rouEdit);
+      if (r) { state.editorRoutine = deepClone(r); state.editorIsNew = false; state.routineMode = 'edit'; render(); }
+    });
+    root.querySelectorAll('[data-rou-clone]').forEach(el => el.onclick = () => {
+      const r = (s.routines||[]).find(x => x.id === el.dataset.rouClone);
+      if (r) { state.editorRoutine = cloneRoutine(r, s.routines||[]); state.editorIsNew = true; state.routineMode = 'edit'; render(); }
+    });
+    if (state.tab === 'routines' && state.routineMode === 'edit') bindRoutineEditorEvents();
+
+    root.querySelectorAll('[data-hold]').forEach(el => {
+      const [axis, direction] = el.dataset.hold.split(':');
+      el.onpointerdown = () => sendCmd({ type: 'actuator', axis, direction });
+      const stop = () => sendCmd({ type: 'actuator', axis, direction: 'stop' });
+      el.onpointerup = stop; el.onpointercancel = stop; el.onpointerleave = stop;
+    });
+    const doLogout = async () => { await postJson('/api/auth/logout'); state.auth.authenticated = false; render(); };
+    const lb = document.getElementById('logout-btn'); if (lb) lb.onclick = doLogout;
+    const alb = document.getElementById('acct-logout-btn'); if (alb) alb.onclick = doLogout;
+    const mb = document.getElementById('mac-btn');
+    if (mb) mb.onclick = () => {
+      const v = document.getElementById('mac-in').value;
+      state.macInput = v;
+      if (s.connection === 'connected') sendAction({ action: 'disconnect' });
+      else sendAction({ action: 'connect', address: v });
+    };
+    const af = document.getElementById('acct-form');
+    if (af) {
+      document.getElementById('acct-cur-pw').oninput = e => { state.acctCurPw = e.target.value; };
+      document.getElementById('acct-new-user').oninput = e => { state.acctNewUser = e.target.value; };
+      document.getElementById('acct-new-pw').oninput = e => { state.acctNewPw = e.target.value; };
+      document.getElementById('acct-confirm-pw').oninput = e => { state.acctConfirmPw = e.target.value; };
+      af.onsubmit = async e => {
+        e.preventDefault();
+        if (state.acctBusy) return;
+        const cur = state.acctCurPw, nu = (state.acctNewUser || state.auth.username || 'admin').trim(), np = state.acctNewPw, cp = state.acctConfirmPw;
+        if (!cur) { state.acctStatus = { ok: false, msg: 'Enter your current password.' }; render(); return; }
+        if (!nu) { state.acctStatus = { ok: false, msg: 'Username cannot be empty.' }; render(); return; }
+        if (np && np !== cp) { state.acctStatus = { ok: false, msg: 'New passwords do not match.' }; render(); return; }
+        if (np && np.length < 4) { state.acctStatus = { ok: false, msg: 'New password must be at least 4 characters.' }; render(); return; }
+        state.acctBusy = true; state.acctStatus = null; render();
+        const res = await postJson('/api/auth/credentials', { current_password: cur, new_username: nu, new_password: np || null });
+        state.acctBusy = false;
+        if (res.status === 200 && res.data.ok) {
+          if (res.data.username) { state.auth.username = res.data.username; state.acctNewUser = res.data.username; }
+          state.acctCurPw = ''; state.acctNewPw = ''; state.acctConfirmPw = '';
+          state.acctStatus = { ok: true, msg: 'Credentials saved. Other signed-in devices have been signed out.' };
+        } else {
+          state.acctStatus = { ok: false, msg: (res.data && res.data.error) || 'Failed to update credentials.' };
+        }
+        render();
+      };
+    }
+  }
+
+  function connectWs() {
+    if (state.ws) try { state.ws.close(); } catch(_) {}
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const ws = new WebSocket(proto + '//' + location.host + '/ws');
+    state.ws = ws;
+    ws.onopen = () => { state.wsConnected = true; render(); };
+    ws.onmessage = ev => {
+      try {
+        state.snap = JSON.parse(ev.data);
+        // Avoid clobbering active text inputs inside routine editor or credentials form while typing
+        const ae = document.activeElement;
+        const typing = ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT');
+        if (!typing || (state.tab !== 'routines' && state.tab !== 'device')) render();
+      } catch(_) {}
+    };
+    ws.onclose = () => { state.wsConnected = false; setTimeout(connectWs, 1500); };
+  }
+  fetch('/api/auth/me').then(r => r.json()).then(async me => {
+    state.auth.checking = false;
+    state.auth.auth_enabled = !!me.auth_enabled;
+    state.auth.authenticated = !!me.authenticated;
+    state.auth.username = me.username;
+    state.acctNewUser = me.username || 'admin';
+    if (!state.auth.auth_enabled || state.auth.authenticated) {
+      try {
+        const sr = await fetch('/api/snapshot');
+        if (sr.ok) state.snap = await sr.json();
+      } catch(_) {}
+      const qs = new URLSearchParams(location.search);
+      if (state.tab === 'auto' && qs.get('inspect')) state.inspectingId = Number(qs.get('inspect'));
+      if (state.tab === 'routines' && qs.get('edit') === 'new') {
+        state.editorRoutine = newRoutineTemplate((state.snap && state.snap.routines) || []);
+        state.editorIsNew = true;
+        state.routineMode = 'edit';
+      }
+      if (state.tab === 'manual' && qs.get('mech')) state.mech = qs.get('mech');
+      connectWs();
+    }
+    render();
+  });
+  </script>
+</body>
+</html>
+"""

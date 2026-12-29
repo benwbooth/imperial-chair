@@ -1,0 +1,447 @@
+## Unified Pure-BenLang entry point for `imperial-server` (HTTP + WebSocket + BlueZ BLE + BenUI Desktop/Screenshot + Probe CLI).
+import crates.client.src.lib as imperial_client
+import crates.probe.src.cli as probe_cli
+import crates.protocol.src.lib as imperial_protocol
+import crates.server.src.auth as auth
+import crates.server.src.ble as ble
+import crates.server.src.capture as capture
+import crates.server.src.routes as routes
+import crates.server.src.sequencer as sequencer
+import crates.server.src.storage as storage
+import crates.web.src.app as web_app
+import env
+import fs
+import log
+import path
+import sync
+import ui
+from crates.server.src.auth import AuthManager
+from crates.server.src.ble import ChairController
+from crates.server.src.capture import CaptureEngine
+from crates.protocol.src.commands import ChairCommand, HeatZone
+from crates.protocol.src.api import ClientAction
+from path import Path
+from crates.server.src.routes import AppState
+from crates.server.src.sequencer import RoutineSequencer
+
+def _print_help -> ()
+  print "Warranty-safe cross-platform BLE controller & web server for Infinity Ultra Imperial (RT8801A)"
+  print ""
+  print "Usage: imperial-server [OPTIONS] [probe <SUBCOMMAND>...]"
+  print ""
+  print "Options:"
+  print "      --bind <BIND>            Interface address to bind [env: IMPERIAL_BIND=] [default: 0.0.0.0]"
+  print "      --port <PORT>            HTTP / WebSocket port [env: IMPERIAL_PORT=] [default: 3030]"
+  print "      --mac <MAC>              Optional BLE MAC address to auto-connect on startup"
+  print "      --read-only              Start in Read-Only Safety Mode [env: IMPERIAL_READ_ONLY=] [default: true]"
+  print "      --control                Allow write commands immediately on startup (sets read_only = false)"
+  print "      --demo                   Run with an offline chair simulator instead of Bluetooth LE"
+  print "      --static-dir <DIR>       Directory containing web assets [default: crates/web]"
+  print "      --data-dir <DIR>         Directory where routines.json and captures/ are persisted"
+  print "      --username <USERNAME>    Login username [default: admin]"
+  print "      --password <PASSWORD>    Login password [default: admin]"
+  print "      --no-auth                Disable login authentication entirely"
+  print "      --gui                    Open native BenUI window controller (uses demo simulator unless --mac)"
+  print "      --tab <TAB>              Initial UI tab for --gui / screenshot (home, auto, manual, routines, device)"
+  print "      --self-test              Verify protocol, storage, auth, BLE guardrails, client, and UI"
+  print "      --test-ui                Verify interactive BenUI hit-testing and command dispatch"
+  print "      --test-server            Bind ephemeral port and verify live HTTP + asset + snapshot endpoints"
+  print "  -h, --help                   Print help"
+  print "  -V, --version                Print version"
+
+def _env_truthy key:String -> bool
+  v = (env.get key ?? "").trim.to_ascii_lower
+  v == "1" or v == "true" or v == "yes" or v == "on"
+
+def _run_self_test -> i64
+  tmp_dir = Path "/tmp/imperial_self_test_data"
+  _ = fs.remove_tree (tmp_dir.display)
+  storage.init_data_dir (Some tmp_dir)
+  routines = storage.load_routines ()
+  if routines.is_empty
+    print "FAIL: storage routines empty"
+    return 1
+  print "protocol: ok (${routines.length} routines)"
+  print "storage: ok"
+
+  mgr = AuthManager.new "admin" (Some "admin")
+  if (mgr.verify_credentials "admin" "admin").is_none
+    print "FAIL: auth verify failed"
+    return 1
+  print "auth: ok"
+
+  ctrl = ChairController.new true true routines []
+  if (ctrl.send_command (ChairCommand.Power true)).is_ok
+    print "FAIL: read-only did not block Power"
+    return 1
+  ctrl.set_read_only false
+  if (ctrl.send_command (ChairCommand.Power true)).is_err
+    print "FAIL: unlocked Power failed"
+    return 1
+  if not ctrl.get_snapshot.status.powered_on
+    print "FAIL: demo status did not power on"
+    return 1
+  print "controller: ok"
+
+  ccli = imperial_client.ImperialClient.new "https://imperial.example.org/" "/nonexistent"
+  if (ccli.ws_url ()) != "wss://imperial.example.org/ws"
+    print "FAIL: client ws_url mismatch"
+    return 1
+  print "client: ok"
+
+  mut ui_st = web_app.WebUiState.new (ctrl.get_snapshot ())
+  tree = web_app.build_tree ui_st
+  if tree.nodes.is_empty
+    print "FAIL: BenUI tree empty"
+    return 1
+  html = ui.render_html tree "Ultra Imperial"
+  if not (html.contains "Ultra Imperial")
+    print "FAIL: render_html missing title"
+    return 1
+  print "web_ui: ok (${tree.nodes.length} nodes)"
+  print "self_test: ok"
+  _ = fs.remove_tree (tmp_dir.display)
+  0
+
+def _hit_center tree:ui.UiTree action:String -> (i64, i64)
+  for n in tree.nodes
+    if n.action == action and n.rect.w > 0 and n.rect.h > 0
+      return (n.rect.x + n.rect.w / 2, n.rect.y + n.rect.h / 2)
+  (-1, -1)
+
+def _run_ui_tests -> i64
+  tmp_dir = Path "/tmp/imperial_ui_test_data"
+  _ = fs.remove_tree (tmp_dir.display)
+  storage.init_data_dir (Some tmp_dir)
+  routines = storage.load_routines ()
+  ctrl = ChairController.new true true routines []
+  seq = RoutineSequencer.new ctrl
+  cap = CaptureEngine.new ctrl seq
+  amgr = AuthManager.new "admin" None
+  app_st = AppState { ctrl: ctrl, seq: seq, cap: cap, auth: amgr, static_dir: "crates/web" }
+
+  mut ui_st = web_app.WebUiState.new (ctrl.get_snapshot ())
+  canvas = ui.canvas_new ui_st.win_w ui_st.win_h
+
+  ## 1. Navigation sidebar hit-testing across all 5 tabs
+  for t in ["auto", "manual", "routines", "device", "home"]
+    mut tree = web_app.build_tree ui_st
+    ui.render_tree canvas tree 0
+    act = "nav:${t}"
+    pt = _hit_center tree act
+    if pt.0 < 0
+      print "FAIL: missing nav button $act"
+      return 1
+    got = ui.hit_test tree pt.0 pt.1
+    if got != act
+      print "FAIL: hit_test $act got=$got"
+      return 1
+    _ = web_app.handle_local_action got ui_st
+
+  ## 2. Read-only Unlock banner -> Power On -> Zero-G 2 -> Back Heat 3 -> E-Stop
+  for click_act in ["auth:unlock", "cmd:power", "cmd:zg:2", "cmd:heat:back:3", "act:estop"]
+    ui_st.snapshot = ctrl.get_snapshot ()
+    tree = web_app.build_tree ui_st
+    pt = _hit_center tree click_act
+    if pt.0 < 0
+      print "FAIL: missing button $click_act"
+      return 1
+    got = ui.hit_test tree pt.0 pt.1
+    if got != click_act
+      print "FAIL: hit_test $click_act got=$got"
+      return 1
+    if let Some(ca) = web_app.action_to_client got ui_st
+      if let Err(e) = routes.handle_action app_st ca
+        print "FAIL: action $click_act error=$e"
+        return 1
+
+  final_snap = ctrl.get_snapshot ()
+  if final_snap.read_only or not final_snap.status.powered_on or not final_snap.status.paused
+    print "FAIL: unexpected final chair state after interactive sequence"
+    return 1
+
+  ## 3. Exercise Auto batch config, Manual lower mech/rollers/width/speed, Routines editor, and Device firmware query
+  _ = web_app.handle_local_action "nav:auto" ui_st
+  _ = web_app.handle_local_action "auto:preset:core4" ui_st
+  _ = web_app.handle_local_action "auto:mins:15" ui_st
+  _ = web_app.handle_local_action "auto:cool:3" ui_st
+  _ = web_app.build_tree ui_st
+
+  _ = web_app.handle_local_action "nav:manual" ui_st
+  _ = web_app.handle_local_action "man:mech:lower" ui_st
+  for mact in ["man:lt:knead", "man:width:wide", "man:speed:4", "man:footroller:2", "man:calfroller:3"]
+    if let Some(ca) = web_app.action_to_client mact ui_st
+      if let Err(e) = routes.handle_action app_st ca
+        print "FAIL: manual action $mact error=$e"
+        return 1
+  _ = web_app.build_tree ui_st
+
+  _ = web_app.handle_local_action "nav:routines" ui_st
+  _ = web_app.handle_local_action "rou:new" ui_st
+  _ = web_app.handle_local_action "rou:ed:add_step" ui_st
+  _ = web_app.handle_local_action "rou:ed:up:2" ui_st
+  _ = web_app.handle_local_action "rou:ed:utech:0:shiatsu_4d" ui_st
+  _ = web_app.handle_local_action "rou:ed:rec_mode:0:pose" ui_st
+  _ = web_app.handle_local_action "rou:ed:air_mode:0:zones" ui_st
+  _ = web_app.handle_local_action "rou:ed:hback:0:3" ui_st
+  _ = web_app.handle_local_action "rou:ed:dur:0:2" ui_st
+  _ = web_app.build_tree ui_st
+  if let Some(ca_save) = web_app.action_to_client "rou:save" ui_st
+    if let Err(e) = routes.handle_action app_st ca_save
+      print "FAIL: routine save error=$e"
+      return 1
+  if ctrl.get_snapshot.routines.length <= routines.length
+    print "FAIL: saved custom routine did not persist in snapshot"
+    return 1
+
+  _ = web_app.handle_local_action "nav:device" ui_st
+  if let Some(ca_fw) = web_app.action_to_client "dev:fw_query" ui_st
+    if let Err(e) = routes.handle_action app_st ca_fw
+      print "FAIL: fw_query error=$e"
+      return 1
+  ui_st.snapshot = ctrl.get_snapshot ()
+  _ = web_app.build_tree ui_st
+
+  ui.canvas_free canvas
+  _ = fs.remove_tree (tmp_dir.display)
+  print "ui_interactive: ok"
+  0
+
+def _run_benui_gui demo_mode:bool read_only:bool initial_tab:String -> i64
+  tmp_dir = Path "/tmp/imperial_gui_state"
+  _ = fs.create_dir_all (tmp_dir.display)
+  storage.init_data_dir (Some tmp_dir)
+  routines = storage.load_routines ()
+  captures = storage.load_capture_summaries ()
+  ctrl = ChairController.new demo_mode read_only routines captures
+  seq = RoutineSequencer.new ctrl
+  cap = CaptureEngine.new ctrl seq
+  amgr = AuthManager.new "admin" None
+  app_st = AppState { ctrl: ctrl, seq: seq, cap: cap, auth: amgr, static_dir: "crates/web" }
+
+  mut ui_st = web_app.WebUiState.new (ctrl.get_snapshot ())
+  if not initial_tab.is_empty
+    ui_st.tab = initial_tab
+
+  is_shot = not (env.get "BENUI_SCREENSHOT" ?? "").is_empty
+  if ui.window_open_app "Ultra Imperial" "org.imperial.chair" false
+    iw = ui.window_width
+    ih = ui.window_height
+    if iw >= 480 and ih >= 360
+      ui_st.win_w = iw
+      ui_st.win_h = ih
+    canvas = ui.canvas_new ui_st.win_w ui_st.win_h
+    mut tree = web_app.build_tree ui_st
+    ui.render_tree canvas tree 0
+    _ = ui.window_present canvas
+    if is_shot
+      ui.canvas_free canvas
+      return 0
+
+    mut hovered = ""
+    mut dirty = false
+    mut quit = false
+    snap_ch = ctrl.subscribe_snapshots ()
+    while not quit
+      for s in (snap_ch.try_drain ())
+        ui_st.snapshot = s
+        dirty = true
+      if dirty
+        ui.repaint_begin_frame ()
+        ui_st.snapshot = ctrl.get_snapshot ()
+        tree = web_app.build_tree ui_st
+        ui.render_tree_hovered canvas tree hovered
+        _ = ui.window_present canvas
+        dirty = false
+      ev = ui.window_wait_event_timeout 120
+      if ev < 0
+        quit = true
+      elif ev == 1
+        act = ui.hit_test tree (ui.mouse_x) (ui.mouse_y)
+        if not act.is_empty
+          if act == "acct:save"
+            if ui_st.acct_cur_pw.is_empty
+              ui_st.acct_status_ok = false
+              ui_st.acct_status_msg = "Enter your current password."
+            elif ui_st.acct_new_user.trim.is_empty
+              ui_st.acct_status_ok = false
+              ui_st.acct_status_msg = "Username cannot be empty."
+            elif (not ui_st.acct_new_pw.is_empty) and (ui_st.acct_new_pw != ui_st.acct_confirm_pw)
+              ui_st.acct_status_ok = false
+              ui_st.acct_status_msg = "New passwords do not match."
+            else
+              npw = if ui_st.acct_new_pw.is_empty then None else Some ui_st.acct_new_pw
+              match app_st.auth.update_credentials [] ui_st.acct_cur_pw ui_st.acct_new_user npw
+                Ok(u) ->
+                  ui_st.cur_user = u
+                  ui_st.acct_new_user = u
+                  ui_st.acct_cur_pw = ""
+                  ui_st.acct_new_pw = ""
+                  ui_st.acct_confirm_pw = ""
+                  ui_st.acct_status_ok = true
+                  ui_st.acct_status_msg = "Credentials saved."
+                Err(e) ->
+                  ui_st.acct_status_ok = false
+                  ui_st.acct_status_msg = e
+            dirty = true
+          elif web_app.handle_local_action act ui_st
+            dirty = true
+          elif let Some(ca) = web_app.action_to_client act ui_st
+            _ = routes.handle_action app_st ca
+            ui_st.snapshot = ctrl.get_snapshot ()
+            dirty = true
+      elif ev == 2
+        if web_app.handle_text_key (ui.ui_key_code ()) (ui.ui_key_char ()) ui_st
+          dirty = true
+      elif ev == 3
+        ui_st.win_w = ui.window_width
+        ui_st.win_h = ui.window_height
+        ui.canvas_resize canvas ui_st.win_w ui_st.win_h
+        dirty = true
+      elif ev == 4
+        dy = ui.ui_scroll_dy
+        ui_st.scroll_y -= (dy * 36)
+        if ui_st.scroll_y < 0
+          ui_st.scroll_y = 0
+        dirty = true
+      elif ev == 5
+        nh = ui.hit_test tree (ui.mouse_x) (ui.mouse_y)
+        if nh != hovered
+          hovered = nh
+          dirty = true
+    ctrl.unsubscribe_snapshots snap_ch
+    ui.canvas_free canvas
+  0
+
+def main -> i64
+  all_args = env.args ()
+  args = if all_args.length > 1 then all_args[1:] else []
+
+  if not args.is_empty and args[0] == "probe"
+    return probe_cli.run_probe_cli args[1:]
+
+  mut bind_addr = env.get "IMPERIAL_BIND" ?? "0.0.0.0"
+  mut port: i64 = (env.get "IMPERIAL_PORT" ?? "3030").parse[i64] ?? 3030
+  mut mac = env.get "IMPERIAL_MAC" ?? ""
+  mut read_only = if (env.get "IMPERIAL_READ_ONLY").is_some then (_env_truthy "IMPERIAL_READ_ONLY") else true
+  mut control = _env_truthy "IMPERIAL_CONTROL"
+  mut demo = _env_truthy "IMPERIAL_DEMO"
+  mut static_dir = env.get "IMPERIAL_WEB_DIR" ?? "crates/web"
+  mut data_dir_str = env.get "IMPERIAL_DATA_DIR" ?? ""
+  mut username = env.get "IMPERIAL_USERNAME" ?? "admin"
+  mut password = env.get "IMPERIAL_PASSWORD" ?? "admin"
+  mut no_auth = _env_truthy "IMPERIAL_NO_AUTH"
+  mut gui_mode = false
+  mut initial_tab = "home"
+
+  mut i: i64 = 0
+  while i < args.length
+    a = args[i]
+    if a == "-h" or a == "--help"
+      _print_help ()
+      return 0
+    elif a == "-V" or a == "--version"
+      print "imperial-server 0.1.0"
+      return 0
+    elif a == "--self-test"
+      return _run_self_test ()
+    elif a == "--test-ui"
+      return _run_ui_tests ()
+    elif a == "--test-server"
+      tmp_srv = Path "/tmp/imperial_srv_test_data"
+      _ = fs.remove_tree (tmp_srv.display)
+      storage.init_data_dir (Some tmp_srv)
+      routines = storage.load_routines ()
+      ctrl = ChairController.new true true routines []
+      seq = RoutineSequencer.new ctrl
+      cap = CaptureEngine.new ctrl seq
+      amgr = AuthManager.new "admin" None
+      st = AppState { ctrl: ctrl, seq: seq, cap: cap, auth: amgr, static_dir: static_dir }
+      rc = routes.serve_http "127.0.0.1" 0 st true
+      _ = fs.remove_tree (tmp_srv.display)
+      return rc
+    elif a == "--bind" and i + 1 < args.length
+      bind_addr = args[i + 1]
+      i += 2
+      continue
+    elif a == "--port" and i + 1 < args.length
+      port = args[i + 1].parse[i64] ?? 3030
+      i += 2
+      continue
+    elif a == "--mac" and i + 1 < args.length
+      mac = args[i + 1]
+      i += 2
+      continue
+    elif a == "--read-only"
+      read_only = true
+    elif a == "--control"
+      control = true
+    elif a == "--demo"
+      demo = true
+    elif a == "--gui"
+      gui_mode = true
+    elif a == "--tab" and i + 1 < args.length
+      initial_tab = args[i + 1]
+      i += 2
+      continue
+    elif a == "--static-dir" and i + 1 < args.length
+      static_dir = args[i + 1]
+      i += 2
+      continue
+    elif a == "--data-dir" and i + 1 < args.length
+      data_dir_str = args[i + 1]
+      i += 2
+      continue
+    elif a == "--username" and i + 1 < args.length
+      username = args[i + 1]
+      i += 2
+      continue
+    elif a == "--password" and i + 1 < args.length
+      password = args[i + 1]
+      i += 2
+      continue
+    elif a == "--no-auth"
+      no_auth = true
+    i += 1
+
+  if control
+    read_only = false
+
+  is_shot = not (env.get "BENUI_SCREENSHOT" ?? "").is_empty
+  if is_shot or gui_mode
+    use_demo = if is_shot and mac.is_empty then true else (if gui_mode and mac.is_empty then true else demo)
+    return _run_benui_gui use_demo read_only initial_tab
+
+  if not data_dir_str.is_empty
+    storage.init_data_dir (Some (Path data_dir_str))
+  else
+    storage.init_data_dir None
+
+  routines = storage.load_routines ()
+  captures = storage.load_capture_summaries ()
+  ctrl = ChairController.new demo read_only routines captures
+  ctrl.spawn_link_supervisor ()
+  seq = RoutineSequencer.new ctrl
+  cap = CaptureEngine.new ctrl seq
+
+  trimmed_mac = mac.trim
+  if not trimmed_mac.is_empty
+    ctrl_bg = ctrl
+    _ = spawn fn ()
+      if let Err(e) = ctrl_bg.connect trimmed_mac
+        log.warn "Auto-connect to $trimmed_mac failed: $e"
+
+  pw_opt = if no_auth then None else Some password
+  amgr = AuthManager.new username pw_opt
+  app_state = AppState { ctrl: ctrl, seq: seq, cap: cap, auth: amgr, static_dir: static_dir }
+
+  mut auth_desc = "DISABLED"
+  if let Some(u) = amgr.configured_username ()
+    auth_desc = "ENABLED (user '$u')"
+  safe_desc = if read_only then "READ-ONLY (unlock in UI to send commands)" else "CONTROL ENABLED"
+  log.info "Infinity Ultra Imperial Controller starting on http://${bind_addr}:${port}"
+  log.info "Auth: ${auth_desc} | Safety mode: ${safe_desc} | Demo: ${demo} | Static dir: ${static_dir} | Data file: ${storage.routines_file_path.display}"
+
+  routes.serve_http bind_addr port app_state false
+
+exit main

@@ -1,0 +1,150 @@
+## Pure-BenLang persistence for routines, sessions, auth credentials, and telemetry captures.
+import dirs
+import env
+import fs
+import json
+import log
+import path
+from path import Path
+from imperial_protocol import CaptureRecord, CaptureSummary, Routine, default_starter_routines, ensure_builtin_routines
+
+def _default_data_dir -> Path
+  cfg = dirs.config_dir ?? (Path ".")
+  cfg.join "imperial-chair"
+
+pub def init_data_dir dir:Option[Path] -> ()
+  resolved = match dir
+    Some(d) -> d
+    None -> _default_data_dir
+  env.set_var "IMPERIAL_DATA_DIR" (resolved.display)
+
+pub def data_dir -> Path
+  raw = (env.get "IMPERIAL_DATA_DIR" ?? "").trim
+  if not raw.is_empty
+    return Path raw
+  _default_data_dir
+
+pub def routines_file_path -> Path = data_dir.join "routines.json"
+pub def sessions_file_path -> Path = data_dir.join "sessions.json"
+pub def auth_file_path -> Path = data_dir.join "auth.json"
+pub def captures_dir -> Path = data_dir.join "captures"
+
+def _is_valid_capture_byte b:i64 -> bool
+  (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 45 or b == 95
+
+pub def sanitize_capture_id id:String -> Result[String, String]
+  if id.is_empty or id.length > 80
+    return Err "Invalid capture ID"
+  mut i: i64 = 0
+  while i < id.length
+    if not (_is_valid_capture_byte (str_byte_at id i))
+      return Err "Invalid capture ID"
+    i += 1
+  Ok id
+
+pub def save_capture rec:CaptureRecord -> Result[(), String]
+  id = (sanitize_capture_id rec.id)?
+  dir = captures_dir
+  if let Err(e) = fs.create_dir_all (dir.display)
+    return Err "create_dir_all captures failed: $e"
+  fpath = dir.join "${id}.json"
+  pretty = json.to_string_pretty (json.parse (rec.to_json))
+  if let Err(e) = fs.write (fpath.display) pretty
+    return Err "write capture failed: $e"
+  log.info "Saved telemetry capture '${rec.program_name}' (${rec.sample_count} samples, ${rec.frames.length} frames) to ${fpath.display}"
+  Ok ()
+
+pub def load_capture id:String -> Result[CaptureRecord, String]
+  clean = (sanitize_capture_id id)?
+  fpath = captures_dir.join "${clean}.json"
+  match fs.read_to_string (fpath.display)
+    Err(e) -> Err "Failed to read capture '${clean}': $e"
+    Ok(text) ->
+      match CaptureRecord.from_json text
+        Ok(rec) -> Ok rec
+        Err(e) -> Err "Failed to parse capture '${clean}': $e"
+
+pub def delete_capture id:String -> Result[(), String]
+  clean = (sanitize_capture_id id)?
+  fpath = captures_dir.join "${clean}.json"
+  if fs.path_exists (fpath.display)
+    if let Err(e) = fs.write (fpath.display) ""
+      return Err "Failed to delete capture '${clean}': $e"
+    _ = fs.remove_file (fpath.display)
+  Ok ()
+
+pub def load_capture_summaries -> Array[CaptureSummary]
+  dir = captures_dir
+  if not (fs.path_exists (dir.display))
+    return []
+  files = fs.list_dir (dir.display)
+  mut out: Array[CaptureSummary] = []
+  for name in files
+    if not (name.ends_with ".json")
+      continue
+    fpath = dir.join name
+    if let Ok(text) = fs.read_to_string (fpath.display)
+      if let Ok(rec) = CaptureRecord.from_json text
+        out.push (rec.to_summary)
+  ## Sort newest-first by started_at_ms
+  mut i: i64 = 0
+  while i < out.length
+    mut best = i
+    mut j = i + 1
+    while j < out.length
+      if out[j].started_at_ms > out[best].started_at_ms
+        best = j
+      j += 1
+    if best != i
+      tmp = out[i]
+      out[i] = out[best]
+      out[best] = tmp
+    i += 1
+  out
+
+pub def load_routines -> Array[Routine]
+  fpath = routines_file_path
+  if fs.path_exists (fpath.display)
+    match fs.read_to_string (fpath.display)
+      Err(e) -> log.warn "Failed to read ${fpath.display}: $e; using starter routines"
+      Ok(text) ->
+        if let Ok(j) = json.try_parse text
+          items = json.array_items (json.stringify j)
+          mut list: Array[Routine] = []
+          for it in items
+            if let Ok(r) = Routine.from_json (json.stringify it)
+              list.push r
+          if not list.is_empty
+            return ensure_builtin_routines list
+        else
+          log.warn "Failed to parse ${fpath.display}; using starter routines"
+  defaults = default_starter_routines ()
+  _ = save_routines defaults
+  defaults
+
+pub def save_routines routines:Array[Routine] -> Result[(), String]
+  fpath = routines_file_path
+  parent = fpath.parent
+  if not (parent.display.is_empty)
+    if let Err(e) = fs.create_dir_all (parent.display)
+      return Err "create_dir_all failed: $e"
+  mut raw_items: Array[String] = []
+  for r in routines
+    raw_items.push (r.to_json)
+  compact = json.arr raw_items
+  pretty = json.to_string_pretty (json.parse compact)
+  if let Err(e) = fs.write (fpath.display) pretty
+    return Err "write routines failed: $e"
+  log.info "Saved ${routines.length} routine(s) to ${fpath.display}"
+  Ok ()
+
+test "storage_routines_and_capture_sanitize"
+  mut d = Path "/tmp/imperial-storage-test"
+  _ = fs.remove_tree (d.display)
+  init_data_dir (Some d)
+  assert_eq (sanitize_capture_id "auto-1-100").unwrap "auto-1-100"
+  assert (sanitize_capture_id "../bad").is_err
+  rs = load_routines ()
+  assert (not rs.is_empty)
+  assert (fs.path_exists (routines_file_path.display))
+  _ = fs.remove_tree (d.display)

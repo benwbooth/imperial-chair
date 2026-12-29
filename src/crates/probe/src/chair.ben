@@ -1,0 +1,209 @@
+## Auto-ported from chair.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+from imperial_protocol import AppSnapshot
+from imperial_protocol import BleConnectionState
+from imperial_protocol import ChairCommand
+from imperial_protocol import ChairStatus
+from imperial_protocol import ClientAction
+
+def _ben_fmt_float val:f64 prec:i64 -> String
+  mut neg = false
+  mut v = val
+  if v < 0.0
+    neg = true
+    v = -v
+  mut scale: f64 = 1.0
+  mut p: i64 = 0
+  while p < prec
+    scale = scale * 10.0
+    p += 1
+  whole = (trunc_i32 (math_floor v)) as i64
+  iscale = (trunc_i32 scale) as i64
+  mut frac = (trunc_i32 ((v - (whole as f64)) * scale + 0.5)) as i64
+  mut w_out = whole
+  if iscale > 0 and frac >= iscale
+    w_out += 1
+    frac -= iscale
+  sgn = if neg == true then "-" else ""
+  if prec <= 0
+    return "$sgn$w_out"
+  mut fs = "$frac"
+  while fs.length < prec
+    fs = "0$fs"
+  "$sgn$w_out.$fs"
+## With nobody in the chair the body scan times out after about 110 s.
+const SCAN_LIMIT_S: f64 = 330.0
+## Why a run stops before its plan is done.
+@derive(Debug, Eq)
+pub enum Stop
+  ## Stop the whole run. `hands_off`: send the chair nothing more, not even power off
+  ## (a pinch sensor triggered, or someone else is using the chair).
+  Abort(why: String, hands_off: bool)
+  ## Stopped from outside (SIGTERM or Ctrl-C): switch the chair off and leave.
+  Outside
+
+pub type Res[T] = Result[T, Stop]
+pub def abort[T] why:String -> Res[T]
+  Err (Stop.Abort why false)
+
+pub def hands_off[T] why:String -> Res[T]
+  Err (Stop.Abort why true)
+
+## What an unattended run reads from one snapshot of the server.
+@derive(Debug, Default, Eq)
+pub struct View
+  ## The server has its Bluetooth link to the chair.
+  connected: bool
+  ## Status frames received over this link so far.
+  rx_frames: u64
+  powered_on: bool
+  ## 0 standby, 1 resetting (returning upright), 2 on, 3 running.
+  running_state: u8
+  program: u8
+  paused: bool
+  scanning: u8
+  adjust_countdown: u8
+  remain_s: u16
+  elapsed_s: u16
+  pinch: bool
+  ## A recording is running on the server.
+  recording: bool
+  ## A custom routine is running on the server.
+  routine: bool
+  upper_track: u8
+  lower_track: u8
+  backrest: u8
+  legrest: u8
+
+impl View
+  pub def default -> View
+    View
+      connected: false
+      rx_frames: 0
+      powered_on: false
+      running_state: 0
+      program: 0
+      paused: false
+      scanning: 0
+      adjust_countdown: 0
+      remain_s: 0
+      elapsed_s: 0
+      pinch: false
+      recording: false
+      routine: false
+      upper_track: 0
+      lower_track: 0
+      backrest: 0
+      legrest: 0
+  pub def default_val -> View = View.default
+
+impl From[AppSnapshot] for View
+  def r_from s:AppSnapshot -> View
+    mut st = s.status
+    View { connected: s.connection == BleConnectionState.Connected, rx_frames: s.link_quality.rx_frames, powered_on: st.powered_on, running_state: st.running_state, program: st.auto_program_id, paused: st.paused, scanning: st.shoulder_scanning, adjust_countdown: st.shoulder_adjust_countdown, remain_s: st.remain_seconds, elapsed_s: st.elapsed_seconds, pinch: st.pinch.any_triggered, recording: s.capture_run.active, routine: s.routine_run.active, upper_track: st.mechs.upper_track, lower_track: st.mechs.lower_track, backrest: st.mechs.backrest, legrest: st.mechs.legrest }
+
+## What a probe needs from the outside world.
+pub protocol Chair
+  ## The server's current state. Waits out a server restart; `Err` once it gives up.
+  def snapshot inout self -> Res[AppSnapshot]
+  ## Do something on the server or chair. A refusal is logged, not an error: every step
+  ## that matters is checked against the next snapshot.
+  def act inout self action:ClientAction -> Res[()]
+  ## Seconds on a clock that only moves forward.
+  def now self -> f64
+  ## The wall clock, in milliseconds since 1970 (marks and recording names carry it).
+  def epoch_ms self -> u64
+  def sleep inout self secs:f64 -> Res[()]
+  def log inout self msg:String -> ()
+  def view inout self -> Res[View]
+    self.snapshot.map (fn (s) = View.r_from s)
+  def status inout self -> Res[ChairStatus]
+    self.snapshot.map (fn (s) = s.status)
+
+## Press a key on the chair and give it the usual 0.45 s before the next one.
+pub def send inout c:Chair command:ChairCommand -> Res[()]
+  (c.act (ClientAction.SendCommand { command: command }))?
+  c.sleep 0.45
+
+pub def check_pinch v:View -> Res[()]
+  if v.pinch
+    return hands_off "a pinch sensor triggered"
+  Ok ()
+
+## The server connected to the chair, with frames arriving.
+pub def wait_connected inout c:Chair wait_s:f64 -> Res[View]
+  mut t0 = c.now
+  while true
+    mut v = View.r_from (c.snapshot?)
+    if v.connected and (v.rx_frames > 3)
+      return Ok v
+    if (c.now - t0) >= wait_s
+      return abort "the server did not get its Bluetooth link to the chair back"
+    (c.sleep 3.0)?
+  ()
+
+## The chair connected and fully off. After a power-off it reports state 1 while it returns
+## upright, which is waited for; state 2 or 3 means someone switched it on.
+pub def wait_off inout c:Chair wait_s:f64 -> Res[View]
+  mut t0 = c.now
+  while true
+    mut v = (wait_connected c 600.0)?
+    if not v.powered_on
+      return Ok v
+    (check_pinch v)?
+    if v.running_state >= 2
+      return hands_off "the chair is on although this run left it off: someone may be using it"
+    if (c.now - t0) > wait_s
+      return abort "the chair did not finish switching off within ${_ben_fmt_float wait_s 0} s"
+    (c.sleep 3.0)?
+  ()
+
+## Body scan: nobody is in the chair, so it times out after about 110 s. The adjust prompt
+## that follows is skipped. True once the program itself is running.
+pub def wait_scan inout c:Chair pid:u8 -> Res[bool]
+  mut t0 = c.now
+  mut last_skip = -1.0 / 0.0
+  while (c.now - t0) < SCAN_LIMIT_S
+    mut v = View.r_from (c.snapshot?)
+    (check_pinch v)?
+    mut wall = c.now - t0
+    if ((v.adjust_countdown > 0) and (wall >= 6.0)) and ((c.now - last_skip) >= 8.0)
+      (send c ChairCommand.SkipShoulderAdjust)?
+      last_skip = c.now
+    if (((((wall >= 6.0) and (v.running_state >= 2)) and (not v.paused)) and (v.scanning == 0)) and (v.adjust_countdown == 0)) and (v.program == pid)
+      return Ok true
+    if (wall >= 20.0) and (not v.powered_on)
+      return Ok false
+    (c.sleep 1.0)?
+  Ok false
+
+## A snapshot that reads back as `v`, for simulated chairs.
+pub def snapshot_of v:View -> AppSnapshot
+  mut s = AppSnapshot.default_val
+  s.connection = if (v.connected) == true then BleConnectionState.Connected else BleConnectionState.Disconnected
+  s.link_quality.rx_frames = v.rx_frames
+  s.status.powered_on = v.powered_on
+  s.status.running_state = v.running_state
+  s.status.auto_program_id = v.program
+  s.status.paused = v.paused
+  s.status.shoulder_scanning = v.scanning
+  s.status.shoulder_adjust_countdown = v.adjust_countdown
+  s.status.remain_seconds = v.remain_s
+  s.status.elapsed_seconds = v.elapsed_s
+  s.status.pinch.back = v.pinch
+  s.capture_run.active = v.recording
+  s.routine_run.active = v.routine
+  s.status.mechs.upper_track = v.upper_track
+  s.status.mechs.lower_track = v.lower_track
+  s.status.mechs.backrest = v.backrest
+  s.status.mechs.legrest = v.legrest
+  s
+
+@test
+def test_a_view_survives_the_round_trip_through_a_snapshot -> ()
+  mut v = View { connected: true, rx_frames: 9, powered_on: true, running_state: 3, program: 7, paused: true, scanning: 2, adjust_countdown: 4, remain_s: 1234, elapsed_s: 56, pinch: true, recording: true, routine: true, upper_track: 150, lower_track: 40, backrest: 70, legrest: 200 }
+  assert_eq (View.r_from (snapshot_of v)) v
+  assert_eq (View.r_from (snapshot_of View.default_val)) View.default_val
+
+test "a_view_survives_the_round_trip_through_a_snapshot"
+  test_a_view_survives_the_round_trip_through_a_snapshot
+

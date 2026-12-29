@@ -1,0 +1,28 @@
+## Auto-ported from smoke.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import env
+import sync
+import imperial_client
+
+struct Print
+
+impl ImperialListener for Print
+  def on_snapshot self s:imperial_protocol.AppSnapshot -> ()
+    print "live: ${s.connection} powered=${s.status.powered_on} rssi=${s.link_quality.rssi_dbm}"
+  def on_link self state:LinkState -> ()
+    print "link: $state"
+
+def main -> ()
+  mut a: Array[String] = env.args.skip 1
+  mut dir = env.temp_dir.join "imperial-client-smoke"
+  mut c = ImperialClient.new a[0] dir
+  _blk0 = do
+    print "auth: ${c.auth_status}"
+    print "sign in: ${c.sign_in a[1] a[2]}"
+    mut s = c.snapshot.expect "snapshot"
+    print "snapshot: ${s.connection}, ${s.routines.length} routines, ${s.captures.length} captures"
+    ()
+  block_on _blk0
+  c.start_live Print
+  sync.sleep_ms (5 * 1000)
+  c.stop_live
+

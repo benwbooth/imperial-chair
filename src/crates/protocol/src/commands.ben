@@ -1,0 +1,560 @@
+## Auto-ported from commands.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+
+@derive(Debug, Eq, Json, FromJson)
+@serde(rename_all = "snake_case")
+pub enum AirbagZone
+  All
+  Shoulder
+  Arm
+  Back
+  Hips
+  CalfLeg
+  Foot
+
+@derive(Debug, Eq, Json, FromJson)
+@serde(rename_all = "snake_case")
+pub enum HeatZone
+  All
+  Back
+  Calf
+  Foot
+  Core
+
+@derive(Debug, Eq, Json, FromJson)
+@serde(rename_all = "snake_case")
+pub enum MechSelector
+  Both
+  Upper
+  Lower
+
+@derive(Debug, Eq, Json, FromJson)
+@serde(rename_all = "snake_case")
+pub enum FocusZone
+  Whole
+  Partial
+  Point
+
+@derive(Debug, Eq, Json, FromJson)
+@serde(rename_all = "snake_case")
+pub enum MassageWidth
+  Narrow
+  Medium
+  Wide
+
+@derive(Debug, Eq, Json, FromJson)
+@serde(rename_all = "snake_case")
+pub enum MassageTechnique
+  Knead
+  Tap
+  Knock
+  Shiatsu
+  Sync
+  Shiatsu4D
+  KneadReverse
+  KneadRub
+  TappingRhythm
+  TappingVariable
+  Tuina
+  BoneRelax
+
+@derive(Debug, Eq, Json, FromJson)
+@serde(rename_all = "snake_case")
+pub enum LowerMechTechnique
+  Knead
+  Tap
+  Knock
+  Sync
+
+@derive(Debug, Eq, Json, FromJson)
+@serde(rename_all = "snake_case")
+pub enum ActuatorDirection
+  Stop
+  UpOrExtend
+  DownOrRetract
+
+@derive(Debug, Eq, Json, FromJson)
+@serde(rename_all = "snake_case")
+pub enum ActuatorAxis
+  Backrest
+  Footrest
+  LegExtension
+  MechPosition
+
+@derive(Debug, Eq, Json, FromJson)
+@serde(tag = "type", rename_all = "snake_case")
+pub enum ChairCommand
+  Power(on: bool)
+  Pause(paused: bool)
+  AutoProgram(program_id: u8)
+  UpperTechnique(technique: MassageTechnique)
+  LowerTechnique(technique: LowerMechTechnique)
+  FocusZone(mech: MechSelector, zone: FocusZone)
+  Width(width: MassageWidth)
+  Speed(mech: MechSelector, level: u8)
+  Strength4D(level: u8)
+  AirbagToggle(zone: AirbagZone, on: bool)
+  AirbagStrength(zone: AirbagZone, level: u8)
+  Heat(zone: HeatZone, level: u8)
+  FootRollers(speed: u8)
+  CalfRollers(speed: u8)
+  ZeroGravity(position: u8)
+  Actuator(axis: ActuatorAxis, direction: ActuatorDirection)
+  SessionTimer(minutes: u8)
+  LedLights(on: bool)
+  SleepMode(on: bool)
+  VoiceControl(on: bool)
+  VoiceSpeech(on: bool)
+  ChildLock(on: bool)
+  RockingChair(on: bool)
+  Volume(level: u8)
+  SkipShoulderAdjust
+
+impl ChairCommand
+  ## Convert to the official 16-bit Rongtai `Standard.json` key code.
+  pub def to_key_code self -> Option[u16]
+    _mv45 = do
+      _ms0 = self
+      mut _mf1 = false
+      mut _mres2: Option[i64] = None
+      if not _mf1
+        match _ms0
+          ChairCommand.Power(_vf3) ->
+            if (_vf3 == true)
+              _mf1 = true
+              _mres2 = Some (0x0001)
+          _ -> ()
+      if not _mf1
+        match _ms0
+          ChairCommand.Power(_vf4) ->
+            if (_vf4 == false)
+              _mf1 = true
+              _mres2 = Some (0x0002)
+          _ -> ()
+      if not _mf1
+        match _ms0
+          ChairCommand.Pause(_vf5) ->
+            if (_vf5 == true)
+              _mf1 = true
+              _mres2 = Some (0x0005)
+          _ -> ()
+      if not _mf1
+        match _ms0
+          ChairCommand.Pause(_vf6) ->
+            if (_vf6 == false)
+              _mf1 = true
+              _mres2 = Some (0x0006)
+          _ -> ()
+      if not _mf1
+        match _ms0
+          ChairCommand.AutoProgram(program_id) ->
+            _mf1 = true
+            _mv10 = do
+              _ms7 = program_id
+              mut _mf8 = false
+              mut _mres9: Option[i64] = None
+              if not _mf8
+                if ((_ms7 >= 1) and (_ms7 <= 29))
+                  _mf8 = true
+                  _mres9 = Some (0x1000 | (trunc_u16 program_id))
+              if not _mf8
+                if (_ms7 == 199)
+                  _mf8 = true
+                  _mres9 = Some (0x10C7)
+              if not _mf8
+                _mf8 = true
+                return None
+              _mres9.unwrap
+            _mres2 = Some (_mv10)
+          _ -> ()
+      if not _mf1
+        match _ms0
+          ChairCommand.UpperTechnique(technique) ->
+            _mf1 = true
+            _mv11 = do
+              match technique
+                MassageTechnique.Knead -> 0x2041
+                MassageTechnique.KneadReverse -> 0x2042
+                MassageTechnique.Tap -> 0x2043
+                MassageTechnique.Knock -> 0x2044
+                MassageTechnique.Sync -> 0x2045
+                MassageTechnique.KneadRub -> 0x2047
+                MassageTechnique.Shiatsu -> 0x204A
+                MassageTechnique.BoneRelax -> 0x204B
+                MassageTechnique.TappingRhythm -> 0x204D
+                MassageTechnique.Tuina -> 0x204E
+                MassageTechnique.TappingVariable -> 0x2059
+                MassageTechnique.Shiatsu4D -> 0x205A
+            _mres2 = Some (_mv11)
+          _ -> ()
+      if not _mf1
+        match _ms0
+          ChairCommand.LowerTechnique(technique) ->
+            _mf1 = true
+            _mv12 = do
+              match technique
+                LowerMechTechnique.Knead -> 0x2081
+                LowerMechTechnique.Tap -> 0x2083
+                LowerMechTechnique.Knock -> 0x2084
+                LowerMechTechnique.Sync -> 0x2085
+            _mres2 = Some (_mv12)
+          _ -> ()
+      if not _mf1
+        match _ms0
+          ChairCommand.FocusZone(mech, zone) ->
+            _mf1 = true
+            _mv16 = do
+              _ms13 = (mech, zone)
+              mut _mf14 = false
+              mut _mres15: Option[i64] = None
+              if not _mf14
+                if ((_ms13.0 == MechSelector.Both) and (_ms13.1 == FocusZone.Whole))
+                  _mf14 = true
+                  _mres15 = Some (0x2100)
+              if not _mf14
+                if ((_ms13.0 == MechSelector.Both) and (_ms13.1 == FocusZone.Partial))
+                  _mf14 = true
+                  _mres15 = Some (0x2101)
+              if not _mf14
+                if ((_ms13.0 == MechSelector.Both) and (_ms13.1 == FocusZone.Point))
+                  _mf14 = true
+                  _mres15 = Some (0x2102)
+              if not _mf14
+                if ((_ms13.0 == MechSelector.Upper) and (_ms13.1 == FocusZone.Whole))
+                  _mf14 = true
+                  _mres15 = Some (0x2110)
+              if not _mf14
+                if ((_ms13.0 == MechSelector.Upper) and (_ms13.1 == FocusZone.Partial))
+                  _mf14 = true
+                  _mres15 = Some (0x2111)
+              if not _mf14
+                if ((_ms13.0 == MechSelector.Upper) and (_ms13.1 == FocusZone.Point))
+                  _mf14 = true
+                  _mres15 = Some (0x2112)
+              if not _mf14
+                if ((_ms13.0 == MechSelector.Lower) and (_ms13.1 == FocusZone.Whole))
+                  _mf14 = true
+                  _mres15 = Some (0x2120)
+              if not _mf14
+                if ((_ms13.0 == MechSelector.Lower) and (_ms13.1 == FocusZone.Partial))
+                  _mf14 = true
+                  _mres15 = Some (0x2121)
+              if not _mf14
+                if ((_ms13.0 == MechSelector.Lower) and (_ms13.1 == FocusZone.Point))
+                  _mf14 = true
+                  _mres15 = Some (0x2122)
+              _mres15.unwrap
+            _mres2 = Some (_mv16)
+          _ -> ()
+      if not _mf1
+        match _ms0
+          ChairCommand.Width(width) ->
+            _mf1 = true
+            _mv17 = do
+              match width
+                MassageWidth.Wide -> 0x2130
+                MassageWidth.Medium -> 0x2131
+                MassageWidth.Narrow -> 0x2132
+            _mres2 = Some (_mv17)
+          _ -> ()
+      if not _mf1
+        match _ms0
+          ChairCommand.Speed(mech, level) ->
+            _mf1 = true
+            mut lvl = (if (level < 1) == true then 1 else (if (level > 6) == true then 6 else level)) - 1
+            _mv18 = do
+              match mech
+                MechSelector.Both -> 0x2160 + (trunc_u16 lvl)
+                MechSelector.Upper -> 0x2170 + (trunc_u16 lvl)
+                MechSelector.Lower -> 0x2180 + (trunc_u16 lvl)
+            _mres2 = Some (_mv18)
+          _ -> ()
+      if not _mf1
+        match _ms0
+          ChairCommand.Strength4D(level) ->
+            _mf1 = true
+            _mn19 = 5
+            _mres2 = Some (0x2200 + (trunc_u16 (if (level < _mn19) == true then level else _mn19)))
+          _ -> ()
+      if not _mf1
+        match _ms0
+          ChairCommand.AirbagToggle(zone, on) ->
+            _mf1 = true
+            _ifv20 = do
+              if not on
+                0x250F
+              else
+                match zone
+                  AirbagZone.All ->
+                    0x2500
+                  AirbagZone.Shoulder ->
+                    0x2501
+                  AirbagZone.Arm ->
+                    0x2502
+                  AirbagZone.Back ->
+                    0x2503
+                  AirbagZone.Hips ->
+                    0x2504
+                  AirbagZone.CalfLeg ->
+                    0x2505
+                  AirbagZone.Foot ->
+                    0x2506
+            _mres2 = Some (_ifv20)
+          _ -> ()
+      if not _mf1
+        match _ms0
+          ChairCommand.AirbagStrength(zone, level) ->
+            _mf1 = true
+            _ifv21 = do
+              if level == 0
+                match zone
+                  AirbagZone.All ->
+                    0x251D
+                  AirbagZone.Foot ->
+                    0x257D
+                  _ ->
+                    0x250F
+              else
+                mut lvl = (if (level < 1) == true then 1 else (if (level > 5) == true then 5 else level)) - 1
+                match zone
+                  AirbagZone.All ->
+                    0x2510 + (trunc_u16 lvl)
+                  AirbagZone.Shoulder ->
+                    0x2520 + (trunc_u16 lvl)
+                  AirbagZone.Arm ->
+                    0x2530 + (trunc_u16 lvl)
+                  AirbagZone.Back ->
+                    0x2540 + (trunc_u16 lvl)
+                  AirbagZone.Hips ->
+                    0x2550 + (trunc_u16 lvl)
+                  AirbagZone.CalfLeg ->
+                    0x2560 + (trunc_u16 lvl)
+                  AirbagZone.Foot ->
+                    0x2570 + (trunc_u16 lvl)
+            _mres2 = Some (_ifv21)
+          _ -> ()
+      if not _mf1
+        match _ms0
+          ChairCommand.Heat(zone, level) ->
+            _mf1 = true
+            _mn22 = 3
+            mut lvl = trunc_u16 (if (level < _mn22) == true then level else _mn22)
+            _mv23 = do
+              match zone
+                HeatZone.All -> 0x2300 + lvl
+                HeatZone.Back -> 0x2310 + lvl
+                HeatZone.Calf -> 0x2320 + lvl
+                HeatZone.Foot -> 0x2330 + lvl
+                HeatZone.Core -> 0x2340 + lvl
+            _mres2 = Some (_mv23)
+          _ -> ()
+      if not _mf1
+        match _ms0
+          ChairCommand.FootRollers(speed) ->
+            _mf1 = true
+            _mn24 = 3
+            _mres2 = Some (0x2400 + (trunc_u16 (if (speed < _mn24) == true then speed else _mn24)))
+          _ -> ()
+      if not _mf1
+        match _ms0
+          ChairCommand.CalfRollers(speed) ->
+            _mf1 = true
+            _mn25 = 3
+            _mres2 = Some (0x2420 + (trunc_u16 (if (speed < _mn25) == true then speed else _mn25)))
+          _ -> ()
+      if not _mf1
+        match _ms0
+          ChairCommand.ZeroGravity(position) ->
+            _mf1 = true
+            _mn26 = 2
+            _mres2 = Some (0x2440 + (trunc_u16 (if (position < _mn26) == true then position else _mn26)))
+          _ -> ()
+      if not _mf1
+        match _ms0
+          ChairCommand.Actuator(axis, direction) ->
+            _mf1 = true
+            _mv30 = do
+              _ms27 = (axis, direction)
+              mut _mf28 = false
+              mut _mres29: Option[i64] = None
+              if not _mf28
+                if ((_ms27.0 == ActuatorAxis.Backrest) and (_ms27.1 == ActuatorDirection.UpOrExtend))
+                  _mf28 = true
+                  _mres29 = Some (0x2E10)
+              if not _mf28
+                if ((_ms27.0 == ActuatorAxis.Backrest) and (_ms27.1 == ActuatorDirection.DownOrRetract))
+                  _mf28 = true
+                  _mres29 = Some (0x2E11)
+              if not _mf28
+                if ((_ms27.0 == ActuatorAxis.Backrest) and (_ms27.1 == ActuatorDirection.Stop))
+                  _mf28 = true
+                  _mres29 = Some (0x2E12)
+              if not _mf28
+                if ((_ms27.0 == ActuatorAxis.Footrest) and (_ms27.1 == ActuatorDirection.UpOrExtend))
+                  _mf28 = true
+                  _mres29 = Some (0x2E20)
+              if not _mf28
+                if ((_ms27.0 == ActuatorAxis.Footrest) and (_ms27.1 == ActuatorDirection.DownOrRetract))
+                  _mf28 = true
+                  _mres29 = Some (0x2E21)
+              if not _mf28
+                if ((_ms27.0 == ActuatorAxis.Footrest) and (_ms27.1 == ActuatorDirection.Stop))
+                  _mf28 = true
+                  _mres29 = Some (0x2E22)
+              if not _mf28
+                if ((_ms27.0 == ActuatorAxis.LegExtension) and (_ms27.1 == ActuatorDirection.UpOrExtend))
+                  _mf28 = true
+                  _mres29 = Some (0x2E30)
+              if not _mf28
+                if ((_ms27.0 == ActuatorAxis.LegExtension) and (_ms27.1 == ActuatorDirection.DownOrRetract))
+                  _mf28 = true
+                  _mres29 = Some (0x2E31)
+              if not _mf28
+                if ((_ms27.0 == ActuatorAxis.LegExtension) and (_ms27.1 == ActuatorDirection.Stop))
+                  _mf28 = true
+                  _mres29 = Some (0x2E32)
+              if not _mf28
+                if ((_ms27.0 == ActuatorAxis.MechPosition) and (_ms27.1 == ActuatorDirection.UpOrExtend))
+                  _mf28 = true
+                  _mres29 = Some (0x21F1)
+              if not _mf28
+                if ((_ms27.0 == ActuatorAxis.MechPosition) and (_ms27.1 == ActuatorDirection.DownOrRetract))
+                  _mf28 = true
+                  _mres29 = Some (0x21F0)
+              if not _mf28
+                if ((_ms27.0 == ActuatorAxis.MechPosition) and (_ms27.1 == ActuatorDirection.Stop))
+                  _mf28 = true
+                  _mres29 = Some (0x21F2)
+              _mres29.unwrap
+            _mres2 = Some (_mv30)
+          _ -> ()
+      if not _mf1
+        match _ms0
+          ChairCommand.SessionTimer(minutes) ->
+            _mf1 = true
+            _mv31 = do
+              match minutes
+                10 -> 0x3660
+                15 -> 0x3668
+                20 -> 0x3661
+                25 -> 0x3669
+                30 -> 0x3662
+                _ -> 0x3661
+            _mres2 = Some (_mv31)
+          _ -> ()
+      if not _mf1
+        match _ms0
+          ChairCommand.LedLights(_vf32) ->
+            if (_vf32 == true)
+              _mf1 = true
+              _mres2 = Some (0x3620)
+          _ -> ()
+      if not _mf1
+        match _ms0
+          ChairCommand.LedLights(_vf33) ->
+            if (_vf33 == false)
+              _mf1 = true
+              _mres2 = Some (0x3621)
+          _ -> ()
+      if not _mf1
+        match _ms0
+          ChairCommand.SleepMode(_vf34) ->
+            if (_vf34 == true)
+              _mf1 = true
+              _mres2 = Some (0x3701)
+          _ -> ()
+      if not _mf1
+        match _ms0
+          ChairCommand.SleepMode(_vf35) ->
+            if (_vf35 == false)
+              _mf1 = true
+              _mres2 = Some (0x3702)
+          _ -> ()
+      if not _mf1
+        match _ms0
+          ChairCommand.VoiceControl(_vf36) ->
+            if (_vf36 == true)
+              _mf1 = true
+              _mres2 = Some (0x3710)
+          _ -> ()
+      if not _mf1
+        match _ms0
+          ChairCommand.VoiceControl(_vf37) ->
+            if (_vf37 == false)
+              _mf1 = true
+              _mres2 = Some (0x3711)
+          _ -> ()
+      if not _mf1
+        match _ms0
+          ChairCommand.VoiceSpeech(_vf38) ->
+            if (_vf38 == true)
+              _mf1 = true
+              _mres2 = Some (0x3720)
+          _ -> ()
+      if not _mf1
+        match _ms0
+          ChairCommand.VoiceSpeech(_vf39) ->
+            if (_vf39 == false)
+              _mf1 = true
+              _mres2 = Some (0x3721)
+          _ -> ()
+      if not _mf1
+        match _ms0
+          ChairCommand.ChildLock(_vf40) ->
+            if (_vf40 == true)
+              _mf1 = true
+              _mres2 = Some (0x364D)
+          _ -> ()
+      if not _mf1
+        match _ms0
+          ChairCommand.ChildLock(_vf41) ->
+            if (_vf41 == false)
+              _mf1 = true
+              _mres2 = Some (0x364E)
+          _ -> ()
+      if not _mf1
+        match _ms0
+          ChairCommand.RockingChair(_vf42) ->
+            if (_vf42 == true)
+              _mf1 = true
+              _mres2 = Some (0x2451)
+          _ -> ()
+      if not _mf1
+        match _ms0
+          ChairCommand.RockingChair(_vf43) ->
+            if (_vf43 == false)
+              _mf1 = true
+              _mres2 = Some (0x2450)
+          _ -> ()
+      if not _mf1
+        match _ms0
+          ChairCommand.Volume(level) ->
+            _mf1 = true
+            _mn44 = 9
+            _mres2 = Some (0x3B00 + (trunc_u16 (if (level < _mn44) == true then level else _mn44)))
+          _ -> ()
+      if not _mf1
+        if (_ms0 == ChairCommand.SkipShoulderAdjust)
+          _mf1 = true
+          _mres2 = Some (0x21FE)
+      _mres2.unwrap
+    mut code = _mv45
+    Some code
+
+  pub def label self -> String
+    "$self"
+
+
+## Official Ultra Imperial 12 Auto Programs from Owner's Manual (pp. 12–13).
+@derive(Debug, Eq, Json, FromJson)
+pub struct AutoProgramMeta
+  id: u8
+  name: String
+  subtitle: String
+  category: String
+  target_zones: String
+  techniques: String
+  intensity: String
+  default_mins: u8
+  ble_code: u16
+
+pub const ULTRA_IMPERIAL_AUTO_PROGRAMS: Array[AutoProgramMeta] = [AutoProgramMeta { id: 1, name: "Morning", subtitle: "Thai-inspired grab, hold & stretch to energize stiff muscles", category: "Energize", target_zones: "Full Body · Spine, Shoulders & Hips", techniques: "Thai Stretch, Kneading & Airbag Hold", intensity: "Moderate–Firm", default_mins: 30, ble_code: 0x2010 }, AutoProgramMeta { id: 2, name: "Breathe", subtitle: "Rhythmic relaxation to clear the mind and improve circulation", category: "Relax", target_zones: "Upper Back, Chest & Full Body", techniques: "Rhythmic Kneading, Gentle Airbags & Decompression", intensity: "Gentle–Moderate", default_mins: 30, ble_code: 0x2011 }, AutoProgramMeta { id: 3, name: "Neck & Shoulder", subtitle: "Targeted kneading & pressing for upper back and neck tension", category: "Targeted", target_zones: "Cervical Neck, Upper Traps & Shoulder Blades", techniques: "Deep Kneading, Shiatsu Pressing & Shoulder Airbags", intensity: "Firm–Deep", default_mins: 30, ble_code: 0x2012 }, AutoProgramMeta { id: 4, name: "Extension", subtitle: "Full-body airbag compression stretch with dual-mech activation", category: "Stretch", target_zones: "Full Spine, Shoulders, Hips & Legs", techniques: "Anchored Airbag Traction, Recline Stretch & Dual-Mech Push", intensity: "Firm", default_mins: 30, ble_code: 0x2013 }, AutoProgramMeta { id: 5, name: "Mid-day", subtitle: "Revitalizing full-body kneading for a midday reset", category: "Energize", target_zones: "Full Back, Shoulders & Legs", techniques: "Brisk Kneading, Tapping & Circulation Airbags", intensity: "Moderate", default_mins: 30, ble_code: 0x2014 }, AutoProgramMeta { id: 6, name: "Vigor", subtitle: "Deep, penetrating intensity for post-activity recovery", category: "Deep", target_zones: "Full Spine, Upper Back, Lumbar & Glutes", techniques: "Deep 4D Shiatsu, Heavy Knead+Tap & Strong Airbags", intensity: "Intense / Deep Tissue", default_mins: 30, ble_code: 0x2015 }, AutoProgramMeta { id: 7, name: "Back & Spine", subtitle: "Lumbar & spinal focus to loosen rigid back muscles", category: "Targeted", target_zones: "Thoracic Spine, Lower Back & Lumbar", techniques: "Paraspinal Shiatsu, Deep Kneading & Spinal Decompression", intensity: "Firm–Deep", default_mins: 30, ble_code: 0x2016 }, AutoProgramMeta { id: 8, name: "Post Workout", subtitle: "Varying intensities to boost circulation and reduce recovery time", category: "Deep", target_zones: "Full Body · Back, Glutes, Calves & Feet", techniques: "Alternating Deep Knead, Percussion & Calf/Foot Reflexology", intensity: "Firm–Intense", default_mins: 30, ble_code: 0x2017 }, AutoProgramMeta { id: 9, name: "Night", subtitle: "Mild progression of movements to prepare for restful sleep", category: "Relax", target_zones: "Full Back, Shoulders & Calves", techniques: "Slow Gentle Kneading, Swaying & Soft Compression", intensity: "Gentle", default_mins: 30, ble_code: 0x2018 }, AutoProgramMeta { id: 10, name: "Rest & Restore", subtitle: "Lowest-intensity gentle kneading on back, waist, and hips", category: "Relax", target_zones: "Back, Waist & Hips", techniques: "Light Continuous Kneading & Soft Airbags", intensity: "Very Gentle", default_mins: 30, ble_code: 0x2019 }, AutoProgramMeta { id: 11, name: "Waist & Glutes", subtitle: "Hip mobility & lower-back relief via targeted airbag & roller work", category: "Targeted", target_zones: "Lower Back, Waist, Hips & Glutes", techniques: "Lower-Mech Glute Knead/Sync & Hip Airbag Compression", intensity: "Firm–Deep", default_mins: 30, ble_code: 0x201A }, AutoProgramMeta { id: 199, name: "Demo", subtitle: "8-minute quick tour of techniques and chair movements", category: "Demo", target_zones: "Full Body Showcase", techniques: "Sampling of Knead, Tap, Shiatsu, Stretch & Zero-G", intensity: "Moderate", default_mins: 8, ble_code: 0x201B }]

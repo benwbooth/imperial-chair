@@ -1,0 +1,183 @@
+## Auto-ported from checks.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import json
+from chair import abort
+from chair import hands_off
+from chair import Chair
+from chair import Res
+from session import Session
+from imperial_protocol import ClientAction
+from imperial_protocol import FocusZone
+from imperial_protocol import LowerMechTechnique
+from imperial_protocol import MassageTechnique
+from imperial_protocol import MassageWidth
+from imperial_protocol import ReclinePose
+from imperial_protocol import Routine
+from imperial_protocol import RoutineStep
+from imperial_protocol import StepMode
+from imperial_protocol import TrackRange
+
+pub const STEERING_ROUTINE: String = "zz-steering-check"
+pub const RECLINE_ROUTINE: String = "zz-recline-check"
+
+def _abs_diff_u8 a:u8 b:u8 -> u8
+  if a >= b then a - b else b - a
+
+def _range_json r:Option[TrackRange] -> String
+  match r
+    Some(tr) -> "{\"max\":${tr.max},\"min\":${tr.min}}"
+    None -> "null"
+
+## A manual stage as the web app would save it.
+def stage title:String secs:u32 lower_on:bool -> RoutineStep
+  lt = if lower_on then Some LowerMechTechnique.Knead else None
+  RoutineStep {
+    title: title,
+    duration_secs: secs,
+    mode: StepMode.Manual MassageTechnique.Knead lt FocusZone.Whole MassageWidth.Medium 2 2,
+    zero_gravity: 0,
+    heat_back: 0,
+    heat_foot: 0,
+    air_all: 0,
+    foot_rollers: 0,
+    calf_rollers: 0,
+    airbags: None,
+    upper_range: None,
+    lower_range: None,
+    recline: None,
+    lower_speed: None,
+    upper_off: false,
+  }
+
+def steering_stage title:String secs:u32 upper:(u8, u8) lower:Option[(u8, u8)] -> RoutineStep
+  mut step = stage title secs lower.is_some
+  step.upper_range = Some (TrackRange.new upper.0 upper.1)
+  if let Some(lo) = lower
+    step.lower_range = Some (TrackRange.new lo.0 lo.1)
+  step
+
+def recline_stage title:String secs:u32 back:u8 legs:u8 -> RoutineStep
+  mut step = stage title secs false
+  step.recline = Some (ReclinePose.new back legs)
+  step
+
+def routine id:String name:String steps:Array[RoutineStep] -> Routine
+  Routine { id: id, name: name, description: "temporary", power_off_at_end: false, steps: steps }
+
+pub def steering_routine -> Routine
+  routine STEERING_ROUTINE "zz steering check" [steering_stage "upper point 150, lower point 40" 50 (148, 152) (Some (30, 50)), steering_stage "upper sweep 110-150, lower whole" 75 (110, 150) (Some (0, 80)), steering_stage "upper partial 180, lower point 20" 55 (170, 190) (Some (10, 30)), steering_stage "upper whole, lower off" 35 (70, 240) None]
+
+## The poses Rest & Restore alternates between, then a mid pose and back.
+pub def recline_routine -> Routine
+  routine RECLINE_ROUTINE "zz recline check" [recline_stage "massage posture 70/200" 45 70 200, recline_stage "stretch posture 200/5" 70 200 5, recline_stage "mid 130/97" 50 130 97, recline_stage "massage posture again 70/200" 55 70 200]
+
+## Save and start `routine`; the caller follows it stage by stage.
+def start inout s:Session tag:String routine:Routine -> Res[()]
+  (s.power_on_and_scan tag 1)?
+  (s.sleep 3.0)?
+  rid = routine.id
+  (s.c.save_routine routine)?
+  s.c.start_routine rid
+
+pub def steering inout s:Session -> Res[()]
+  mut routine = steering_routine
+  (start s "S" routine)?
+  mut last: Option[u32] = None
+  mut t0 = s.now
+  while (s.now - t0) < (((trunc_i64 routine.total_secs) as f64) + 60.0)
+    mut run = (s.c.snapshot?).routine_run
+    if not run.active
+      if last.is_some
+        break
+    elif last != (Some run.step_index)
+      last = Some run.step_index
+      (s.mark "S stage ${run.step_index + 1}: ${run.step_title}")?
+    (s.sleep 0.5)?
+  (s.mark "end")?
+  mut targets: Array[String] = []
+  for st in routine.steps
+    targets.push "[${json.quote st.title},${_range_json st.upper_range},${_range_json st.lower_range}]"
+  s.say "targets: [${targets.join ","}]"
+  if last.is_none
+    return abort "the routine never started"
+  Ok ()
+
+## One stage of the recline check.
+@derive(Debug, Eq)
+pub struct Reached
+  stage: String
+  want: (u8, u8)
+  start: (u8, u8)
+  ## Seconds until the chair was within 6 units of the pose with both motors at rest.
+  arrived_s: Option[f64]
+  r_end: (u8, u8)
+
+pub def recline inout s:Session -> Res[Array[Reached]]
+  mut routine = recline_routine
+  (start s "C" routine)?
+  mut results: Array[Reached] = []
+  mut last: Option[u32] = None
+  mut t_stage = s.now
+  mut t0 = s.now
+  mut _lres1: Option[Res[()]] = None
+  while true
+    if (s.now - t0) >= (((trunc_i64 routine.total_secs) as f64) + 60.0)
+      _lres1 = Some (Ok ())
+      break
+    _mv3 = do
+      _m2 = s.c.snapshot
+      match _m2
+        Ok(snap) ->
+          mut snap = snap
+          snap
+        Err(stop) ->
+          mut stop = stop
+          _lres1 = Some (Err stop)
+          break
+    mut snap = _mv3
+    mut (run, m) = (snap.routine_run, snap.status.mechs)
+    mut here = (m.backrest, m.legrest)
+    if snap.status.pinch.any_triggered
+      _lres1 = Some (hands_off "a pinch sensor triggered")
+      break
+    if not run.active
+      if last.is_some
+        _lres1 = Some (Ok ())
+        break
+    elif last != (Some run.step_index)
+      last = Some run.step_index
+      t_stage = s.now
+      _le4 = routine.steps.get (trunc_i64 run.step_index)
+      if _le4.is_none
+        _lres1 = Some (abort "the server reports stage ${run.step_index + 1} of a ${routine.steps.length}-stage routine")
+        break
+      mut step = (_le4.unwrap)
+      mut want = (step.recline.map (fn (p) = (p.backrest, p.legrest))) ?? here
+      results.push (Reached { stage: step.title, want: want, start: here, arrived_s: None, r_end: here })
+      if let Err(_ifb5) = s.mark "C stage ${run.step_index + 1}: ${run.step_title}"
+        mut stop = _ifb5
+        _lres1 = Some (Err stop)
+        break
+    if not results.is_empty
+      last_idx = results.length - 1
+      mut r = results[last_idx]
+      mut at_rest = (m.backrest_dir == 0) and (m.legrest_dir == 0)
+      if ((r.arrived_s.is_none and ((_abs_diff_u8 here.0 r.want.0) <= 6)) and ((_abs_diff_u8 here.1 r.want.1) <= 6)) and at_rest
+        r.arrived_s = Some ((math_round ((s.now - t_stage) * 10.0)) / 10.0)
+      r.r_end = here
+      results[last_idx] = r
+    if let Err(_ifb7) = s.sleep 0.4
+      mut stop = _ifb7
+      _lres1 = Some (Err stop)
+      break
+  mut outcome = _lres1.unwrap
+  if outcome.is_ok
+    (s.mark "end")?
+  for r in results
+    arr_str = match r.arrived_s
+      Some(v) -> "$v"
+      None -> "null"
+    s.say "{\"arrived_s\":${arr_str},\"end\":[${r.r_end.0},${r.r_end.1}],\"stage\":${json.quote r.stage},\"start\":[${r.start.0},${r.start.1}],\"want\":[${r.want.0},${r.want.1}]}"
+  match outcome
+    Ok(_) -> Ok results
+    Err(e) -> Err e
+

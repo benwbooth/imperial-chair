@@ -1,0 +1,46 @@
+{
+  "name": "imperial",
+  "app_type": "server",
+  "entry": "src/main.ben",
+  "launcher": "~/.local/bin/imperial-server",
+  "study_cmd": "rm -rf /tmp/imperial_study_data && /nix/store/p4v0iv7zr580s3xc5ylls3wyl9kxx4qk-imperial-server-0.1.0/bin/imperial-server --bind 127.0.0.1 --port 18792 --demo --no-auth --static-dir /nix/store/p4v0iv7zr580s3xc5ylls3wyl9kxx4qk-imperial-server-0.1.0/share/imperial-chair/web --data-dir /tmp/imperial_study_data >/tmp/imperial_study_srv.log 2>&1 & SPID=$!; trap 'kill -9 $SPID 2>/dev/null || true' EXIT; for i in $(seq 1 40); do if curl -s -o /dev/null http://127.0.0.1:18792/; then break; fi; sleep 0.25; done; /run/current-system/sw/bin/google-chrome --headless --disable-gpu --window-size=1280,820 --virtual-time-budget=3500 --screenshot={REF_PNG} http://127.0.0.1:18792/ >/tmp/imperial_study_chrome.log 2>&1",
+  "screenshot_args": ["--demo", "--tab", "home"],
+  "min_layout_similarity": 75.0,
+  "max_stubs": {
+    "match_expr": 0,
+    "matches_pat": 0,
+    "array_str_find": 0
+  },
+  "claims": [
+    {
+      "title": "Prints version cleanly matching imperial-server 0.1.0",
+      "args": ["--version"],
+      "expect_contains": ["imperial-server 0.1.0"]
+    },
+    {
+      "title": "Prints CLI help with server, demo, data-dir, static-dir, and probe options",
+      "args": ["--help"],
+      "expect_contains": ["--bind", "--port", "--demo", "--data-dir", "--static-dir", "probe"]
+    },
+    {
+      "title": "Self-test verifies protocol (14 routines), storage, auth, BLE/demo controller, client, and BenUI",
+      "args": ["--self-test"],
+      "expect_contains": ["protocol: ok (14 routines)", "storage: ok", "auth: ok", "controller: ok", "client: ok", "web_ui: ok", "self_test: ok"]
+    },
+    {
+      "title": "Interactive BenUI state-machine & hit-test suite passes across all 5 views",
+      "args": ["--test-ui"],
+      "expect_contains": ["ui_interactive: ok"]
+    },
+    {
+      "title": "In-process HTTP/WebSocket server handles auth, snapshot, commands, and SPA assets",
+      "args": ["--test-server"],
+      "expect_contains": ["server_test: ok (/api/auth/me, /api/snapshot, /style.css, /)"]
+    },
+    {
+      "title": "Probe CLI subcommand exposes telemetry audit, frame decode, and rerun judge tools",
+      "args": ["probe", "--help"],
+      "expect_contains": ["imperial-probe", "audit-bits", "judge", "track"]
+    }
+  ]
+}

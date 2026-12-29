@@ -1,0 +1,472 @@
+## BenUI AutoView matching `crates/web/src/views/auto.rs` 1:1.
+import imperial_protocol
+import ui
+import views.home as home
+from imperial_protocol import (
+  AppSnapshot, CaptureSummary, ULTRA_IMPERIAL_AUTO_PROGRAMS, auto_program_display_name
+)
+
+pub def is_program_captured captures:Array[CaptureSummary] pid:u8 per_mins:i64 -> bool
+  prog_mins = if (pid as i64) == 199 and per_mins > 8 then 8 else per_mins
+  min_complete_secs = (prog_mins * 60 * 3) / 4
+  for c in captures
+    if c.program_id == pid and (c.duration_secs as i64) >= min_complete_secs
+      return true
+  false
+
+pub def preset_program_ids preset:String captures:Array[CaptureSummary] per_mins:i64 -> Array[u8]
+  if preset == "remaining"
+    mut out: Array[u8] = []
+    for p in ULTRA_IMPERIAL_AUTO_PROGRAMS
+      if not (is_program_captured captures p.id per_mins)
+        out.push p.id
+    return out
+  elif preset == "demo"
+    return [trunc_u8 199]
+  elif preset == "core4"
+    return [trunc_u8 3, trunc_u8 7, trunc_u8 11, trunc_u8 6]
+  mut all_ids: Array[u8] = []
+  for p in ULTRA_IMPERIAL_AUTO_PROGRAMS
+    all_ids.push p.id
+  all_ids
+
+pub def estimate_batch_minutes ids:Array[u8] per_mins:i64 cooldown_mins:i64 -> i64
+  if ids.is_empty
+    return 0
+  mut run_mins: i64 = 0
+  for pid in ids
+    if (pid as i64) == 199 and per_mins > 8
+      run_mins += 8
+    else
+      run_mins += per_mins
+  cool_total = (if ids.length > 1 then (ids.length - 1) else 0) * cooldown_mins
+  run_mins + cool_total + 3
+
+def _format_hours_mins total_mins:i64 -> String
+  h = total_mins / 60
+  m = total_mins % 60
+  if h == 0
+    return "${m}m"
+  elif m == 0
+    return "${h}h"
+  "${h}h ${m}m"
+
+def _hex4 val:i64 -> String
+  digits = "0123456789ABCDEF"
+  d3 = (val >> 12) & 15
+  d2 = (val >> 8) & 15
+  d1 = (val >> 4) & 15
+  d0 = val & 15
+  "0x" + digits[d3:(d3 + 1)] + digits[d2:(d2 + 1)] + digits[d1:(d1 + 1)] + digits[d0:(d0 + 1)]
+
+def _progress_bar pct:i64 fill_col:ui.Color height:i64=8 -> ui.El
+  cl = if pct < 0 then 0 else (if pct > 100 then 100 else pct)
+  mut fill_w_px = cl * 4
+  if fill_w_px < 4 and cl > 0
+    fill_w_px = 4
+  ui.Rectangle height=height radius=999 bg=(ui.rgba 148 163 184 41) has_border=true border=(ui.rgba 148 163 184 36) fill_w=true pad=0 children=[
+    ui.Row spacing=0 pad=0 anchors_fill="parent" children=[
+      ui.Rectangle height=height radius=999 bg=fill_col flex=(if cl > 0 then cl else 1) fill_w=(cl > 0),
+      ui.Spacer flex=(if cl < 100 then (100 - cl) else 0)
+    ]
+  ]
+
+def _build_capture_timeline_view snap:AppSnapshot capture_id:String -> ui.El
+  for cap in snap.captures
+    if cap.id == capture_id
+      mut offs_parts: Array[String] = []
+      for o in cap.unmapped_offsets
+        offs_parts.push "${o}"
+      offs_str = if offs_parts.is_empty then "none" else (offs_parts.join ", ")
+
+      mut gen_rid = "captured-auto-${cap.program_id}"
+      if let Some(grid) = cap.generated_routine_id
+        gen_rid = grid
+
+      mut stage_rows: Array[ui.El] = []
+      for r in snap.routines
+        if r.id == gen_rid or r.id == "captured-${cap.id}"
+          mut idx: i64 = 0
+          for s in r.steps
+            mins = ((s.duration_secs as i64) + 59) / 60
+            stage_rows.push (ui.Rectangle radius=10 bg=(ui.rgba 10 16 29 160) has_border=true border=(home.c_border ()) pad=10 fill_w=true children=[
+              ui.Row spacing=8 anchors_fill="parent" align_v="center" children=[
+                ui.Text "Stage ${idx + 1}: ${s.title}" size=13 font_family="Inter" font_weight=700 fg=(home.c_text ()) flex=1 fill_w=true,
+                home.badge_el "${mins}m" bg=(home.c_accent_soft ()) fg=(home.c_accent ()),
+                home.badge_el "ZG ${s.zero_gravity}",
+                home.badge_el "Heat ${s.heat_back}/${s.heat_foot}",
+                home.badge_el "Air ${s.air_all}/5"
+              ]
+            ])
+            idx += 1
+          break
+      if stage_rows.is_empty
+        stage_rows.push (ui.Text "No extracted routine stages linked yet — click Rebuild Routine to extract stages from the recorded BLE frames." size=13 font_family="Inter" fg=(home.c_muted ()) wrap=true)
+
+      return ui.Rectangle radius=16 bg=(home.c_card ()) has_border=true border=(home.c_border ()) pad=16 fill_w=true children=[
+        ui.Column spacing=12 anchors_fill="parent" children=[
+          ui.Row spacing=8 fill_w=true align_v="center" children=[
+            home.action_btn_el "Back" icon="arrow-left-symbolic|go-previous" action="cap:inspect_back" height=36 flex=0 fill_w=false,
+            ui.Column spacing=2 flex=1 fill_w=true children=[
+              ui.Text "Telemetry Timeline: ${cap.program_name}" size=16 font_family="Inter" font_weight=700 fg=(home.c_text ()),
+              ui.Text "Capture ID: ${cap.id} · ${home.format_mmss cap.duration_secs} (${cap.duration_secs}s)" size=13 font_family="Inter" fg=(home.c_muted ())
+            ],
+            home.badge_el (if cap.exposed_manual_telemetry then "Manual Techs Exposed" else "Firmware-Internal") bg=(if cap.exposed_manual_telemetry then (home.c_success_bg ()) else (home.c_accent_soft ())) fg=(if cap.exposed_manual_telemetry then (home.c_success_fg ()) else (home.c_accent ()))
+          ],
+          ui.Grid cols=2 col_spacing=10 row_spacing=10 fill_w=true children=[
+            ui.Rectangle radius=12 bg=(ui.rgba 10 16 29 160) has_border=true border=(home.c_border ()) pad=12 fill_w=true children=[
+              ui.Column spacing=4 anchors_fill="parent" children=[
+                ui.Text "Recorded Frames & Stages" size=12 font_family="Inter" font_weight=600 fg=(home.c_muted ()),
+                ui.Text "${cap.sample_count} frames · ${cap.stage_count} stages" size=14 font_family="Inter" font_weight=700 fg=(home.c_text ())
+              ]
+            ],
+            ui.Rectangle radius=12 bg=(ui.rgba 10 16 29 160) has_border=true border=(home.c_border ()) pad=12 fill_w=true children=[
+              ui.Column spacing=4 anchors_fill="parent" children=[
+                ui.Text "Track Travel Coverage" size=12 font_family="Inter" font_weight=600 fg=(home.c_muted ()),
+                ui.Text "${cap.min_walk_pct}% – ${cap.max_walk_pct}% of SL-Track" size=14 font_family="Inter" font_weight=700 fg=(home.c_teal_fg ())
+              ]
+            ]
+          ],
+          ui.Rectangle radius=12 bg=(ui.rgba 10 16 29 160) has_border=true border=(home.c_border ()) pad=12 fill_w=true children=[
+            ui.Column spacing=4 anchors_fill="parent" children=[
+              ui.Text "Hidden Firmware Byte Deltas (${cap.unmapped_bytes_changed} offsets changed)" size=12 font_family="Inter" font_weight=600 fg=(home.c_muted ()),
+              ui.Text "Offsets: [${offs_str}]" size=13 mono=true fg=(home.c_accent ()) wrap=true
+            ]
+          ],
+          ui.Text "Extracted Stage Timeline" size=14 font_family="Inter" font_weight=700 fg=(home.c_text ()),
+          ui.Column spacing=8 fill_w=true children=stage_rows,
+          ui.Row spacing=8 fill_w=true children=[
+            home.action_btn_el "Rebuild Routine" variant="teal" action="cap:transform:${cap.id}" height=38,
+            home.action_btn_el "Delete Capture" variant="danger" action="cap:delete:${cap.id}" height=38
+          ]
+        ]
+      ]
+  ui.Rectangle radius=16 bg=(home.c_card ()) has_border=true border=(home.c_border ()) pad=16 fill_w=true children=[
+    ui.Row spacing=8 anchors_fill="parent" align_v="center" children=[
+      home.action_btn_el "Back" action="cap:inspect_back" height=36 flex=0 fill_w=false,
+      ui.Text "Capture not found." size=14 font_family="Inter" fg=(home.c_muted ())
+    ]
+  ]
+
+pub def build_auto_view snap:AppSnapshot inspecting_id:i64 inspecting_capture_id:String per_program_mins:i64 batch_preset:String cooldown_mins:i64 -> ui.El
+  st = snap.status
+  if not inspecting_capture_id.is_empty
+    return _build_capture_timeline_view snap inspecting_capture_id
+
+  if inspecting_id > 0
+    for prog in ULTRA_IMPERIAL_AUTO_PROGRAMS
+      if (prog.id as i64) == inspecting_id
+        is_active = st.auto_program_id == prog.id
+        mut detail_children: Array[ui.El] = [
+          ui.Row spacing=10 fill_w=true align_v="center" children=[
+            home.action_btn_el "Back" icon="arrow-left-symbolic|go-previous" action="auto:back" height=36 flex=0 fill_w=false,
+            ui.Column spacing=2 flex=1 fill_w=true children=[
+              ui.Row spacing=8 align_v="center" children=[
+                ui.Text prog.name size=16 font_family="Inter" font_weight=700 fg=(home.c_text ()),
+                home.badge_el "Chair Firmware · Read-Only" bg=(home.c_accent_soft ()) fg=(home.c_accent ()),
+                home.badge_el prog.category
+              ],
+              ui.Text prog.subtitle size=13 font_family="Inter" fg=(home.c_muted ()) wrap=true
+            ],
+            home.action_btn_el (if is_active then "Running on Chair" else "Launch on Chair") variant=(if is_active then "teal" else "primary") action="auto:run:${prog.id}" height=36 flex=0 fill_w=false,
+            home.action_btn_el "Clone to Routine" variant="teal" action="auto:clone:${prog.id}" height=36 flex=0 fill_w=false
+          ],
+          ui.Rectangle radius=12 bg=(home.c_accent_soft ()) has_border=true border=(home.c_accent_border ()) pad=12 fill_w=true children=[
+            ui.Text "This preset lives inside the chair's onboard firmware and cannot be modified. Run a Telemetry Capture on the Auto tab to record its exact live phases and convert it into an inspectable Custom Routine." size=13 font_family="Inter" fg=(ui.rgb 186 230 253) wrap=true anchors_fill="parent"
+          ],
+          ui.Rectangle radius=12 bg=(ui.rgba 10 16 29 166) has_border=true border=(home.c_border ()) pad=14 fill_w=true children=[
+            ui.Grid cols=2 col_spacing=12 row_spacing=10 anchors_fill="parent" children=[
+              ui.Column spacing=3 fill_w=true children=[
+                ui.Text "Target Body Zones" size=12 font_family="Inter" font_weight=600 fg=(home.c_muted ()),
+                ui.Text prog.target_zones size=13 font_family="Inter" font_weight=600 fg=(home.c_text ()) wrap=true
+              ],
+              ui.Column spacing=3 fill_w=true children=[
+                ui.Text "Primary Techniques" size=12 font_family="Inter" font_weight=600 fg=(home.c_muted ()),
+                ui.Text prog.techniques size=13 font_family="Inter" font_weight=600 fg=(home.c_text ()) wrap=true
+              ],
+              ui.Column spacing=3 fill_w=true children=[
+                ui.Text "Intensity Profile" size=12 font_family="Inter" font_weight=600 fg=(home.c_muted ()),
+                ui.Text prog.intensity size=13 font_family="Inter" font_weight=600 fg=(home.c_text ())
+              ],
+              ui.Column spacing=3 fill_w=true children=[
+                ui.Text "Chair Firmware Preset" size=12 font_family="Inter" font_weight=600 fg=(home.c_muted ()),
+                ui.Text "Program #${prog.id} · BLE Key ${_hex4 (prog.ble_code as i64)} · Default ${prog.default_mins} min" size=13 font_family="Inter" font_weight=600 fg=(home.c_text ()) wrap=true
+              ]
+            ]
+          ]
+        ]
+        for cap in snap.captures
+          if cap.program_id == prog.id
+            mut cap_chips: Array[ui.El] = []
+            target_rid = "captured-auto-${prog.id}"
+            for r in snap.routines
+              if r.id == target_rid
+                mut si: i64 = 0
+                for s in r.steps
+                  m = ((s.duration_secs as i64) + 59) / 60
+                  cap_chips.push (home.badge_el "${si + 1}. ${s.title} (${m}m)")
+                  si += 1
+                break
+            mut cap_box_ch: Array[ui.El] = [
+              ui.Row spacing=8 fill_w=true align_v="center" children=[
+                ui.Column spacing=2 flex=1 fill_w=true children=[
+                  ui.Text "Captured Live Telemetry" size=14 font_family="Inter" font_weight=700 fg=(home.c_teal_fg ()),
+                  ui.Text "${cap.duration_secs}s recorded · ${cap.sample_count} samples · Track ${cap.min_walk_pct}–${cap.max_walk_pct}% · ${cap.unmapped_bytes_changed} hidden firmware bytes changed" size=12 font_family="Inter" fg=(home.c_muted ()) wrap=true
+                ],
+                home.action_btn_el "Inspect Timeline" action="cap:inspect:${cap.id}" height=34 flex=0 fill_w=false,
+                home.action_btn_el "Open Routine ->" variant="teal" action="nav:routines" height=34 flex=0 fill_w=false
+              ]
+            ]
+            if not cap_chips.is_empty
+              cap_box_ch.push (ui.Row spacing=6 wrap=true fill_w=true children=cap_chips)
+            detail_children.push (ui.Rectangle radius=12 bg=(ui.rgba 45 212 191 18) has_border=true border=(ui.rgba 45 212 191 72) pad=12 fill_w=true children=[
+              ui.Column spacing=8 anchors_fill="parent" children=cap_box_ch
+            ])
+            break
+        return ui.Rectangle radius=16 bg=(home.c_card ()) has_border=true border=(home.c_border ()) pad=16 fill_w=true children=[
+          ui.Column spacing=12 anchors_fill="parent" children=detail_children
+        ]
+
+  mut prog_cards: Array[ui.El] = []
+  mut done_count: i64 = 0
+  for prog in ULTRA_IMPERIAL_AUTO_PROGRAMS
+    is_active = st.auto_program_id == prog.id
+    bg = if is_active then (ui.rgba 56 189 248 36) else (ui.rgba 15 23 42 153)
+    bd = if is_active then (home.c_accent ()) else (home.c_border ())
+    complete = is_program_captured snap.captures prog.id per_program_mins
+    if complete
+      done_count += 1
+    mut partial = false
+    for c in snap.captures
+      if c.program_id == prog.id
+        partial = true
+        break
+    cap_lbl = if complete then "✓ Captured · ${prog.intensity}" else (if partial then "◐ Partial · ${prog.intensity}" else prog.intensity)
+    prog_cards.push (ui.Rectangle radius=14 bg=bg has_border=true border=bd pad=13 fill_w=true action="auto:inspect:${prog.id}" children=[
+      ui.Column spacing=6 anchors_fill="parent" children=[
+        ui.Row fill_w=true align_v="center" children=[
+          ui.Text prog.name size=14 font_family="Inter" font_weight=700 fg=(home.c_text ()) flex=1 fill_w=true,
+          home.badge_el prog.category
+        ],
+        ui.Text prog.subtitle size=12 font_family="Inter" fg=(home.c_muted ()) wrap=true,
+        ui.Row fill_w=true align_v="center" children=[
+          ui.Text cap_lbl size=11 font_family="Inter" font_weight=600 fg=(home.c_accent ()) flex=1 fill_w=true,
+          ui.Text "Inspect ->" size=11 font_family="Inter" font_weight=600 fg=(home.c_accent ())
+        ]
+      ]
+    ])
+
+  mut cap_section_items: Array[ui.El] = [
+    ui.Row spacing=8 fill_w=true align_v="center" children=[
+      ui.Column spacing=2 flex=1 fill_w=true children=[
+        ui.Text "Auto-Program Telemetry Capture & Routine Extractor" size=15 font_family="Inter" font_weight=700 fg=(home.c_text ()),
+        ui.Text "Records all 128-byte BLE frames (including hidden firmware bytes) while Auto Programs run, then converts each into a Custom Routine." size=13 font_family="Inter" fg=(home.c_muted ()) wrap=true
+      ],
+      home.action_btn_el (if snap.capture_run.auto_passive then "Auto-Record: ON" else "Auto-Record: OFF") variant=(if snap.capture_run.auto_passive then "teal" else "") action="cap:toggle_auto" height=36 flex=0 fill_w=false,
+      home.action_btn_el (if snap.capture_run.active then "Stop & Save Now" else "Manual Record") variant=(if snap.capture_run.active then "danger" else "") action=(if snap.capture_run.active then "cap:stop" else "cap:start_passive") height=36 flex=0 fill_w=false
+    ]
+  ]
+
+  ## Live Capture Status Card when active
+  cr = snap.capture_run
+  if cr.active
+    cur_pname = cr.current_program_name ?? "Active Session"
+    qtot = if (cr.queue_total as i64) > 0 then (cr.queue_total as i64) else 1
+    qidx = cr.queue_index as i64
+    mut title_s = "Recording Live: ${cur_pname}"
+    mut badge_s = "REC · ${home.format_mmss cr.elapsed_secs}"
+    mut pct: i64 = 50
+    mut card_bg = ui.rgba 14 165 233 36
+    mut card_bd = ui.rgba 56 189 248 115
+    mut bar_col = home.c_accent ()
+    if cr.cooling_down
+      title_s = "Paused Motor Cool-Down (${qidx + 1}/${qtot}) — Next: ${cur_pname} in ${home.format_mmss cr.cooldown_remaining_secs}"
+      tot_c = if (cr.cooldown_total_secs as i64) > 0 then (cr.cooldown_total_secs as i64) else 1
+      done_c = if tot_c > (cr.cooldown_remaining_secs as i64) then (tot_c - (cr.cooldown_remaining_secs as i64)) else 0
+      pct = (done_c * 100) / tot_c
+      badge_s = "COOL · ${pct}%"
+      card_bg = ui.rgba 245 158 11 36
+      card_bd = ui.rgba 245 158 11 122
+      bar_col = ui.rgb 245 158 11
+    elif cr.adjusting
+      title_s = "Auto-Adjust / Skipping Scan (${qidx + 1}/${qtot}): ${cur_pname}"
+      badge_s = "ADJUSTING · ${home.format_mmss cr.elapsed_secs}"
+      pct = 100
+      card_bg = ui.rgba 168 85 247 41
+      card_bd = ui.rgba 168 85 247 128
+      bar_col = ui.rgb 168 85 247
+    elif cr.mode == "batch" or cr.mode == "probe"
+      title_s = "Capturing ${qidx + 1}/${qtot}: ${cur_pname}"
+      if (cr.target_secs as i64) > 0
+        pct = ((cr.elapsed_secs as i64) * 100) / (cr.target_secs as i64)
+        badge_s = "${home.format_mmss cr.elapsed_secs} / ${home.format_mmss cr.target_secs} · ${pct}%"
+
+    mut live_ch: Array[ui.El] = [
+      ui.Row spacing=8 fill_w=true align_v="center" children=[
+        ui.Text title_s size=14 font_family="Inter" font_weight=700 fg=(home.c_text ()) flex=1 fill_w=true,
+        home.badge_el badge_s bg=(if cr.cooling_down or cr.adjusting then (home.c_accent_soft ()) else (home.c_danger_bg ())) fg=(if cr.cooling_down or cr.adjusting then (home.c_accent ()) else (home.c_danger_fg ())),
+        home.action_btn_el "Stop & Save" variant="danger" action="cap:stop" height=32 flex=0 fill_w=false
+      ],
+      _progress_bar pct bar_col 8
+    ]
+    if (cr.mode == "batch" or cr.mode == "probe") and qtot > 1
+      mut qchips: Array[ui.El] = []
+      mut qi: i64 = 0
+      for pid in cr.queue_program_ids
+        pname = auto_program_display_name pid
+        if qi < qidx
+          qchips.push (home.badge_el "✓ ${pname}" bg=(home.c_success_bg ()) fg=(home.c_success_fg ()))
+        elif qi == qidx and cr.cooling_down
+          qchips.push (home.badge_el "❄ ${pname}" bg=(ui.rgba 245 158 11 46) fg=(ui.rgb 253 230 138))
+        elif qi == qidx
+          qchips.push (home.badge_el "● ${pname}" bg=(home.c_danger_bg ()) fg=(home.c_danger_fg ()))
+        else
+          qchips.push (home.badge_el "${pname}")
+        qi += 1
+      live_ch.push (ui.Text "Overall Batch Queue: ${qidx} of ${qtot} completed" size=12 font_family="Inter" fg=(home.c_muted ()))
+      live_ch.push (ui.Row spacing=6 wrap=true fill_w=true children=qchips)
+    live_ch.push (ui.Text "${cr.frames_recorded} live BLE frames captured · ${cr.phases_detected} distinct phases detected · 16 pinch sensors monitored" size=12 font_family="Inter" fg=(home.c_muted ()))
+    cap_section_items.push (ui.Rectangle radius=14 bg=card_bg has_border=true border=card_bd pad=14 fill_w=true children=[
+      ui.Column spacing=8 anchors_fill="parent" children=live_ch
+    ])
+
+  ## Guided Batch Capture Queue Configuration Card
+  rem_ids = preset_program_ids "remaining" snap.captures per_program_mins
+  sel_ids = preset_program_ids batch_preset snap.captures per_program_mins
+  est_mins = estimate_batch_minutes sel_ids per_program_mins cooldown_mins
+  mut est_line = "All 12 built-in Auto Programs are already captured! Switch to 'All 12' to re-run."
+  if not sel_ids.is_empty
+    first_nm = auto_program_display_name sel_ids[0]
+    est_line = "${sel_ids.length} program(s) starting at ${first_nm} · Est. total ${_format_hours_mins est_mins} · Saves each session to /data/captures/ with paused reclined cool-downs."
+
+  mut batch_btn_lbl = "Start Batch Capture"
+  if cr.active and cr.mode == "batch"
+    batch_btn_lbl = "Batch Running..."
+  elif sel_ids.is_empty
+    batch_btn_lbl = "All 12 Captured"
+  elif batch_preset == "remaining" and rem_ids.length < 12
+    batch_btn_lbl = "Resume Batch (${rem_ids.length} left)"
+
+  mut batch_actions: Array[ui.El] = []
+  if snap.read_only
+    batch_actions.push (home.action_btn_el "Unlock Control First" action="auth:unlock" height=36 flex=0 fill_w=false)
+  batch_actions.push (home.action_btn_el batch_btn_lbl variant="primary" action="cap:start_batch" height=36 flex=0 fill_w=false)
+  batch_actions.push (home.action_btn_el (if cr.active and cr.mode == "probe" then "Mapping Airbags..." else "Map Airbag Telemetry (~7m)") action="cap:start_probe" height=36 flex=0 fill_w=false)
+
+  cap_section_items.push (ui.Rectangle radius=14 bg=(ui.rgba 10 16 29 140) has_border=true border=(home.c_border ()) pad=14 fill_w=true children=[
+    ui.Column spacing=10 anchors_fill="parent" children=[
+      ui.Row spacing=8 fill_w=true align_v="center" children=[
+        ui.Text "Guided Batch Capture Queue (with Paused Motor Cool-Downs)" size=14 font_family="Inter" font_weight=700 fg=(home.c_text ()) flex=1 fill_w=true,
+        home.badge_el "${done_count} / 12 fully captured" bg=(ui.rgba 45 212 191 41) fg=(home.c_teal_fg ())
+      ],
+      ui.Column spacing=5 fill_w=true children=[
+        ui.Text "Programs to Capture" size=12 font_family="Inter" font_weight=600 fg=(home.c_muted ()),
+        ui.Row spacing=6 fill_w=true children=[
+          home.seg_btn_el "Remaining (${rem_ids.length})" (batch_preset == "remaining") "auto:preset:remaining",
+          home.seg_btn_el "All 12" (batch_preset == "all12") "auto:preset:all12",
+          home.seg_btn_el "Demo (8m)" (batch_preset == "demo") "auto:preset:demo",
+          home.seg_btn_el "Core 4" (batch_preset == "core4") "auto:preset:core4"
+        ]
+      ],
+      ui.Row spacing=12 fill_w=true children=[
+        ui.Column spacing=5 flex=1 fill_w=true children=[
+          ui.Text "Capture Length / Program" size=12 font_family="Inter" font_weight=600 fg=(home.c_muted ()),
+          ui.Row spacing=6 fill_w=true children=[
+            home.seg_btn_el "5m" (per_program_mins == 5) "auto:mins:5",
+            home.seg_btn_el "10m" (per_program_mins == 10) "auto:mins:10",
+            home.seg_btn_el "15m" (per_program_mins == 15) "auto:mins:15",
+            home.seg_btn_el "20m" (per_program_mins == 20) "auto:mins:20",
+            home.seg_btn_el "30m" (per_program_mins == 30) "auto:mins:30"
+          ]
+        ],
+        ui.Column spacing=5 flex=1 fill_w=true children=[
+          ui.Text "Motor Cool-Down Between" size=12 font_family="Inter" font_weight=600 fg=(home.c_muted ()),
+          ui.Row spacing=6 fill_w=true children=[
+            home.seg_btn_el "0m" (cooldown_mins == 0) "auto:cool:0",
+            home.seg_btn_el "3m" (cooldown_mins == 3) "auto:cool:3",
+            home.seg_btn_el "5m" (cooldown_mins == 5) "auto:cool:5",
+            home.seg_btn_el "10m" (cooldown_mins == 10) "auto:cool:10"
+          ]
+        ]
+      ],
+      ui.Row spacing=8 fill_w=true align_v="center" children=[
+        ui.Text est_line size=12 font_family="Inter" fg=(home.c_muted ()) wrap=true flex=1 fill_w=true,
+        ui.Row spacing=8 align_v="center" children=batch_actions
+      ]
+    ]
+  ])
+
+  ## Saved Captured Telemetry Logs
+  mut cap_rows: Array[ui.El] = []
+  for c in snap.captures
+    mut oparts: Array[String] = []
+    for o in c.unmapped_offsets
+      oparts.push "${o}"
+    ostr = if oparts.is_empty then "none" else (oparts.join ", ")
+    cap_rows.push (ui.Rectangle radius=12 bg=(ui.rgba 10 16 29 140) has_border=true border=(home.c_border ()) pad=12 fill_w=true children=[
+      ui.Row spacing=8 anchors_fill="parent" align_v="center" children=[
+        ui.Column spacing=3 flex=1 fill_w=true children=[
+          ui.Text "${c.program_name} (${c.duration_secs}s)" size=14 font_family="Inter" font_weight=700 fg=(home.c_text ()),
+          ui.Text "${c.sample_count} frames · ${c.stage_count} stages · Track ${c.min_walk_pct}–${c.max_walk_pct}% · ${c.unmapped_bytes_changed} hidden bytes [${ostr}]" size=12 font_family="Inter" fg=(home.c_muted ()) wrap=true
+        ],
+        home.badge_el (if c.exposed_manual_telemetry then "Manual Techs" else "Firmware") bg=(if c.exposed_manual_telemetry then (home.c_success_bg ()) else (home.c_accent_soft ())) fg=(if c.exposed_manual_telemetry then (home.c_success_fg ()) else (home.c_accent ())),
+        home.action_btn_el "Inspect" action="cap:inspect:${c.id}" height=34 flex=0 fill_w=false,
+        home.action_btn_el "Rebuild" action="cap:transform:${c.id}" height=34 flex=0 fill_w=false,
+        home.action_btn_el "Delete" variant="danger" action="cap:delete:${c.id}" height=34 flex=0 fill_w=false
+      ]
+    ])
+  if cap_rows.is_empty
+    cap_rows.push (ui.Text "No saved captures yet — start a manual/batch capture or turn Auto-Record ON." size=13 font_family="Inter" fg=(home.c_muted ()))
+  else
+    cap_section_items.push (ui.Text "Captured Telemetry Logs (${snap.captures.length})" size=14 font_family="Inter" font_weight=700 fg=(home.c_text ()))
+  for r_el in cap_rows
+    cap_section_items.push r_el
+
+  tmins = st.timer_minutes () as i64
+  s4d = st.strength_4d as i64
+
+  ui.Column spacing=14 fill_w=true children=[
+    ui.Rectangle radius=16 bg=(home.c_card ()) has_border=true border=(home.c_border ()) pad=16 fill_w=true children=[
+      ui.Column spacing=12 anchors_fill="parent" children=[
+        ui.Column spacing=3 fill_w=true children=[
+          ui.Text "12 Ultra Imperial Auto Programs" size=15 font_family="Inter" font_weight=700 fg=(home.c_text ()),
+          ui.Text "Tap any chair preset to inspect its details, launch it, or clone it into a custom routine." size=13 font_family="Inter" fg=(home.c_muted ())
+        ],
+        ui.Grid cols=4 col_spacing=10 row_spacing=10 fill_w=true children=prog_cards
+      ]
+    ],
+    ui.Rectangle radius=16 bg=(home.c_card ()) has_border=true border=(home.c_border ()) pad=16 fill_w=true children=[
+      ui.Column spacing=12 anchors_fill="parent" children=cap_section_items
+    ],
+    ui.Row spacing=14 fill_w=true align_v="top" children=[
+      ui.Rectangle radius=16 bg=(home.c_card ()) has_border=true border=(home.c_border ()) pad=16 flex=1 fill_w=true children=[
+        ui.Column spacing=10 anchors_fill="parent" children=[
+          ui.Row fill_w=true align_v="center" children=[
+            ui.Text "Session Duration" size=15 font_family="Inter" font_weight=700 fg=(home.c_text ()) flex=1 fill_w=true,
+            home.badge_el "${tmins} min"
+          ],
+          ui.Row spacing=6 fill_w=true children=[
+            home.seg_btn_el "10 min" (tmins == 10) "cmd:timer:10",
+            home.seg_btn_el "20 min" (tmins == 20) "cmd:timer:20",
+            home.seg_btn_el "30 min" (tmins == 30) "cmd:timer:30"
+          ]
+        ]
+      ],
+      ui.Rectangle radius=16 bg=(home.c_card ()) has_border=true border=(home.c_border ()) pad=16 flex=1 fill_w=true children=[
+        ui.Column spacing=10 anchors_fill="parent" children=[
+          ui.Row fill_w=true align_v="center" children=[
+            ui.Text "Maximum 4D Intensity" size=15 font_family="Inter" font_weight=700 fg=(home.c_text ()) flex=1 fill_w=true,
+            home.badge_el "Level ${s4d}"
+          ],
+          ui.Row spacing=6 fill_w=true children=[
+            home.seg_btn_el "Off" (s4d == 0) "man:4d:0",
+            home.seg_btn_el "1" (s4d == 1) "man:4d:1",
+            home.seg_btn_el "2" (s4d == 2) "man:4d:2",
+            home.seg_btn_el "3" (s4d == 3) "man:4d:3",
+            home.seg_btn_el "4" (s4d == 4) "man:4d:4",
+            home.seg_btn_el "5" (s4d == 5) "man:4d:5"
+          ]
+        ]
+      ]
+    ]
+  ]

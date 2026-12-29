@@ -1,0 +1,3 @@
+# benOS native dependency manifest for imperial-chair
+name = "imperial-chair"
+inputs = ["wayland", "dbus", "bluez", "cairo", "librsvg", "curl", "openssl", "libpng"]

@@ -1,0 +1,22 @@
+[package]
+name = "imperial_chair"
+version = "0.1.0"
+entry = "src/main.ben"
+
+[build]
+backend = "llvm"
+compiler = "clang"
+
+# ── Apps: `ben dev` watches, builds, installs and launches these (see `ben dev help`) ──
+
+[[app]]
+id = "imperial"
+name = "Imperial"
+comment = "Infinity Ultra Imperial massage chair controller and routine sequencer"
+bin = "imperial-server"
+entry = "src/main.ben"
+icon = "packaging/imperial.svg"
+categories = "Utility;"
+url = "https://imperial.benwbooth-nixos.duckdns.org/"
+build_only = true
+autostart = true

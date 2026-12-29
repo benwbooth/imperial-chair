@@ -1,0 +1,932 @@
+## Auto-ported from session.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import json
+import fs
+import env
+import path
+import process
+import recordings
+from chair import abort
+from chair import hands_off
+from chair import wait_scan
+from chair import Chair
+from chair import Res
+from chair import Stop
+from rerun import newest_recording
+from imperial_protocol import ActuatorAxis
+from imperial_protocol import ActuatorDirection
+from imperial_protocol import ChairCommand
+from imperial_protocol import ChairStatus
+from imperial_protocol import ClientAction
+from imperial_protocol import LowerMechTechnique
+from imperial_protocol import MassageTechnique
+from imperial_protocol import AppSnapshot
+from imperial_protocol import BleConnectionState
+from imperial_protocol import FocusZone
+from imperial_protocol import MechSelector
+from imperial_protocol import Routine
+
+def _ben_fmt_float val:f64 prec:i64 -> String
+  mut neg = false
+  mut v = val
+  if v < 0.0
+    neg = true
+    v = -v
+  mut scale: f64 = 1.0
+  mut p: i64 = 0
+  while p < prec
+    scale = scale * 10.0
+    p += 1
+  whole = (trunc_i32 (math_floor v)) as i64
+  iscale = (trunc_i32 scale) as i64
+  mut frac = (trunc_i32 ((v - (whole as f64)) * scale + 0.5)) as i64
+  mut w_out = whole
+  if iscale > 0 and frac >= iscale
+    w_out += 1
+    frac -= iscale
+  sgn = if neg == true then "-" else ""
+  if prec <= 0
+    return "$sgn$w_out"
+  mut fs = "$frac"
+  while fs.length < prec
+    fs = "0$fs"
+  "$sgn$w_out.$fs"
+## Which of the two back mechanisms.
+@derive(Debug, Eq)
+pub enum Mech
+  Upper
+  Lower
+
+## The upper technique the chair reports as `code` (status byte 18), where it has a key.
+pub def upper_technique code:u8 -> Option[MassageTechnique]
+  _mv0 = do
+    match code
+      1 -> MassageTechnique.Knead
+      2 -> MassageTechnique.KneadReverse
+      3 -> MassageTechnique.Tap
+      4 -> MassageTechnique.Knock
+      5 -> MassageTechnique.Sync
+      7 -> MassageTechnique.KneadRub
+      10 -> MassageTechnique.Shiatsu
+      11 -> MassageTechnique.BoneRelax
+      _ -> return None
+  Some _mv0
+
+## The lower technique the chair reports as `code` (status byte 19).
+pub def lower_technique code:u8 -> Option[LowerMechTechnique]
+  _mv1 = do
+    match code
+      1 -> LowerMechTechnique.Knead
+      3 -> LowerMechTechnique.Tap
+      4 -> LowerMechTechnique.Knock
+      5 -> LowerMechTechnique.Sync
+      _ -> return None
+  Some _mv1
+
+## The name a command or setting has on the wire (`knead_reverse`, `up_or_extend`, ...).
+pub def wire_name[T] value:T -> String
+  if let Ok(v) = json.try_parse (value.to_json)
+    if let Some(s) = v.as_str
+      return s
+  ""
+
+## How a probe says a yes/no in its marks (kept as the first probes wrote it).
+pub def yes_no b:bool -> String
+  if (b and true)
+    "True"
+  else
+    "False"
+
+## How a probe starts.
+@derive(Debug, Eq)
+pub enum Start
+  ## From a chair that is off: refuses if it is on or anything is running on the server.
+  Fresh
+  ## Use the session already running on the chair, which must be past its body scan.
+  Attach
+
+## What a probe leaves behind that has to be undone however it ends.
+@derive(Debug, Default)
+pub struct Ending
+  ## Actuators the probe drives: each gets its STOP key first.
+  stop_axes: Array[ActuatorAxis]
+  ## A temporary routine the probe runs: stopped, and deleted at the end.
+  routine_id: Option[String]
+
+impl Ending
+  pub def default -> Ending
+    Ending
+      stop_axes: []
+      routine_id: None
+  pub def default_val -> Ending = Ending.default
+
+## Where a probe's files go.
+@derive(Debug)
+pub struct Files
+  ## The folder the marks and a copy of the recording are written to.
+  probes: Path
+  ## Where the server saves its recordings.
+  captures: Path
+
+impl Files
+  ## Under the server's data folder.
+  pub def under root:Path -> Files
+    Files { probes: root.join "probes", captures: root.join "captures" }
+
+
+pub struct Session
+  c: SimChair
+  marks: Option[Path]
+
+impl Session
+  pub def status inout self -> Res[ChairStatus]
+    self.c.status
+
+  pub def say inout self msg:String -> ()
+    self.c.log msg
+
+  pub def sleep inout self secs:f64 -> Res[()]
+    self.c.sleep secs
+
+  pub def now self -> f64
+    self.c.now
+
+  pub def act inout self action:ClientAction -> Res[()]
+    self.c.act action
+
+  ## Press a key and give the chair the usual 0.45 s.
+  pub def cmd inout self command:ChairCommand -> Res[()]
+    self.cmd_gap command 0.45
+
+  ## Press a key and wait `gap` seconds.
+  pub def cmd_gap inout self command:ChairCommand gap:f64 -> Res[()]
+    (self.c.act_command command)?
+    self.c.sleep gap
+
+  ## Note a step in the marks file, with what the chair reports at that moment. Stops the
+  ## probe if a pinch sensor has triggered.
+  pub def mark inout self label:String -> Res[ChairStatus]
+    mut st = self.c.status?
+    if let Some(_ifb3) = self.marks
+      mut fpath = _ifb3
+      if not (fpath.parent.display.is_empty)
+        _ = fs.create_dir_all (fpath.parent.display)
+      mark_line = "{\"t_ms\":${self.c.epoch_ms},\"label\":${json.quote label},\"running_state\":${st.running_state},\"powered_on\":${st.powered_on},\"paused\":${st.paused},\"auto_program_id\":${st.auto_program_id},\"upper_manual_mode\":${st.upper_manual_mode},\"lower_manual_mode\":${st.lower_manual_mode},\"upper_focus_zone\":${st.upper_focus_zone},\"lower_focus_zone\":${st.lower_focus_zone},\"shoulder_scanning\":${st.shoulder_scanning},\"shoulder_adjust_countdown\":${st.shoulder_adjust_countdown},\"walk_percent\":${st.walk_percent},\"remain_seconds\":${st.remain_seconds}}\n"
+      mut prev_txt = ""
+      if fs.path_exists (fpath.display)
+        if let Ok(pt) = fs.read_to_string (fpath.display)
+          prev_txt = pt
+      if let Err(e) = fs.write (fpath.display) "${prev_txt}${mark_line}"
+        self.c.log "could not write the mark to ${fpath.display}: $e"
+    self.c.log "$label [state ${st.running_state} program ${st.auto_program_id} upper ${st.upper_manual_mode} lower ${st.lower_manual_mode} zones ${st.upper_focus_zone}/${st.lower_focus_zone} scan ${st.shoulder_scanning} countdown ${st.shoulder_adjust_countdown}]"
+    if st.pinch.any_triggered
+      return hands_off "a pinch sensor triggered"
+    Ok st
+
+  ## Mark a step and let it run for `secs`, watching the pinch sensors.
+  pub def hold inout self label:String secs:f64 -> Res[()]
+    (self.mark label)?
+    mut r_end = self.c.now + secs
+    while self.c.now < r_end
+      _cl6 = r_end - self.c.now
+      (self.c.sleep (if (_cl6 < 0.05) == true then 0.05 else (if (_cl6 > 2.0) == true then 2.0 else _cl6)))?
+      if (self.c.status?).pinch.any_triggered
+        return hands_off "a pinch sensor triggered"
+    Ok ()
+
+  ## Set the upper or lower technique to `want` (the code the chair reports; 0 = off).
+  ## Technique keys toggle, so switching one off means pressing the key of the one that
+  ## is running. False if the chair did not follow after three tries.
+  pub def ensure inout self mech:Mech want:u8 -> Res[bool]
+    mut cur: u8 = 0
+    for _ in 0..3
+      mut st = self.c.status?
+      _mv8 = do
+        match mech
+          Mech.Upper -> st.upper_manual_mode
+          Mech.Lower -> st.lower_manual_mode
+      cur = _mv8
+      if cur == want
+        return Ok true
+      _ca9 = do
+        mut code: u8 = if (want == (trunc_u8 0)) == true then cur else want
+        match mech
+          Mech.Upper -> (upper_key code).map (fn (technique:MassageTechnique) = ChairCommand.UpperTechnique { technique: technique })
+          Mech.Lower -> (lower_technique code).map (fn (technique:LowerMechTechnique) = ChairCommand.LowerTechnique { technique: technique })
+      mut _mf10 = false
+      if not _mf10
+        if (_ca9.is_some)
+          mut command = (_ca9.unwrap)
+          _mf10 = true
+          (self.cmd command)?
+      if not _mf10
+        if (_ca9.is_none)
+          if (want == 0)
+            _mf10 = true
+            _ca11 = do
+              mut code: u8 = 1
+              match mech
+                Mech.Upper -> (upper_key code).map (fn (technique:MassageTechnique) = ChairCommand.UpperTechnique { technique: technique })
+                Mech.Lower -> (lower_technique code).map (fn (technique:LowerMechTechnique) = ChairCommand.LowerTechnique { technique: technique })
+            _ifl12 = _ca11
+            if (_ifl12.is_some)
+              mut knead = (_ifl12.unwrap)
+              (self.cmd knead)?
+            (self.c.sleep 1.0)?
+            continue
+      if not _mf10
+        if (_ca9.is_none)
+          _mf10 = true
+          return abort "there is no key for $mech technique $want"
+      (self.c.sleep 1.2)?
+    mut mech_name = if (mech == Mech.Upper) == true then "upper" else "lower"
+    self.c.log "ensure($mech_name,$want) did not take; now $cur"
+    Ok false
+
+  pub def actuator inout self axis:ActuatorAxis direction:ActuatorDirection -> Res[()]
+    self.cmd (ChairCommand.Actuator { axis: axis, direction: direction })
+
+  ## Hold an actuator key for `secs`, then stop it and let it settle.
+  pub def nudge inout self label:String axis:ActuatorAxis direction:ActuatorDirection secs:f64 -> Res[()]
+    (self.mark "$label start")?
+    (self.actuator axis direction)?
+    (self.c.sleep secs)?
+    (self.actuator axis ActuatorDirection.Stop)?
+    self.hold "$label stopped" 2.5
+
+  ## Wait for the body scan of built-in `program_id` to finish (see [`wait_scan`]).
+  pub def wait_scan_done inout self program_id:u8 -> Res[bool]
+    mut t0 = self.c.now
+    mut last_skip: f64 = -1000000.0
+    while (self.c.now - t0) < 330.0
+      mut snap = self.c.snapshot?
+      mut st = snap.status
+      if st.pinch.any_triggered
+        return hands_off "a pinch sensor triggered"
+      mut wall = self.c.now - t0
+      if ((st.shoulder_adjust_countdown > 0) and (wall >= 6.0)) and ((self.c.now - last_skip) >= 8.0)
+        (self.cmd ChairCommand.SkipShoulderAdjust)?
+        last_skip = self.c.now
+      if (((((wall >= 6.0) and (st.running_state >= 2)) and (not st.paused)) and (st.shoulder_scanning == 0)) and (st.shoulder_adjust_countdown == 0)) and (st.auto_program_id == program_id)
+        return Ok true
+      if (wall >= 20.0) and (not st.powered_on)
+        return Ok false
+      (self.c.sleep 1.0)?
+    Ok false
+
+  ## Power on, start Morning and get past its body scan: what every probe of a manual
+  ## session does first (see "the body-scan trap" in docs/status-frame.md). `tag` is the
+  ## probe's letter in its marks.
+  pub def power_on_and_scan inout self tag:String program_id:u8 -> Res[bool]
+    (self.mark "power on")?
+    (self.cmd (ChairCommand.Power { on: true }))?
+    (self.c.sleep 6.0)?
+    (self.mark "$tag start auto program $program_id (scan)")?
+    (self.cmd (ChairCommand.AutoProgram { program_id: program_id }))?
+    mut ok = (self.wait_scan_done program_id)?
+    (self.mark "$tag scan finished=${yes_no ok}")?
+    Ok ok
+
+
+## The keys the first probes used for the upper mech (reverse knead and knead & rub were
+## only measured later, by name).
+def upper_key code:u8 -> Option[MassageTechnique]
+  match code
+    1 ->
+      upper_technique code
+    3 ->
+      upper_technique code
+    4 ->
+      upper_technique code
+    5 ->
+      upper_technique code
+    10 ->
+      upper_technique code
+    11 ->
+      upper_technique code
+    _ ->
+      None
+
+## Run one probe: check the chair, start recording, run `body`, and tidy up however it
+## ends. Returns `body`'s result.
+## 
+## The end: the routine (if any) is stopped, the probe's actuators get their STOP keys, the
+## chair is switched off, the recording is stopped and copied next to the marks, the
+## routine is deleted and the app is read-only again. After a pinch (`hands_off`) the chair
+## still gets STOP keys for every actuator, which only ever halt a motor, but no power-off,
+## which would move it.
+pub def run_probe inout c:SimChair name:String files:Option[Files] start:Start ending:Ending body:fn (inout Session) -> Res[()] -> Res[()]
+  mut snap = c.snapshot?
+  mut st = snap.status
+  match start
+    Start.Fresh ->
+      if snap.capture_run.active or snap.routine_run.active
+        return abort "a capture or routine is already running; not starting"
+      if st.powered_on
+        return abort "chair is already powered on (someone may be using it); not starting"
+    Start.Attach ->
+      mut _sc14 = snap.routine_run.active
+      if not _sc14
+        _ms13 = snap.capture_run.mode
+        _sc14 = ((_ms13 == "batch") or (_ms13 == "probe"))
+      if (_sc14 and true)
+        return abort "a routine, batch or probe is already running; not starting"
+      if ((not st.powered_on) or (st.running_state < 2)) or (st.shoulder_scanning > 0)
+        return abort "--attach needs a session that is running and past its scan"
+  mut run_id = c.epoch_ms / 1000
+  mut marks = files.map (fn (f:Files) = f.probes.join "$name-$run_id.marks.jsonl")
+  if let Some(_ifb15) = files
+    mut f = _ifb15
+    if let Err(_ifb16) = fs.create_dir_all (f.probes.display)
+      mut e = _ifb16
+      return abort "cannot write to ${f.probes.display}: $e"
+  (c.act (ClientAction.SetReadOnly { read_only: false }))?
+  (c.act ClientAction.StartPassiveCapture)?
+  mut session = Session { c: c, marks: marks }
+  mut result: Res[()] = match session.sleep 1.0
+    Ok(_) -> body session
+    Err(e) -> Err e
+  c = session.c
+  mut keep_hands_off = false
+  match result
+    Err(Stop.Abort(_, ho)) ->
+      keep_hands_off = ho
+    _ -> ()
+  if ending.routine_id.is_some
+    _ = c.act ClientAction.StopRoutine
+  mut axes = (if (keep_hands_off) == true then [ActuatorAxis.Backrest, ActuatorAxis.Footrest, ActuatorAxis.LegExtension, ActuatorAxis.MechPosition] else ending.stop_axes)
+  for axis in axes
+    _ = c.act_command (ChairCommand.Actuator { axis: axis, direction: ActuatorDirection.Stop })
+    _ = c.sleep 0.15
+  if not keep_hands_off
+    _ = c.act_command (ChairCommand.Power { on: false })
+    _ = c.sleep 0.45
+    _ = c.sleep 1.0
+  _ = c.act ClientAction.StopCapture
+  if let Some(_ifb20) = ending.routine_id
+    mut routine_id = _ifb20
+    _ = c.delete_routine routine_id
+  _ = c.act (ClientAction.SetReadOnly { read_only: true })
+  _ifl21 = (files, marks)
+  if ((_ifl21.0.is_some) and (_ifl21.1.is_some))
+    mut f = (_ifl21.0.unwrap)
+    mut marks = (_ifl21.1.unwrap)
+    c.log "marks: ${marks.display}"
+    mut copied: Option[Result[Path, String]] = None
+    for _ in 0..20
+      if let Some(_ifb22) = newest_recording f.captures run_id
+        mut src = _ifb22
+        mut dest = f.probes.join "$name-$run_id.capture.json"
+        match fs.read_to_string (src.display)
+          Ok(txt) ->
+            match fs.write (dest.display) txt
+              Ok(_) -> copied = Some (Ok dest)
+              Err(e) -> copied = Some (Err e)
+          Err(e) -> copied = Some (Err e)
+        break
+      if (c.sleep 0.5).is_err
+        break
+    mut _mf23 = false
+    if not _mf23
+      if ((copied.is_some) and ((copied.unwrap).is_ok))
+        mut dest = ((copied.unwrap).unwrap)
+        _mf23 = true
+        c.log "recording: ${dest.display}"
+    if not _mf23
+      match copied
+        Some(_vp24) ->
+          match _vp24
+            Err(e) ->
+              _mf23 = true
+              c.log "the recording could not be copied: $e"
+            _ -> ()
+        _ -> ()
+    if not _mf23
+      if (copied.is_none)
+        _mf23 = true
+        c.log "no recording of this probe turned up in ${f.captures.display}"
+  match result
+    Err(Stop.Abort(why, ho)) ->
+      _fmt28 = if ho then " (no power-off sent)" else ""
+      c.log "STOPPED: $why$_fmt28"
+    _ -> ()
+  result
+
+pub struct SimChair
+  t: f64
+  snap: AppSnapshot
+  ## Every action, as `"<seconds> <json>"`.
+  acts: Array[String]
+  ## Only the keys sent to the chair, as their wire JSON.
+  keys: Array[String]
+  logs: Array[String]
+  ## Seconds a body scan takes (0: a built-in runs at once).
+  scan_s: f64
+  scan_until: Option[f64]
+  ## Units per second each latched actuator moves, by axis: backrest, legrest.
+  latched: Array[i32]
+  pose: Array[f64]
+  ## Routines saved on the "server", and the one running with its start time. The
+  ## simulated sequencer steps through the stages on time and drives the recline to
+  ## each stage's pose.
+  saved: Array[Routine]
+  running: Option[(Routine, f64)]
+  pinch_at: Option[f64]
+  outside_at: Option[f64]
+
+impl SimChair
+  ## The routines still saved on the "server".
+  pub def saved_routines self -> Array[String]
+    self.saved.map (fn (r:Routine) = r.id)
+
+  ## The labels of the marks made so far (a mark logs `<label> [state ...]`).
+  pub def marks self -> Array[String]
+    _call32 = self.logs.filter_map fn (l:String)
+      _rso29 = l
+      _dlm30 = " [state "
+      _rsoi31 = str_rfind _rso29 _dlm30
+      (if _rsoi31 >= 0 then Some (_rso29[0:_rsoi31], _rso29[(_rsoi31 + _dlm30.length):]) else None).map (fn (_cp0) = _cp0.0)
+    _call32
+
+  pub def new -> SimChair
+    mut snap = AppSnapshot.default_val
+    snap.connection = BleConnectionState.Connected
+    snap.link_quality.rx_frames = 100
+    snap.read_only = true
+    snap.capture_run.mode = "idle"
+    snap.status.shoulder_adjust_countdown = 10
+    SimChair { t: 0.0, snap: snap, acts: [], keys: [], logs: [], scan_s: 0.0, scan_until: None, latched: [0, 0], pose: [0.0, 0.0], saved: [], running: None, pinch_at: None, outside_at: None }
+
+  def key inout self command:ChairCommand -> ()
+    assert (not self.snap.read_only)
+    self.keys.push (command.to_json)
+    mut _mf33 = false
+    if not _mf33
+      match command
+        ChairCommand.Power(on) ->
+          _mf33 = true
+          self.snap.status = ChairStatus.default_val
+          self.snap.status.shoulder_adjust_countdown = 10
+          self.snap.status.powered_on = on
+          self.snap.status.running_state = if (on) == true then 2 else 0
+          self.latched = [0, 0]
+          if not on
+            self.pose = [0.0, 0.0]
+          self.scan_until = None
+        _ -> ()
+    if not _mf33
+      match command
+        ChairCommand.AutoProgram(program_id) ->
+          _mf33 = true
+          self.snap.status.running_state = 3
+          self.snap.status.auto_program_id = program_id
+          self.snap.status.upper_manual_mode = 1
+          self.scan_until = Some (self.t + self.scan_s)
+        _ -> ()
+    if not _mf33
+      if (command == ChairCommand.SkipShoulderAdjust)
+        _mf33 = true
+        ()
+    if not _mf33
+      match command
+        ChairCommand.UpperTechnique(technique) ->
+          _mf33 = true
+          mut code = ((1..=11).find (fn (c) = (upper_technique c) == (Some technique))) ?? 1
+          self.snap.status.upper_manual_mode = if ((self.snap.status.auto_program_id == 254) and (self.snap.status.upper_manual_mode == code)) == true then 0 else code
+          self.snap.status.auto_program_id = 254
+          self.snap.status.running_state = 3
+        _ -> ()
+    if not _mf33
+      match command
+        ChairCommand.LowerTechnique(technique) ->
+          _mf33 = true
+          mut code = ((1..=5).find (fn (c) = (lower_technique c) == (Some technique))) ?? 1
+          self.snap.status.lower_manual_mode = if (self.snap.status.lower_manual_mode == code) == true then 0 else code
+          self.snap.status.auto_program_id = 254
+        _ -> ()
+    if not _mf33
+      match command
+        ChairCommand.FocusZone(mech, zone) ->
+          _mf33 = true
+          _mv34 = do
+            match zone
+              FocusZone.Whole -> 1
+              FocusZone.Partial -> 2
+              FocusZone.Point -> 3
+          mut z = _mv34
+          if mech != MechSelector.Lower
+            self.snap.status.upper_focus_zone = z
+          if mech != MechSelector.Upper
+            self.snap.status.lower_focus_zone = z
+        _ -> ()
+    if not _mf33
+      match command
+        ChairCommand.Actuator(axis, direction) ->
+          _mf33 = true
+          _mv35 = do
+            match axis
+              ActuatorAxis.Backrest -> 0
+              ActuatorAxis.Footrest -> 1
+              _ -> return ()
+          mut i = _mv35
+          _mv39 = do
+            _ms36 = (i, direction)
+            mut _mf37 = false
+            mut _mres38: Option[i32] = None
+            if not _mf37
+              if ((_ms36.1 == ActuatorDirection.Stop))
+                _mf37 = true
+                _mres38 = Some (0)
+            if not _mf37
+              if ((_ms36.0 == 0) and (_ms36.1 == ActuatorDirection.DownOrRetract))
+                _mf37 = true
+                _mres38 = Some (10)
+            if not _mf37
+              if ((_ms36.0 == 1) and (_ms36.1 == ActuatorDirection.UpOrExtend))
+                _mf37 = true
+                _mres38 = Some (10)
+            if not _mf37
+              _mf37 = true
+              _mres38 = Some (-10)
+            _mres38.unwrap
+          self.latched[i] = _mv39
+        _ -> ()
+    if not _mf33
+      _mf33 = true
+      ()
+
+  def advance inout self secs:f64 -> ()
+    self.t += secs
+    mut target: Option[Array[f64]] = None
+    _ifl40 = self.running
+    if (_ifl40.is_some)
+      mut routine = ((_ifl40.unwrap)).0
+      mut t0 = ((_ifl40.unwrap)).1
+      mut left = self.t - t0
+      mut found_idx: i64 = -1
+      mut si: i64 = 0
+      while si < routine.steps.length
+        st_dur = (trunc_i64 routine.steps[si].duration_secs) as f64
+        if left < st_dur
+          found_idx = si
+          break
+        left -= st_dur
+        si += 1
+      if found_idx >= 0
+        st = routine.steps[found_idx]
+        self.snap.routine_run.active = true
+        self.snap.routine_run.step_index = trunc_u32 found_idx
+        self.snap.routine_run.step_title = st.title
+        target = st.recline.map (fn (p) = [(trunc_i64 p.backrest) as f64, (trunc_i64 p.legrest) as f64])
+      else
+        self.snap.routine_run.active = false
+        self.running = None
+    for i in 0..2
+      if let Some(_ifb43) = target
+        mut target = _ifb43
+        mut diff = target[i] - self.pose[i]
+        self.latched[i] = if ((math_fabs diff) < 0.5) == true then 0 else (if diff > 0.0 then 10 else -10)
+        if (math_fabs (((trunc_i64 self.latched[i]) as f64) * secs)) > (math_fabs diff)
+          self.pose[i] = target[i]
+          self.latched[i] = 0
+      _cl44 = self.pose[i] + (((trunc_i64 self.latched[i]) as f64) * secs)
+      self.pose[i] = if (_cl44 < 0.0) == true then 0.0 else (if (_cl44 > 200.0) == true then 200.0 else _cl44)
+      if (self.pose[i] == 0.0) or (self.pose[i] == 200.0)
+        self.latched[i] = 0
+    self.snap.status.mechs.backrest = trunc_u8 self.pose[0]
+    self.snap.status.mechs.legrest = trunc_u8 self.pose[1]
+    _mv48 = do
+      _ms45 = self.latched[0]
+      mut _mf46 = false
+      mut _mres47: Option[i64] = None
+      if not _mf46
+        if (_ms45 == 0)
+          _mf46 = true
+          _mres47 = Some (0)
+      if not _mf46
+        mut x = _ms45
+        if (x > 0)
+          _mf46 = true
+          _mres47 = Some (1)
+      if not _mf46
+        _mf46 = true
+        _mres47 = Some (2)
+      _mres47.unwrap
+    self.snap.status.mechs.backrest_dir = _mv48
+    _mv52 = do
+      _ms49 = self.latched[1]
+      mut _mf50 = false
+      mut _mres51: Option[i64] = None
+      if not _mf50
+        if (_ms49 == 0)
+          _mf50 = true
+          _mres51 = Some (0)
+      if not _mf50
+        mut x = _ms49
+        if (x > 0)
+          _mf50 = true
+          _mres51 = Some (1)
+      if not _mf50
+        _mf50 = true
+        _mres51 = Some (2)
+      _mres51.unwrap
+    self.snap.status.mechs.legrest_dir = _mv52
+    if self.snap.status.powered_on and (self.snap.status.auto_program_id != 0)
+      mut scanning = (self.scan_until.is_some_and (fn (u:f64) = self.t < u)) and (self.snap.status.auto_program_id != 254)
+      self.snap.status.shoulder_scanning = trunc_u8 scanning
+      self.snap.status.shoulder_adjust_countdown = if (scanning) == true then 10 else 0
+    self.snap.status.pinch.back = self.pinch_at.is_some_and (fn (at:f64) = self.t >= at)
+
+  pub def status inout self -> Res[ChairStatus]
+    match self.snapshot
+      Ok(s) -> Ok s.status
+      Err(e) -> Err e
+
+  pub def act_command inout self command:ChairCommand -> Res[()]
+    self.acts.push "${_ben_fmt_float self.t 0} {\"action\":\"send_command\",\"command\":${command.to_json}}"
+    self.key command
+    Ok ()
+
+  pub def save_routine inout self routine:Routine -> Res[()]
+    self.acts.push "${_ben_fmt_float self.t 0} {\"action\":\"save_routine\",\"routine\":${routine.to_json}}"
+    self.saved.push routine
+    Ok ()
+
+  pub def start_routine inout self routine_id:String -> Res[()]
+    self.acts.push "${_ben_fmt_float self.t 0} {\"action\":\"start_routine\",\"routine_id\":${json.quote routine_id}}"
+    assert (not self.snap.read_only)
+    mut found: Option[Routine] = None
+    for r in self.saved
+      if r.id == routine_id
+        found = Some r
+        break
+    mut routine = found.expect "the routine was saved first"
+    self.running = Some (routine, self.t)
+    self.snap.routine_run.active = true
+    Ok ()
+
+  pub def delete_routine inout self routine_id:String -> Res[()]
+    self.acts.push "${_ben_fmt_float self.t 0} {\"action\":\"delete_routine\",\"routine_id\":${json.quote routine_id}}"
+    self.saved.retain (fn (r:Routine) = r.id != routine_id)
+    Ok ()
+
+
+impl Chair for SimChair
+  def snapshot inout self -> Res[AppSnapshot]
+    self.advance 0.0
+    Ok self.snap
+  def act inout self action:ClientAction -> Res[()]
+    self.acts.push "${_ben_fmt_float self.t 0} ${(Ok (action.to_json)).unwrap}"
+    mut _mf53 = false
+    if not _mf53
+      match action
+        ClientAction.SetReadOnly(read_only) ->
+          _mf53 = true
+          self.snap.read_only = read_only
+        _ -> ()
+    if not _mf53
+      if (action == ClientAction.StartPassiveCapture)
+        _mf53 = true
+        self.snap.capture_run.active = true
+        self.snap.capture_run.mode = "passive"
+    if not _mf53
+      if (action == ClientAction.StopCapture)
+        _mf53 = true
+        self.snap.capture_run.active = false
+        self.snap.capture_run.mode = "idle"
+    if not _mf53
+      match action
+        ClientAction.SendCommand(command) ->
+          _mf53 = true
+          self.key command
+        _ -> ()
+    if not _mf53
+      match action
+        ClientAction.SaveRoutine(routine) ->
+          _mf53 = true
+          self.saved.push routine
+        _ -> ()
+    if not _mf53
+      match action
+        ClientAction.DeleteRoutine(routine_id) ->
+          _mf53 = true
+          self.saved.retain (fn (r) = r.id != routine_id)
+        _ -> ()
+    if not _mf53
+      match action
+        ClientAction.StartRoutine(routine_id) ->
+          _mf53 = true
+          assert (not self.snap.read_only)
+          mut routine = (self.saved.find (fn (r:Routine) = r.id == routine_id)).expect "the routine was saved first"
+          self.running = Some (routine, self.t)
+          self.snap.routine_run.active = true
+        _ -> ()
+    if not _mf53
+      if (action == ClientAction.StopRoutine)
+        _mf53 = true
+        self.running = None
+        self.snap.routine_run.active = false
+        self.latched = [0, 0]
+    if not _mf53
+      mut other = action
+      _mf53 = true
+      panic "unexpected action $other"
+    Ok ()
+  def now self -> f64
+    self.t
+  def epoch_ms self -> u64
+    1800000000000 + (trunc_u64 (trunc_i32 (self.t * 1000.0)))
+  def sleep inout self secs:f64 -> Res[()]
+    if self.outside_at.is_some_and (fn (at:f64) = self.t >= at)
+      return Err Stop.Outside
+    self.advance secs
+    Ok ()
+  def log inout self msg:String -> ()
+    self.logs.push msg
+
+def session inout c:SimChair -> Session
+  c.snap.read_only = false
+  Session { c: c, marks: None }
+
+@test
+def test_ensure_presses_the_key_of_the_running_technique_to_switch_it_off -> ()
+  mut c = SimChair.new
+  mut s = session c
+  (s.cmd (ChairCommand.Power { on: true })).unwrap
+  (s.cmd (ChairCommand.UpperTechnique { technique: MassageTechnique.Knead })).unwrap
+  assert (s.ensure Mech.Upper 1).unwrap
+  assert (s.ensure Mech.Lower 3).unwrap
+  assert (s.ensure Mech.Lower 5).unwrap
+  assert (s.ensure Mech.Lower 0).unwrap
+  assert (s.ensure Mech.Upper 0).unwrap
+  assert_eq s.c.keys[2:] ["{\"type\":\"lower_technique\",\"technique\":\"tap\"}", "{\"type\":\"lower_technique\",\"technique\":\"sync\"}", "{\"type\":\"lower_technique\",\"technique\":\"sync\"}", "{\"type\":\"upper_technique\",\"technique\":\"knead\"}"]
+
+test "ensure_presses_the_key_of_the_running_technique_to_switch_it_off"
+  test_ensure_presses_the_key_of_the_running_technique_to_switch_it_off
+
+@test
+def test_ensure_gives_up_after_three_tries -> ()
+  mut c = SimChair.new
+  mut s = session c
+  (s.cmd (ChairCommand.Power { on: true })).unwrap
+  s.c.snap.status.lower_manual_mode = 9
+  assert (s.ensure Mech.Lower 0).unwrap
+  assert_eq s.c.keys.length (1 + 2)
+
+test "ensure_gives_up_after_three_tries"
+  test_ensure_gives_up_after_three_tries
+
+@test
+def test_a_hold_ends_at_once_with_hands_off_when_a_pinch_sensor_triggers -> ()
+  mut c = SimChair.new
+  c.pinch_at = Some 5.0
+  mut s = session c
+  mut r = s.hold "a step" 30.0
+  assert_eq r (Err (Stop.Abort { why: "a pinch sensor triggered", hands_off: true }))
+  assert (s.c.t < 7.0)
+
+test "a_hold_ends_at_once_with_hands_off_when_a_pinch_sensor_triggers"
+  test_a_hold_ends_at_once_with_hands_off_when_a_pinch_sensor_triggers
+
+@test
+def test_a_probe_starts_recording_and_tidies_up_in_order -> ()
+  mut c = SimChair.new
+  mut ending = Ending { stop_axes: [ActuatorAxis.LegExtension], routine_id: Some "zz" }
+  _call54 = run_probe c "x-probe" None Start.Fresh ending fn (s)
+    (s.cmd (ChairCommand.Power { on: true }))?
+    s.hold "only step" 3.0
+  mut r = _call54
+  assert_eq r (Ok ())
+  _call58 = c.acts.map fn (a:String)
+    _so55 = a
+    _dlm56 = " "
+    _soi57 = str_index_of _so55 _dlm56
+    (if _soi57 >= 0 then Some (_so55[0:_soi57], _so55[(_soi57 + _dlm56.length):]) else None).unwrap.1
+  mut acts: Array[String] = _call58
+  assert_eq acts ["{\"action\":\"set_read_only\",\"read_only\":false}", "{\"action\":\"start_passive_capture\"}", "{\"action\":\"send_command\",\"command\":{\"type\":\"power\",\"on\":true}}", "{\"action\":\"stop_routine\"}", "{\"action\":\"send_command\",\"command\":{\"type\":\"actuator\",\"axis\":\"leg_extension\",\"direction\":\"stop\"}}", "{\"action\":\"send_command\",\"command\":{\"type\":\"power\",\"on\":false}}", "{\"action\":\"stop_capture\"}", "{\"action\":\"delete_routine\",\"routine_id\":\"zz\"}", "{\"action\":\"set_read_only\",\"read_only\":true}"]
+  assert ((c.snap.read_only and (not c.snap.capture_run.active)) and (not c.snap.status.powered_on))
+
+test "a_probe_starts_recording_and_tidies_up_in_order"
+  test_a_probe_starts_recording_and_tidies_up_in_order
+
+@test
+def test_a_probe_refuses_a_chair_that_is_on_or_busy_and_sends_nothing -> ()
+  mut c = SimChair.new
+  c.snap.status.powered_on = true
+  mut r = run_probe c "x" None Start.Fresh Ending.default_val (fn (_) = Ok ())
+  mut _mr59: Option[bool] = Some false
+  mut _mm60 = false
+  if not _mm60
+    match r
+      Err(_vp61) ->
+        match _vp61
+          Stop.Abort(why, _) ->
+            if (why.contains "already powered on")
+              _mm60 = true
+              _mr59 = Some (true)
+          _ -> ()
+      _ -> ()
+  assert (_mr59 ?? false)
+  assert c.acts.is_empty
+  mut c = SimChair.new
+  c.snap.capture_run.active = true
+  mut r = run_probe c "x" None Start.Fresh Ending.default_val (fn (_) = Ok ())
+  mut _mr62: Option[bool] = Some false
+  mut _mm63 = false
+  if not _mm63
+    match r
+      Err(_vp64) ->
+        match _vp64
+          Stop.Abort(why, _) ->
+            if (why.contains "already running")
+              _mm63 = true
+              _mr62 = Some (true)
+          _ -> ()
+      _ -> ()
+  assert (_mr62 ?? false)
+  assert c.acts.is_empty
+  mut c = SimChair.new
+  mut r = run_probe c "x" None Start.Attach Ending.default_val (fn (_) = Ok ())
+  mut _mr65: Option[bool] = Some false
+  mut _mm66 = false
+  if not _mm66
+    match r
+      Err(_vp67) ->
+        match _vp67
+          Stop.Abort(why, _) ->
+            if (why.contains "--attach needs")
+              _mm66 = true
+              _mr65 = Some (true)
+          _ -> ()
+      _ -> ()
+  assert (_mr65 ?? false)
+  assert c.acts.is_empty
+
+test "a_probe_refuses_a_chair_that_is_on_or_busy_and_sends_nothing"
+  test_a_probe_refuses_a_chair_that_is_on_or_busy_and_sends_nothing
+
+@test
+def test_after_a_pinch_every_actuator_is_stopped_but_the_chair_is_not_switched_off -> ()
+  mut c = SimChair.new
+  c.pinch_at = Some 4.0
+  _call68 = run_probe c "x" None Start.Fresh Ending.default_val fn (s)
+    (s.cmd (ChairCommand.Power { on: true }))?
+    (s.actuator ActuatorAxis.Backrest ActuatorDirection.DownOrRetract)?
+    s.hold "reclining" 30.0
+  mut r = _call68
+  mut _mr69: Option[bool] = Some false
+  mut _mm70 = false
+  if not _mm70
+    match r
+      Err(_vp71) ->
+        _mm70 = true
+        _mr69 = Some (true)
+      _ -> ()
+  assert (_mr69 ?? false)
+  mut stops = (c.keys.filter (fn (k:String) = k.ends_with "\"direction\":\"stop\"}")).length
+  assert_eq stops 4
+  assert (not (c.keys.any (fn (k:String) = k == "{\"type\":\"power\",\"on\":false}")))
+  assert ((c.snap.status.powered_on and c.snap.read_only) and (not c.snap.capture_run.active))
+  mut at = c.snap.status.mechs.backrest
+  (c.sleep 5.0).unwrap
+  assert_eq c.snapshot.unwrap.status.mechs.backrest at
+
+test "after_a_pinch_every_actuator_is_stopped_but_the_chair_is_not_switched_off"
+  test_after_a_pinch_every_actuator_is_stopped_but_the_chair_is_not_switched_off
+
+@test
+def test_a_stop_from_outside_still_switches_the_chair_off -> ()
+  mut c = SimChair.new
+  c.outside_at = Some 3.0
+  _call72 = run_probe c "x" None Start.Fresh Ending.default_val fn (s)
+    (s.cmd (ChairCommand.Power { on: true }))?
+    s.hold "long step" 60.0
+  mut r = _call72
+  assert_eq r (Err Stop.Outside)
+  assert_eq c.keys.last.unwrap "{\"type\":\"power\",\"on\":false}"
+  assert (c.snap.read_only and (not c.snap.capture_run.active))
+
+test "a_stop_from_outside_still_switches_the_chair_off"
+  test_a_stop_from_outside_still_switches_the_chair_off
+
+@test
+def test_marks_and_a_copy_of_the_recording_land_next_to_each_other -> ()
+  mut dir = env.temp_dir.join "imperial-probe-session-${process.id}"
+  _ = fs.remove_dir_all (dir.display)
+  mut files = Files.under dir
+  (fs.create_dir_all (files.captures.display)).unwrap
+  (fs.write ((files.captures.join "auto-1-1800000001.json").display) "{}").unwrap
+  mut c = SimChair.new
+  _call73 = run_probe c "x-probe" (Some files) Start.Fresh Ending.default_val fn (s)
+    (s.mark "one")?
+    s.hold "two" 2.0
+  _call73.unwrap
+  mut marks = (fs.read_to_string ((files.probes.join "x-probe-1800000000.marks.jsonl").display)).unwrap
+  mut labels: Array[String] = (recordings.read_marks (files.probes.join "x-probe-1800000000.marks.jsonl")).map (fn (m) = m.1)
+  assert_eq labels ["one", "two"]
+  assert ((str_lines marks)[0].contains "\"shoulder_adjust_countdown\":10")
+  assert (fs.path_exists ((files.probes.join "x-probe-1800000000.capture.json").display))
+  (fs.remove_dir_all (dir.display)).unwrap
+
+test "marks_and_a_copy_of_the_recording_land_next_to_each_other"
+  test_marks_and_a_copy_of_the_recording_land_next_to_each_other
+

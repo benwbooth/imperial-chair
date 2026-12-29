@@ -1,0 +1,220 @@
+## BenUI HomeView matching `crates/web/src/views/home.rs` & `style.css` 1:1.
+import imperial_protocol
+import ui
+from imperial_protocol import AppSnapshot, ActuatorAxis, ActuatorDirection, ChairCommand, ULTRA_IMPERIAL_AUTO_PROGRAMS
+
+pub def c_bg -> ui.Color = ui.rgb 10 16 29
+pub def c_card -> ui.Color = ui.rgb 22 33 56
+pub def c_card_dark -> ui.Color = ui.rgb 15 23 42
+pub def c_hero_top -> ui.Color = ui.rgb 23 39 68
+pub def c_hero_bot -> ui.Color = ui.rgb 17 27 49
+pub def c_btn -> ui.Color = ui.rgb 29 43 70
+pub def c_border -> ui.Color = ui.rgba 148 163 184 41
+pub def c_text -> ui.Color = ui.rgb 241 245 249
+pub def c_muted -> ui.Color = ui.rgb 148 163 184
+pub def c_accent -> ui.Color = ui.rgb 56 189 248
+pub def c_accent_soft -> ui.Color = ui.rgba 56 189 248 41
+pub def c_accent_border -> ui.Color = ui.rgba 56 189 248 96
+pub def c_teal -> ui.Color = ui.rgb 13 148 136
+pub def c_teal_end -> ui.Color = ui.rgb 20 184 166
+pub def c_teal_fg -> ui.Color = ui.rgb 45 212 191
+pub def c_danger_bg -> ui.Color = ui.rgba 239 68 68 46
+pub def c_danger_border -> ui.Color = ui.rgba 239 68 68 140
+pub def c_danger_fg -> ui.Color = ui.rgb 252 165 165
+pub def c_success_bg -> ui.Color = ui.rgba 34 197 94 46
+pub def c_success_fg -> ui.Color = ui.rgb 134 239 172
+
+pub def format_mmss secs:u32 -> String
+  m = (secs as i64) / 60
+  s = (secs as i64) % 60
+  ms = if m < 10 then "0${m}" else "${m}"
+  ss = if s < 10 then "0${s}" else "${s}"
+  "${ms}:${ss}"
+
+pub def badge_el label:String bg:ui.Color=(ui.rgba 148 163 184 41) fg:ui.Color=(ui.rgb 241 245 249) align_h:String="" -> ui.El
+  ui.Rectangle radius=999 bg=bg pad=4 height=24 align_h=align_h align_v="center" children=[
+    ui.Row pad=0 spacing=0 anchors_center_in="parent" align_v="center" children=[
+      ui.Spacer width=8,
+      ui.Text label size=12 font_family="Inter" font_weight=700 fg=fg,
+      ui.Spacer width=8
+    ]
+  ]
+
+pub def seg_btn_el label:String active:bool action:String -> ui.El
+  mut bg = ui.rgba 15 23 42 178
+  mut bd = c_border ()
+  mut fg = c_muted ()
+  if active
+    bg = c_accent_soft ()
+    bd = c_accent ()
+    fg = c_accent ()
+  ui.Rectangle height=40 radius=10 bg=bg has_border=true border=bd flex=1 fill_w=true action=action children=[
+    ui.Text label size=13 font_family="Inter" font_weight=700 fg=fg anchors_center_in="parent"
+  ]
+
+pub def action_btn_el label:String icon:String="" active:bool=false variant:String="" action:String="" height:i64=44 flex:i64=1 fill_w:bool=true pad_h:i64=12 -> ui.El
+  mut bg = c_btn ()
+  mut bg_end = ui.color_none ()
+  mut has_grad = false
+  mut bd = c_border ()
+  mut fg = c_text ()
+  if variant == "teal"
+    bg = c_teal ()
+    bg_end = c_teal_end ()
+    has_grad = true
+    bd = ui.rgba 45 212 191 153
+    fg = ui.rgb 255 255 255
+  elif variant == "primary"
+    bg = ui.rgb 2 132 199
+    bg_end = ui.rgb 14 165 233
+    has_grad = true
+    bd = ui.rgba 56 189 248 153
+    fg = ui.rgb 255 255 255
+  elif variant == "danger"
+    bg = c_danger_bg ()
+    bd = c_danger_border ()
+    fg = c_danger_fg ()
+  elif active
+    bg = c_accent_soft ()
+    bd = c_accent ()
+    fg = c_accent ()
+
+  mut ch: Array[ui.El] = []
+  if not fill_w
+    ch.push (ui.Spacer width=pad_h)
+  if not icon.is_empty
+    ch.push (ui.Icon icon width=13 height=13 fg=fg)
+  ch.push (ui.Text label size=14 font_family="Inter" font_weight=600 fg=fg)
+  if not fill_w
+    ch.push (ui.Spacer width=pad_h)
+  ui.Rectangle height=height radius=12 bg=bg has_gradient=has_grad bg_end=bg_end grad_vertical=false has_border=true border=bd flex=flex fill_w=fill_w action=action children=[
+    ui.Row spacing=7 pad=0 anchors_center_in="parent" align_v="center" children=ch
+  ]
+
+def _active_mode_label st:imperial_protocol.ChairStatus -> String
+  if not st.powered_on
+    return "Standby"
+  if st.paused
+    return "Paused"
+  if (st.auto_program_id as i64) > 0
+    for p in ULTRA_IMPERIAL_AUTO_PROGRAMS
+      if p.id == st.auto_program_id
+        return "Auto: ${p.name}"
+    return "Auto Program #${st.auto_program_id}"
+  if (st.upper_manual_mode as i64) > 0 or (st.lower_manual_mode as i64) > 0
+    return "Manual Syner-D (Up #${st.upper_manual_mode}, Low #${st.lower_manual_mode})"
+  "Ready"
+
+pub def build_home_view snap:AppSnapshot -> ui.El
+  st = snap.status
+  mode_lbl = _active_mode_label st
+  sub_line = "4D Level ${st.strength_4d} · Zero-G ${st.zero_gravity} · Back Heat ${st.heat_back} · Foot Heat ${st.heat_foot}"
+  timer_str = format_mmss st.remain_seconds
+  tmins = st.timer_minutes ()
+
+  hero_card = ui.Rectangle radius=20 bg=(c_hero_top ()) has_gradient=true bg_end=(c_hero_bot ()) grad_vertical=false has_border=true border=(ui.rgba 56 189 248 61) pad=18 fill_w=true children=[
+    ui.Column spacing=14 anchors_fill="parent" children=[
+      ui.Row fill_w=true align_v="top" children=[
+        ui.Column spacing=10 flex=1 fill_w=true children=[
+          badge_el mode_lbl bg=(c_accent_soft ()) fg=(c_accent ()) align_h="left",
+          ui.Text sub_line size=13 font_family="Inter" font_weight=400 fg=(c_muted ())
+        ],
+        ui.Column spacing=4 align_h="right" children=[
+          ui.Text timer_str size=35 font_family="Inter" font_weight=800 fg=(c_accent ()) align_h="right",
+          ui.Text "Timer: ${tmins} min" size=12 font_family="Inter" font_weight=400 fg=(c_muted ()) align_h="right"
+        ]
+      ],
+      ui.Row spacing=8 fill_w=true children=[
+        action_btn_el (if st.powered_on then "Power Off" else "Power On") icon="system-shutdown|media-playback-start" variant=(if st.powered_on then "primary" else "teal") action="cmd:power",
+        action_btn_el (if st.paused then "Resume" else "Pause") icon=(if st.paused then "media-playback-start-symbolic|media-playback-start" else "media-playback-pause-symbolic|media-playback-pause") active=st.paused action="cmd:pause",
+        action_btn_el "Stop All" icon="media-playback-stop-symbolic|media-playback-stop" variant="danger" action="act:estop"
+      ]
+    ]
+  ]
+
+  zg_val = st.zero_gravity as i64
+  posture_card = ui.Rectangle radius=16 bg=(c_card ()) has_border=true border=(c_border ()) pad=16 flex=1 fill_w=true fill_h=true children=[
+    ui.Column spacing=12 anchors_fill="parent" children=[
+      ui.Row fill_w=true align_v="center" children=[
+        ui.Text "Zero Gravity & Posture" size=15 font_family="Inter" font_weight=700 fg=(c_text ()) flex=1 fill_w=true,
+        badge_el "ZG ${zg_val}"
+      ],
+      ui.Row spacing=6 fill_w=true children=[
+        seg_btn_el "Upright" (zg_val == 0) "cmd:zg:0",
+        seg_btn_el "Zero-G 1" (zg_val == 1) "cmd:zg:1",
+        seg_btn_el "Zero-G 2" (zg_val == 2) "cmd:zg:2"
+      ],
+      ui.Text "Press & hold to adjust angle (releases stop automatically):" size=13 font_family="Inter" font_weight=400 fg=(c_muted ()),
+      ui.Grid cols=2 col_spacing=10 row_spacing=10 fill_w=true children=[
+        action_btn_el "Backrest Up" icon="go-up-symbolic|arrow-up" action="hold:backrest:up",
+        action_btn_el "Backrest Recline" icon="go-down-symbolic|arrow-down" action="hold:backrest:down",
+        action_btn_el "Footrest Up" icon="go-up-symbolic|arrow-up" action="hold:footrest:up",
+        action_btn_el "Footrest Down" icon="go-down-symbolic|arrow-down" action="hold:footrest:down",
+        action_btn_el "Leg Extend" icon="arrow-right-symbolic|draw-arrow" action="hold:leg_extension:up",
+        action_btn_el "Leg Retract" icon="arrow-left-symbolic|draw-arrow" action="hold:leg_extension:down"
+      ]
+    ]
+  ]
+
+  hb = st.heat_back as i64
+  hf = st.heat_foot as i64
+  vol = st.volume as i64
+  comfort_card = ui.Rectangle radius=16 bg=(c_card ()) has_border=true border=(c_border ()) pad=16 flex=1 fill_w=true fill_h=true children=[
+    ui.Column spacing=12 anchors_fill="parent" children=[
+      ui.Text "Quick Comfort & Environment" size=15 font_family="Inter" font_weight=700 fg=(c_text ()),
+      ui.Column spacing=6 fill_w=true children=[
+        ui.Row fill_w=true align_v="center" children=[
+          ui.Text "Back Heat" size=13 font_family="Inter" font_weight=600 fg=(c_text ()) flex=1 fill_w=true,
+          badge_el "Level ${hb}"
+        ],
+        ui.Row spacing=6 fill_w=true children=[
+          seg_btn_el "Off" (hb == 0) "cmd:heat:back:0",
+          seg_btn_el "1" (hb == 1) "cmd:heat:back:1",
+          seg_btn_el "2" (hb == 2) "cmd:heat:back:2",
+          seg_btn_el "3" (hb == 3) "cmd:heat:back:3"
+        ]
+      ],
+      ui.Divider color=(ui.rgba 148 163 184 20) thickness=1,
+      ui.Column spacing=6 fill_w=true children=[
+        ui.Row fill_w=true align_v="center" children=[
+          ui.Text "Foot Heat" size=13 font_family="Inter" font_weight=600 fg=(c_text ()) flex=1 fill_w=true,
+          badge_el "Level ${hf}"
+        ],
+        ui.Row spacing=6 fill_w=true children=[
+          seg_btn_el "Off" (hf == 0) "cmd:heat:foot:0",
+          seg_btn_el "1" (hf == 1) "cmd:heat:foot:1",
+          seg_btn_el "2" (hf == 2) "cmd:heat:foot:2",
+          seg_btn_el "3" (hf == 3) "cmd:heat:foot:3"
+        ]
+      ],
+      ui.Divider color=(ui.rgba 148 163 184 20) thickness=1,
+      ui.Column spacing=6 fill_w=true children=[
+        ui.Row fill_w=true align_v="center" children=[
+          ui.Text "Speaker Volume" size=13 font_family="Inter" font_weight=600 fg=(c_text ()) flex=1 fill_w=true,
+          badge_el "${vol}"
+        ],
+        ui.Row spacing=6 fill_w=true children=[
+          seg_btn_el "Mute" (vol == 0) "cmd:vol:0",
+          seg_btn_el "2" (vol == 2) "cmd:vol:2",
+          seg_btn_el "4" (vol == 4) "cmd:vol:4",
+          seg_btn_el "6" (vol == 6) "cmd:vol:6",
+          seg_btn_el "8" (vol == 8) "cmd:vol:8",
+          seg_btn_el "9" (vol == 9) "cmd:vol:9"
+        ]
+      ],
+      ui.Grid cols=2 col_spacing=10 row_spacing=10 fill_w=true children=[
+        action_btn_el (if st.led_on then "LED On" else "LED Off") icon="weather-clear-symbolic|weather-clear" active=st.led_on action="cmd:led",
+        action_btn_el (if st.sleep_mode then "Sleep Mode On" else "Sleep Mode Off") icon="weather-clear-night-symbolic|weather-clear-night" active=st.sleep_mode action="cmd:sleep",
+        action_btn_el (if st.voice_control then "Voice On" else "Voice Off") icon="audio-input-microphone-symbolic|audio-input-microphone" active=st.voice_control action="cmd:voice",
+        action_btn_el (if st.rocking_chair then "Rocking On" else "Rocking Off") icon="media-playlist-repeat-symbolic|view-refresh" active=st.rocking_chair action="cmd:rocking"
+      ]
+    ]
+  ]
+
+  ui.Column spacing=14 fill_w=true children=[
+    hero_card,
+    ui.Row spacing=14 fill_w=true align_v="top" children=[
+      posture_card,
+      comfort_card
+    ]
+  ]

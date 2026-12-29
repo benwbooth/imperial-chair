@@ -1,0 +1,91 @@
+## Auto-ported from main.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import path
+import log
+import axum
+import net
+import auth
+import ble
+import capture
+import demo
+import routes
+import sequencer
+import storage
+from auth import AuthManager
+from ble import ChairController
+from capture import CaptureEngine
+from clap import Parser
+from routes import build_router
+from routes import AppState
+from sequencer import RoutineSequencer
+from net import SocketAddr
+from log import Debug, TraceField, TraceEvent, TraceContext, TraceMetadata, TraceVisit, TraceLayer, EnvFilter, ReloadHandle, TraceRegistry, TraceLevel
+from net import IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UnixStream, UnixListener, TcpStream, TcpListener
+
+@derive(Debug)
+struct Args
+  ## Interface address to bind (0.0.0.0 allows phones on your LAN to connect).
+  bind: String
+  ## HTTP / WebSocket port.
+  port: u16
+  ## Optional BLE MAC address to auto-connect on startup (e.g. 5C:F8:38:42:A0:7D).
+  mac: Option[String]
+  ## Start in Read-Only Safety Mode (only polls telemetry; blocks all state-changing commands until unlocked in UI).
+  read_only: bool
+  ## Allow write commands immediately on startup (sets read_only = false).
+  control: bool
+  ## Run with an offline chair simulator instead of Bluetooth LE.
+  demo: bool
+  ## Directory containing the compiled Leptos WASM web app.
+  static_dir: Path
+  ## Directory where custom routines.json is persisted.
+  data_dir: Option[Path]
+  ## Login username for the web UI and API.
+  username: String
+  ## Login password for the web UI and API (defaults to "admin").
+  password: String
+  ## Disable login authentication entirely (not recommended on shared networks).
+  no_auth: bool
+
+def main -> ()
+  _opt0 = log.EnvFilter.try_from_default_env
+  (log.fmt.with_env_filter (_opt0 ?? "imperial_server=info,tower_http=info")).init
+  mut args = Args.parse
+  mut read_only = if (args.control) == true then false else args.read_only
+  storage.init_data_dir args.data_dir
+  mut routines = storage.load_routines
+  mut captures = storage.load_capture_summaries
+  mut ctrl = ChairController.new args.demo read_only routines captures
+  ctrl.spawn_link_supervisor
+  mut seq = RoutineSequencer.new ctrl
+  mut cap = CaptureEngine.new ctrl seq
+  if let Some(_ifb1) = args.mac
+    mut mac = _ifb1
+    mut mac = mac.trim
+    if not mac.is_empty
+      mut ctrl_bg = ctrl
+      _sp3 = fn ()
+        if let Err(_ifb2) = ctrl_bg.connect mac
+          mut e = _ifb2
+          log.warn "Auto-connect to $mac failed: $e"
+          ()
+        else
+          ()
+      spawn _sp3
+  mut auth = AuthManager.new args.username (if (args.no_auth) == true then None else (Some args.password))
+  mut state = AppState { ctrl: ctrl, seq: seq, cap: cap, auth: auth }
+  mut app = build_router state args.static_dir
+  _prs4 = "${args.bind}:${args.port}".parse[SocketAddr]
+  mut addr: SocketAddr = (if (_prs4.is_some) == true then Ok (_prs4.unwrap) else Err "parse error").expect "Invalid bind address/port"
+  log.info "Infinity Ultra Imperial Controller starting on http://$addr"
+  _mv6 = do
+    _m5 = auth.configured_username
+    match _m5
+      Some(u) ->
+        mut u = u
+        "ENABLED (user '$u')"
+      None -> "DISABLED"
+  _fmt7 = if (read_only) == true then "READ-ONLY (unlock in UI to send commands)" else "CONTROL ENABLED"
+  log.info "Auth: $_mv6 | Safety mode: $_fmt7 | Demo: ${args.demo} | Static dir: ${args.static_dir.display} | Data file: ${storage.routines_file_path.display}"
+  mut listener = (net.TcpListener.bind addr).expect "Failed to bind TCP listener"
+  (axum.serve listener app).expect "Server error"
+

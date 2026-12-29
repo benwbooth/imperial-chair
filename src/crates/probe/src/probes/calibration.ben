@@ -1,0 +1,81 @@
+## Auto-ported from calibration.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import string
+from chair import abort
+from chair import Chair
+from chair import Res
+from session import wire_name
+from session import Mech
+from session import Session
+from imperial_protocol import ActuatorAxis
+from imperial_protocol import ActuatorDirection
+from imperial_protocol import AirbagZone
+from imperial_protocol import ChairCommand
+from imperial_protocol import FocusZone
+from imperial_protocol import MassageTechnique
+from imperial_protocol import MechSelector
+
+def _ben_fmt_hex val:i64 width:i64 upper:bool -> String
+  digits = if upper == true then "0123456789ABCDEF" else "0123456789abcdef"
+  if val == 0
+    mut z = "0"
+    while z.length < width
+      z = "0$z"
+    return z
+  mut u = val
+  mut out = ""
+  mut steps: i64 = 0
+  while u != 0 and steps < 16
+    nib = u & 15
+    out = digits[nib:(nib + 1)] + out
+    u = (u >> 4) & 0x0fffffffffffffff
+    steps += 1
+  while out.length < width
+    out = "0$out"
+  out
+pub def run inout s:Session -> Res[()]
+  (s.power_on_and_scan "K" 1)?
+  (s.sleep 3.0)?
+  (s.cmd (ChairCommand.UpperTechnique { technique: MassageTechnique.Knead }))?
+  (s.sleep 3.0)?
+  mut st = (s.mark "K manual session")?
+  if st.shoulder_scanning > 0
+    return abort "still in the scan state; not continuing"
+  (s.cmd (ChairCommand.AirbagStrength { zone: AirbagZone.Shoulder, level: 0 }))?
+  (s.cmd (ChairCommand.FootRollers { speed: 0 }))?
+  (s.cmd (ChairCommand.CalfRollers { speed: 0 }))?
+  (s.sleep 2.0)?
+  mut st = s.status?
+  _fmt0 = ("0x" + (_ben_fmt_hex (st.air_mode_bits as i64) 4 false))
+  s.say "   airbag fields now: all ${st.air_all_level} shoulder ${st.air_shoulder_level} arm ${st.air_arm_level} back ${st.air_back_level} hip ${st.air_hip_level} leg ${st.air_leg_level} foot ${st.air_foot_level} mode bits $_fmt0"
+  (s.cmd (ChairCommand.FocusZone { mech: MechSelector.Upper, zone: FocusZone.Point }))?
+  (s.ensure Mech.Lower 1)?
+  (s.cmd (ChairCommand.FocusZone { mech: MechSelector.Lower, zone: FocusZone.Point }))?
+  for level in 1..=5
+    (s.cmd (ChairCommand.Speed { mech: MechSelector.Lower, level: level }))?
+    (s.hold "L lower knead speed $level" 8.0)?
+  (s.cmd (ChairCommand.Speed { mech: MechSelector.Lower, level: 2 }))?
+  (s.cmd (ChairCommand.Speed { mech: MechSelector.Upper, level: 4 }))?
+  (s.hold "L upper knead speed 4" 7.0)?
+  (s.cmd (ChairCommand.Speed { mech: MechSelector.Upper, level: 2 }))?
+  (s.ensure Mech.Lower 0)?
+  (s.hold "T upper knead (reference)" 6.0)?
+  for technique in [MassageTechnique.KneadReverse, MassageTechnique.Sync, MassageTechnique.KneadRub]
+    (s.cmd (ChairCommand.UpperTechnique { technique: technique }))?
+    (s.hold "T upper ${wire_name technique}" 10.0)?
+  (s.cmd (ChairCommand.UpperTechnique { technique: MassageTechnique.Knead }))?
+  (s.hold "T upper knead again" 4.0)?
+  (s.ensure Mech.Lower 5)?
+  (s.hold "T lower sync" 8.0)?
+  (s.ensure Mech.Lower 0)?
+  (s.hold "X rest before the leg extension keys" 4.0)?
+  for _for1 in [(ActuatorDirection.UpOrExtend, "X after extend"), (ActuatorDirection.DownOrRetract, "X after retract")]
+    mut direction = _for1.0
+    mut after = _for1.1
+    (s.mark "X leg extension ${wire_name direction}")?
+    (s.cmd_gap (ChairCommand.Actuator { axis: ActuatorAxis.LegExtension, direction: direction }) 0.15)?
+    (s.sleep 4.0)?
+    (s.cmd_gap (ChairCommand.Actuator { axis: ActuatorAxis.LegExtension, direction: ActuatorDirection.Stop }) 0.15)?
+    (s.hold after 2.5)?
+  (s.mark "end")?
+  Ok ()
+

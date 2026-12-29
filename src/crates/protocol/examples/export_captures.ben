@@ -1,0 +1,20 @@
+## Auto-ported from export_captures.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import json
+import fs
+import env
+from imperial_protocol import capture_to_routine
+from imperial_protocol import CaptureRecord
+
+def main -> Result[(), String]
+  mut routines = []
+  for path in env.args.skip 1
+    mut record: CaptureRecord = (json.try_parse ((fs.read_bytes path)?))?
+    mut routine = capture_to_routine record
+    if routine.steps.is_empty
+      return Err "${record.id} has no convertible active massage frames"
+    routines.push routine
+  if routines.is_empty
+    return Err "Pass one or more capture JSON paths"
+  print "${(Ok (routines.to_json))?}"
+  Ok ()
+

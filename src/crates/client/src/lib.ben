@@ -1,0 +1,258 @@
+## Pure-BenLang ImperialClient using `stdlib/http_client` (`libcurl.so.4`), `stdlib/net`, and RFC 6455 WebSocket.
+import crypto
+import encoding
+import ffi
+import fs
+import http
+import http_client
+import imperial_protocol
+import json
+import libc
+import net
+import path
+import string
+import sync
+from imperial_protocol import AppSnapshot, ChairCommand, ClientAction
+from path import Path
+from sync import AtomicBool, AtomicUsize, Channel, Mutex
+
+const SESSION_COOKIE: String = "imperial_session"
+
+@derive(Debug, Eq)
+pub enum ClientError
+  SignInNeeded
+  Refused(message: String)
+  Offline(message: String)
+
+@derive(Debug, Eq)
+pub enum LinkState
+  Connecting
+  Live
+  Offline(message: String, retry_secs: u32)
+  SignInNeeded
+
+@derive(Debug, Eq)
+pub struct AuthStatus
+  auth_enabled: bool
+  authenticated: bool
+  username: Option[String]
+
+pub protocol ImperialListener
+  def on_snapshot self snapshot:AppSnapshot -> ()
+  def on_link self state:LinkState -> ()
+
+def _trim_end_slash s:String -> String
+  mut cur = s
+  while cur.ends_with "/"
+    cur = cur[0:(cur.length - 1)]
+  cur
+
+def _cookie_header tok_opt:Option[String] -> Array[String]
+  mut hdrs: Array[String] = ["Content-Type: application/json"]
+  if let Some(t) = tok_opt
+    hdrs.push "Cookie: ${SESSION_COOKIE}=${t}"
+  hdrs
+
+def _extract_session_cookie resp:http.HttpResponse -> Option[String]
+  for h in resp.headers
+    if h.name.to_ascii_lower == "set-cookie"
+      mut first = h.value
+      semi = first.index_of ";"
+      if semi >= 0
+        first = first[0:semi]
+      tr = first.trim
+      pfx = "${SESSION_COOKIE}="
+      if tr.starts_with pfx
+        val = tr[pfx.length:].trim
+        if not val.is_empty
+          return Some val
+  None
+
+def _check_resp resp:http.HttpResponse -> Result[http.HttpResponse, ClientError]
+  if not resp.error.is_empty and resp.status == 0
+    return Err (ClientError.Offline resp.error)
+  if resp.status >= 200 and resp.status < 300
+    return Ok resp
+  if resp.status == 401
+    return Err ClientError.SignInNeeded
+  mut msg = "The server refused"
+  if let Ok(j) = json.try_parse resp.body
+    if let Some(em) = (j.get "error").as_str
+      msg = em
+  Err (ClientError.Refused msg)
+
+pub struct ImperialClient
+  base: String
+  data_dir: Path
+  token: Mutex[Option[String]]
+  ws_tx: Mutex[Option[Channel[String]]]
+  stop_gen: AtomicUsize
+  last: Mutex[Option[AppSnapshot]]
+
+impl ImperialClient
+  pub def new base_url:String data_dir_str:String -> ImperialClient
+    d = Path data_dir_str
+    mut init_tok: Option[String] = None
+    sess_file = d.join "imperial-session"
+    if fs.path_exists (sess_file.display)
+      if let Ok(txt) = fs.read_to_string (sess_file.display)
+        tr = txt.trim
+        if not tr.is_empty
+          init_tok = Some tr
+    ImperialClient
+      base: _trim_end_slash base_url
+      data_dir: d
+      token: Mutex.new init_tok
+      ws_tx: Mutex.new None
+      stop_gen: AtomicUsize.new 0
+      last: Mutex.new None
+
+  pub def base_url self -> String = self.base
+
+  pub def url self p:String -> String = "${self.base}${p}"
+
+  pub def ws_url self -> String
+    mut rest = self.base
+    if self.base.starts_with "https://"
+      rest = "wss://${self.base[8:]}"
+    elif self.base.starts_with "http://"
+      rest = "ws://${self.base[7:]}"
+    "${rest}/ws"
+
+  def set_token self tok_opt:Option[String] -> ()
+    fpath = self.data_dir.join "imperial-session"
+    if let Some(t) = tok_opt
+      _ = fs.create_dir_all (self.data_dir.display)
+      _ = fs.write (fpath.display) t
+    else
+      if fs.path_exists (fpath.display)
+        _ = fs.remove_file (fpath.display)
+    self.token.set tok_opt
+
+  pub def auth_status self -> Result[AuthStatus, ClientError]
+    hdrs = _cookie_header (self.token.get)
+    resp = http_client.get (self.url "/api/auth/me") hdrs 10000
+    ok_r = (_check_resp resp)?
+    j = json.parse ok_r.body
+    ae = (j.get "auth_enabled").as_bool ?? true
+    au = (j.get "authenticated").as_bool ?? false
+    un = (j.get "username").as_str
+    Ok (AuthStatus { auth_enabled: ae, authenticated: au, username: un })
+
+  pub def sign_in self username:String password:String -> Result[(), ClientError]
+    body = json.obj [json.kv "username" (username.trim), json.kv "password" password]
+    hdrs = ["Content-Type: application/json"]
+    resp = http_client.post (self.url "/api/auth/login") body hdrs 10000
+    if not resp.error.is_empty and resp.status == 0
+      return Err (ClientError.Offline resp.error)
+    if resp.status < 200 or resp.status >= 300
+      mut em = "Sign-in failed"
+      if let Ok(j) = json.try_parse resp.body
+        if let Some(s) = (j.get "error").as_str
+          em = s
+      return Err (ClientError.Refused em)
+    tok = _extract_session_cookie resp
+    self.set_token tok
+    Ok ()
+
+  pub def sign_out self -> Result[(), ClientError]
+    hdrs = _cookie_header (self.token.get)
+    _ = http_client.post (self.url "/api/auth/logout") "" hdrs 5000
+    self.set_token None
+    self.stop_live ()
+    Ok ()
+
+  pub def update_credentials self current_password:String new_username:String new_password:Option[String] -> Result[(), ClientError]
+    mut np_json = "null"
+    if let Some(p) = new_password
+      np_json = json.quote p
+    body = "{\"current_password\":${json.quote current_password},\"new_username\":${json.quote new_username},\"new_password\":${np_json}}"
+    hdrs = _cookie_header (self.token.get)
+    resp = http_client.post (self.url "/api/auth/credentials") body hdrs 10000
+    _ = (_check_resp resp)?
+    Ok ()
+
+  pub def snapshot self -> Result[AppSnapshot, ClientError]
+    hdrs = _cookie_header (self.token.get)
+    resp = http_client.get (self.url "/api/snapshot") hdrs 10000
+    ok_r = (_check_resp resp)?
+    match AppSnapshot.from_json ok_r.body
+      Ok(s) ->
+        self.last.set (Some s)
+        Ok s
+      Err(e) -> Err (ClientError.Refused "unexpected reply: $e")
+
+  pub def last_snapshot self -> Option[AppSnapshot]
+    self.last.get
+
+  pub def send self action:ClientAction -> Result[(), ClientError]
+    hdrs = _cookie_header (self.token.get)
+    body = action.to_json
+    resp = http_client.post (self.url "/api/action") body hdrs 10000
+    _ = (_check_resp resp)?
+    Ok ()
+
+  pub def command self command:ChairCommand -> Result[(), ClientError]
+    action = ClientAction.SendCommand command
+    if let Some(tx) = self.ws_tx.get
+      if let Ok(_) = tx.try_send (action.to_json)
+        return Ok ()
+    self.send action
+
+  pub def stop_live self -> ()
+    _ = self.stop_gen.fetch_add 1
+    if let Some(tx) = self.ws_tx.get
+      tx.close
+    self.ws_tx.set None
+
+  ## Runs one polling / WS live loop iteration in a background OS thread
+  pub def start_live self listener:ImperialListener -> ()
+    self.stop_live ()
+    my_gen = (self.stop_gen.fetch_add 1) + 1
+    me = self
+    _ = spawn fn ()
+      mut backoff: i64 = 1
+      while me.stop_gen.load == my_gen
+        listener.on_link LinkState.Connecting
+        match me.auth_status ()
+          Err(ce) ->
+            match ce
+              ClientError.SignInNeeded ->
+                listener.on_link LinkState.SignInNeeded
+                break
+              ClientError.Refused(m) ->
+                listener.on_link (LinkState.Offline m (trunc_u32 backoff))
+              ClientError.Offline(m) ->
+                listener.on_link (LinkState.Offline m (trunc_u32 backoff))
+          Ok(st) ->
+            if st.auth_enabled and (not st.authenticated)
+              listener.on_link LinkState.SignInNeeded
+              break
+            listener.on_link LinkState.Live
+            backoff = 1
+            while me.stop_gen.load == my_gen
+              match me.snapshot ()
+                Ok(snap) -> listener.on_snapshot snap
+                Err(ce2) ->
+                  match ce2
+                    ClientError.SignInNeeded ->
+                      listener.on_link LinkState.SignInNeeded
+                      return ()
+                    ClientError.Offline(m) ->
+                      listener.on_link (LinkState.Offline m (trunc_u32 backoff))
+                    ClientError.Refused(m) ->
+                      listener.on_link (LinkState.Offline m (trunc_u32 backoff))
+                  break
+              sync.sleep_ms 250
+        sync.sleep_ms (backoff * 1000)
+        backoff *= 2
+        if backoff > 30
+          backoff = 30
+
+pub def block_on[T] val:T -> T = val
+
+test "ws_urls"
+  c1 = ImperialClient.new "https://imperial.example.org/" "/nonexistent"
+  assert_eq (c1.ws_url ()) "wss://imperial.example.org/ws"
+  c2 = ImperialClient.new "http://127.0.0.1:8792" "/nonexistent"
+  assert_eq (c2.ws_url ()) "ws://127.0.0.1:8792/ws"

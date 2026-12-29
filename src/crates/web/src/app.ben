@@ -1,0 +1,922 @@
+## Pure-BenUI desktop/shared Ultra Imperial controller (`crates/web/src/app.ben`).
+import imperial_protocol
+import ui
+import views.home as home
+import views.auto as auto
+import views.manual as manual
+import views.routines as routines
+import views.device as device
+from imperial_protocol import (
+  ActuatorAxis, ActuatorDirection, AirbagLevels, AirbagZone, AppSnapshot,
+  BleConnectionState, ChairCommand, ClientAction, FocusZone, HeatZone,
+  LowerMechTechnique, MassageTechnique, MassageWidth, MechSelector,
+  ReclinePose, Routine, RoutineStep, StepMode, blank_step, clone_routine,
+  default_starter_routines, new_routine_template, routine_from_auto_program,
+  scale_step_durations_to_minutes
+)
+
+pub struct WebUiState
+  snapshot: AppSnapshot
+  tab: String
+  ws_connected: bool
+  mech: MechSelector
+  inspecting_id: i64
+  inspecting_capture_id: String
+  batch_preset: String
+  per_program_mins: i64
+  cooldown_mins: i64
+  routine_mode: String
+  viewing_routine_id: String
+  editing_routine: Option[Routine]
+  editing_is_new: bool
+  manual_mac: String
+  mac_focused: bool
+  auth_enabled: bool
+  cur_user: String
+  acct_cur_pw: String
+  acct_new_user: String
+  acct_new_pw: String
+  acct_confirm_pw: String
+  acct_status_ok: bool
+  acct_status_msg: String
+  focused_field: String
+  win_w: i64
+  win_h: i64
+  scroll_y: i64
+
+impl WebUiState
+  pub def new snap:AppSnapshot -> WebUiState
+    WebUiState
+      snapshot: snap
+      tab: "home"
+      ws_connected: true
+      mech: MechSelector.Upper
+      inspecting_id: 0
+      inspecting_capture_id: ""
+      batch_preset: "remaining"
+      per_program_mins: 30
+      cooldown_mins: 5
+      routine_mode: "list"
+      viewing_routine_id: ""
+      editing_routine: None
+      editing_is_new: false
+      manual_mac: "5C:F8:38:42:A0:7D"
+      mac_focused: false
+      auth_enabled: false
+      cur_user: "admin"
+      acct_cur_pw: ""
+      acct_new_user: "admin"
+      acct_new_pw: ""
+      acct_confirm_pw: ""
+      acct_status_ok: false
+      acct_status_msg: ""
+      focused_field: ""
+      win_w: 1280
+      win_h: 820
+      scroll_y: 0
+
+pub def imperial_theme -> ui.Theme
+  ui.Theme
+    name: "imperial_dark"
+    bg: home.c_bg
+    surface: ui.rgb 18 27 46
+    panel: home.c_card
+    accent: home.c_accent
+    text: home.c_text
+    muted: home.c_muted
+    border: home.c_border
+    radius: 16
+    popup_radius: 12
+    bar_height: 58
+    menubar_height: 0
+    spacing: 14
+
+def _conn_dot_color st:AppSnapshot -> ui.Color
+  match st.connection
+    BleConnectionState.Connected -> ui.rgb 34 197 94
+    BleConnectionState.Demo -> home.c_accent
+    BleConnectionState.Scanning -> ui.rgb 245 158 11
+    BleConnectionState.Connecting -> ui.rgb 245 158 11
+    BleConnectionState.Disconnected -> ui.rgb 100 116 139
+
+def _conn_label st:AppSnapshot ws_ok:bool -> String
+  if (not ws_ok) and (st.connection != BleConnectionState.Demo)
+    return "Reconnecting to server..."
+  match st.connection
+    BleConnectionState.Demo -> "Demo Simulator · -58 dBm"
+    BleConnectionState.Scanning -> "Scanning BLE..."
+    BleConnectionState.Connecting -> "Connecting BLE..."
+    BleConnectionState.Disconnected -> "Chair Disconnected"
+    BleConnectionState.Connected ->
+      mut base = "BLE Connected"
+      if let Some(h) = st.hardware_info
+        base = "${h.model} · ${h.region}"
+      if let Some(r) = st.link_quality.rssi_dbm
+        if let Some(ms) = st.link_quality.rtt_ms
+          return "${base} · ${r} dBm · ${ms}ms"
+        return "${base} · ${r} dBm"
+      base
+
+def _sig_bars_el bars:i64 -> ui.El
+  mut on_col = ui.rgb 239 68 68
+  if bars >= 4
+    on_col = ui.rgb 34 197 94
+  elif bars == 3
+    on_col = home.c_teal_fg
+  elif bars == 2
+    on_col = ui.rgb 245 158 11
+  off_col = ui.rgba 148 163 184 64
+  ui.Row spacing=2 pad=0 align_v="bottom" height=14 children=[
+    ui.Rectangle width=3 height=4 radius=1 bg=(if bars >= 1 then on_col else off_col),
+    ui.Rectangle width=3 height=7 radius=1 bg=(if bars >= 2 then on_col else off_col),
+    ui.Rectangle width=3 height=10 radius=1 bg=(if bars >= 3 then on_col else off_col),
+    ui.Rectangle width=3 height=14 radius=1 bg=(if bars >= 4 then on_col else off_col)
+  ]
+
+def _nav_btn_el icon:String label:String active:bool action:String -> ui.El
+  mut bg = ui.color_none ()
+  mut fg = home.c_muted ()
+  if active
+    bg = home.c_accent_soft ()
+    fg = home.c_accent ()
+  ui.Rectangle height=44 radius=12 bg=bg pad=12 fill_w=true action=action children=[
+    ui.Row spacing=12 pad=0 anchors_fill="parent" align_v="center" children=[
+      ui.Icon icon width=18 height=18 fg=fg,
+      ui.Text label size=14 font_family="Inter" font_weight=600 fg=fg
+    ]
+  ]
+
+pub def build_tree ui_st:WebUiState -> ui.UiTree
+  s = ui_st.snapshot
+  bars = s.link_quality.bars as i64
+
+  ro_bg = if s.read_only then (ui.rgba 245 158 11 36) else (ui.rgba 34 197 94 36)
+  ro_bd = if s.read_only then (ui.rgba 245 158 11 128) else (ui.rgba 34 197 94 128)
+  ro_fg = if s.read_only then (ui.rgb 252 211 77) else (ui.rgb 134 239 172)
+  ro_icon = if s.read_only then "lock-symbolic|lock" else "object-unlocked-symbolic|object-unlocked"
+  ro_txt = if s.read_only then "Read-Only" else "Control"
+
+  topbar = ui.Rectangle height=58 fill_w=true bg=(ui.rgba 10 16 29 225) has_border=true border=(home.c_border ()) pad=0 children=[
+    ui.Row pad=14 spacing=8 anchors_fill="parent" align_v="center" children=[
+      ui.Row spacing=10 pad=0 flex=1 fill_w=true align_v="center" action="nav:device" children=[
+        ui.Rectangle width=10 height=10 radius=999 bg=(_conn_dot_color s),
+        ui.Column spacing=1 pad=0 children=[
+          ui.Row spacing=8 pad=0 align_v="center" children=[
+            ui.Text "Ultra Imperial" size=15 font_family="Inter" font_weight=700 fg=(home.c_text ()),
+            _sig_bars_el bars
+          ],
+          ui.Text (_conn_label s ui_st.ws_connected) size=12 font_family="Inter" font_weight=400 fg=(home.c_muted ())
+        ]
+      ],
+      ui.Rectangle height=32 radius=999 bg=ro_bg has_border=true border=ro_bd pad=4 action="auth:toggle_readonly" children=[
+        ui.Row spacing=6 pad=0 anchors_center_in="parent" align_v="center" children=[
+          ui.Spacer width=6,
+          ui.Icon ro_icon width=13 height=13 fg=ro_fg,
+          ui.Text ro_txt size=12 font_family="Inter" font_weight=600 fg=ro_fg,
+          ui.Spacer width=6
+        ]
+      ],
+      ui.Rectangle height=32 radius=999 bg=(ui.rgb 239 68 68) has_border=true border=(ui.rgba 239 68 68 166) pad=4 action="act:estop" children=[
+        ui.Row spacing=0 pad=0 anchors_center_in="parent" align_v="center" children=[
+          ui.Spacer width=10,
+          ui.Text "STOP" size=12 font_family="Inter" font_weight=700 fg=(ui.rgb 255 255 255),
+          ui.Spacer width=10
+        ]
+      ]
+    ]
+  ]
+
+  sidebar = ui.Rectangle width=220 fill_h=true bg=(ui.rgba 12 19 34 140) has_border=true border=(home.c_border ()) pad=12 children=[
+    ui.Column spacing=6 anchors_fill="parent" children=[
+      _nav_btn_el "go-home-symbolic|go-home" "Home" (ui_st.tab == "home") "nav:home",
+      _nav_btn_el "draw-star-symbolic|draw-star" "Auto" (ui_st.tab == "auto") "nav:auto",
+      _nav_btn_el "configure-symbolic|configure" "Manual" (ui_st.tab == "manual") "nav:manual",
+      _nav_btn_el "clock-symbolic|clock" "Routines" (ui_st.tab == "routines") "nav:routines",
+      _nav_btn_el "network-bluetooth-symbolic|network-wireless-symbolic" "Chair" (ui_st.tab == "device") "nav:device"
+    ]
+  ]
+
+  mut content_items: Array[ui.El] = []
+  if s.status.pinch.any_triggered ()
+    content_items.push (ui.Rectangle radius=12 bg=(home.c_danger_bg ()) has_border=true border=(home.c_danger_border ()) pad=12 fill_w=true children=[
+      ui.Text "Pinch safety sensor triggered! Clear the area around the backrest and legrest." size=13 font_family="Inter" font_weight=700 fg=(ui.rgb 254 202 202) anchors_fill="parent"
+    ])
+  if s.read_only
+    content_items.push (ui.Rectangle radius=12 bg=(ui.rgba 245 158 11 36) has_border=true border=(ui.rgba 245 158 11 102) pad=12 fill_w=true children=[
+      ui.Row spacing=10 anchors_fill="parent" align_v="center" children=[
+        ui.Text "Read-Only Safety Mode active — live telemetry is streaming, writes are locked." size=13 font_family="Inter" font_weight=400 fg=(ui.rgb 253 230 138) flex=1 fill_w=true,
+        ui.Rectangle height=34 width=74 radius=10 bg=(home.c_btn ()) has_border=true border=(home.c_border ()) action="auth:unlock" children=[
+          ui.Text "Unlock" size=13 font_family="Inter" font_weight=600 fg=(home.c_text ()) anchors_center_in="parent"
+        ]
+      ]
+    ])
+  if let Some(err_s) = s.last_error
+    content_items.push (ui.Rectangle radius=12 bg=(home.c_danger_bg ()) has_border=true border=(home.c_danger_border ()) pad=12 fill_w=true children=[
+      ui.Text err_s size=13 font_family="Inter" fg=(ui.rgb 254 202 202) anchors_fill="parent"
+    ])
+
+  mut tab_body = home.build_home_view s
+  if ui_st.tab == "auto"
+    tab_body = auto.build_auto_view s ui_st.inspecting_id ui_st.inspecting_capture_id ui_st.per_program_mins ui_st.batch_preset ui_st.cooldown_mins
+  elif ui_st.tab == "manual"
+    tab_body = manual.build_manual_view s ui_st.mech
+  elif ui_st.tab == "routines"
+    tab_body = routines.build_routines_view s ui_st.routine_mode ui_st.viewing_routine_id ui_st.editing_routine ui_st.editing_is_new ui_st.focused_field
+  elif ui_st.tab == "device"
+    tab_body = device.build_device_view s ui_st.manual_mac ui_st.mac_focused ui_st.auth_enabled ui_st.cur_user ui_st.acct_cur_pw ui_st.acct_new_user ui_st.acct_new_pw ui_st.acct_confirm_pw ui_st.acct_status_ok ui_st.acct_status_msg ui_st.focused_field
+  content_items.push tab_body
+
+  if s.routine_run.active
+    rr = s.routine_run
+    rname = rr.routine_name ?? "Custom Routine"
+    content_items.push (ui.Rectangle radius=16 bg=(ui.rgba 15 28 52 245) has_border=true border=(ui.rgba 45 212 191 115) pad=12 fill_w=true children=[
+      ui.Row spacing=8 anchors_fill="parent" align_v="center" children=[
+        ui.Column spacing=2 flex=1 fill_w=true children=[
+          ui.Text "${rname} · Step ${(rr.step_index as i64) + 1}/${rr.total_steps}" size=14 font_family="Inter" font_weight=700 fg=(home.c_text ()),
+          ui.Text "${rr.step_title} (${home.format_mmss rr.step_remaining_secs} left)" size=12 font_family="Inter" fg=(home.c_teal_fg ())
+        ],
+        home.action_btn_el (if rr.paused then "Resume" else "Pause") action=(if rr.paused then "rou:resume" else "rou:pause") height=34 flex=0 fill_w=false,
+        home.action_btn_el "Skip" action="rou:skip" height=34 flex=0 fill_w=false,
+        home.action_btn_el "Stop" variant="danger" action="rou:stop" height=34 flex=0 fill_w=false
+      ]
+    ])
+
+  mut extra_h_margin: i64 = 4
+  if ui_st.win_w > 1312
+    extra_h_margin = (ui_st.win_w - 220 - 44 - 1040) / 2
+  main_col = ui.ScrollView id="main_scroll" scroll_y=ui_st.scroll_y flex=1 fill_w=true fill_h=true pad=22 children=[
+    ui.Column spacing=14 fill_w=true margin_left=extra_h_margin margin_right=extra_h_margin children=content_items
+  ]
+
+  root = ui.Window title="Ultra Imperial" width=ui_st.win_w height=ui_st.win_h has_bg=true bg=home.c_bg children=[
+    ui.Column spacing=0 pad=0 fill_w=true fill_h=true children=[
+      topbar,
+      ui.Row spacing=0 pad=0 flex=1 fill_w=true fill_h=true children=[
+        sidebar,
+        main_col
+      ]
+    ]
+  ]
+  ui.build_themed root (imperial_theme ()) ui_st.win_w ui_st.win_h
+
+def _str_to_utech s:String -> MassageTechnique
+  if s == "tap"
+    return MassageTechnique.Tap
+  elif s == "knock"
+    return MassageTechnique.Knock
+  elif s == "shiatsu"
+    return MassageTechnique.Shiatsu
+  elif s == "sync"
+    return MassageTechnique.Sync
+  elif s == "shiatsu_4d"
+    return MassageTechnique.Shiatsu4D
+  elif s == "knead_reverse"
+    return MassageTechnique.KneadReverse
+  elif s == "knead_rub"
+    return MassageTechnique.KneadRub
+  elif s == "tapping_rhythm"
+    return MassageTechnique.TappingRhythm
+  elif s == "tuina"
+    return MassageTechnique.Tuina
+  MassageTechnique.Knead
+
+def _apply_routine_editor_action act:String inout ui_st:WebUiState -> bool
+  if ui_st.editing_routine.is_none
+    return false
+  mut r = ui_st.editing_routine.unwrap
+  if act == "rou:ed:power_off"
+    r.power_off_at_end = not r.power_off_at_end
+    ui_st.editing_routine = Some r
+    return true
+  elif act == "rou:ed:add_step"
+    r.steps.push (blank_step (trunc_u32 (r.steps.length + 1)))
+    ui_st.editing_routine = Some r
+    return true
+  elif act.starts_with "rou:ed:fit:"
+    mins = act[11:].to_i64 ?? 30
+    cl = if mins < 1 then 1 else (if mins > 180 then 180 else mins)
+    scale_step_durations_to_minutes r.steps (trunc_u32 cl)
+    ui_st.editing_routine = Some r
+    return true
+  elif act.starts_with "rou:ed:up:"
+    idx = act[10:].to_i64 ?? -1
+    if idx > 0 and idx < r.steps.length
+      tmp = r.steps[idx - 1]
+      r.steps[idx - 1] = r.steps[idx]
+      r.steps[idx] = tmp
+      ui_st.editing_routine = Some r
+    return true
+  elif act.starts_with "rou:ed:down:"
+    idx = act[12:].to_i64 ?? -1
+    if idx >= 0 and idx + 1 < r.steps.length
+      tmp = r.steps[idx + 1]
+      r.steps[idx + 1] = r.steps[idx]
+      r.steps[idx] = tmp
+      ui_st.editing_routine = Some r
+    return true
+  elif act.starts_with "rou:ed:del:"
+    idx = act[11:].to_i64 ?? -1
+    if r.steps.length > 1 and idx >= 0 and idx < r.steps.length
+      _ = r.steps.remove idx
+      ui_st.editing_routine = Some r
+    return true
+
+  ## Remaining step-level edits have format: rou:ed:<kind>:<idx>:<val> (or air_z:<idx>:<zone>:<val>)
+  parts = act.split ":"
+  if parts.length < 5
+    return false
+  kind = parts[2]
+  idx = parts[3].to_i64 ?? -1
+  if idx < 0 or idx >= r.steps.length
+    return false
+  mut st = r.steps[idx]
+  val = parts[4]
+
+  if kind == "dur"
+    delta = val.to_i64 ?? 0
+    cur_m = (st.duration_secs as i64) / 60
+    mut nxt = (if cur_m < 1 then 1 else cur_m) + delta
+    if nxt < 1
+      nxt = 1
+    elif nxt > 120
+      nxt = 120
+    st.duration_secs = trunc_u32 (nxt * 60)
+  elif kind == "mode"
+    if val == "auto"
+      st.mode = StepMode.Auto (trunc_u8 1)
+    else
+      st.mode = StepMode.Manual MassageTechnique.Knead (Some LowerMechTechnique.Knead) FocusZone.Whole MassageWidth.Medium (trunc_u8 3) (trunc_u8 3)
+  elif kind == "autoprog"
+    pid = val.to_i64 ?? 1
+    st.mode = StepMode.Auto (trunc_u8 pid)
+  elif kind == "utech"
+    if val == "off"
+      st.upper_off = true
+    else
+      st.upper_off = false
+      match st.mode
+        StepMode.Manual(_, lt, fz, wd, sp, d4) ->
+          st.mode = StepMode.Manual (_str_to_utech val) lt fz wd sp d4
+        _ -> ()
+  elif kind == "ltech"
+    mut nlt: Option[LowerMechTechnique] = None
+    if val == "knead"
+      nlt = Some LowerMechTechnique.Knead
+    elif val == "tap"
+      nlt = Some LowerMechTechnique.Tap
+    elif val == "knock"
+      nlt = Some LowerMechTechnique.Knock
+    elif val == "sync"
+      nlt = Some LowerMechTechnique.Sync
+    match st.mode
+      StepMode.Manual(ut, _, fz, wd, sp, d4) ->
+        st.mode = StepMode.Manual ut nlt fz wd sp d4
+      _ -> ()
+  elif kind == "fz"
+    mut nfz = FocusZone.Whole
+    if val == "partial"
+      nfz = FocusZone.Partial
+    elif val == "point"
+      nfz = FocusZone.Point
+    match st.mode
+      StepMode.Manual(ut, lt, _, wd, sp, d4) ->
+        st.mode = StepMode.Manual ut lt nfz wd sp d4
+      _ -> ()
+  elif kind == "width"
+    mut nwd = MassageWidth.Medium
+    if val == "narrow"
+      nwd = MassageWidth.Narrow
+    elif val == "wide"
+      nwd = MassageWidth.Wide
+    match st.mode
+      StepMode.Manual(ut, lt, fz, _, sp, d4) ->
+        st.mode = StepMode.Manual ut lt fz nwd sp d4
+      _ -> ()
+  elif kind == "speed"
+    v = val.to_i64 ?? 3
+    cl = if v < 1 then 1 else (if v > 5 then 5 else v)
+    match st.mode
+      StepMode.Manual(ut, lt, fz, wd, _, d4) ->
+        st.mode = StepMode.Manual ut lt fz wd (trunc_u8 cl) d4
+      _ -> ()
+  elif kind == "4d"
+    v = val.to_i64 ?? 3
+    cl = if v < 0 then 0 else (if v > 5 then 5 else v)
+    match st.mode
+      StepMode.Manual(ut, lt, fz, wd, sp, _) ->
+        st.mode = StepMode.Manual ut lt fz wd sp (trunc_u8 cl)
+      _ -> ()
+  elif kind == "zg"
+    v = val.to_i64 ?? 0
+    cl = if v < 0 then 0 else (if v > 2 then 2 else v)
+    st.zero_gravity = trunc_u8 cl
+  elif kind == "rec_mode"
+    if val == "pose"
+      if st.recline.is_none
+        st.recline = Some (ReclinePose.from_pct (trunc_u8 35) (trunc_u8 100))
+    else
+      st.recline = None
+  elif kind == "rec_back"
+    if let Some(rp) = st.recline
+      pp = rp.pct ()
+      delta = val.to_i64 ?? 0
+      mut nb = (pp.0 as i64) + delta
+      if nb < 0
+        nb = 0
+      elif nb > 100
+        nb = 100
+      st.recline = Some (ReclinePose.from_pct (trunc_u8 nb) pp.1)
+  elif kind == "rec_leg"
+    if let Some(rp) = st.recline
+      pp = rp.pct ()
+      delta = val.to_i64 ?? 0
+      mut nl = (pp.1 as i64) + delta
+      if nl < 0
+        nl = 0
+      elif nl > 100
+        nl = 100
+      st.recline = Some (ReclinePose.from_pct pp.0 (trunc_u8 nl))
+  elif kind == "air_mode"
+    if val == "zones"
+      if st.airbags.is_none
+        l = if (st.air_all as i64) > 5 then (trunc_u8 5) else st.air_all
+        st.airbags = Some (AirbagLevels { shoulder: l, back: l, hips: l, calf_leg: l, foot: l })
+    else
+      st.airbags = None
+  elif kind == "air_all"
+    v = val.to_i64 ?? 0
+    cl = if v < 0 then 0 else (if v > 5 then 5 else v)
+    st.air_all = trunc_u8 cl
+  elif kind == "air_z" and parts.length >= 6
+    zkey = parts[4]
+    v = parts[5].to_i64 ?? 0
+    cl = if v < 0 then 0 else (if v > 5 then 5 else v)
+    if let Some(ab0) = st.airbags
+      mut ab = ab0
+      if zkey == "shoulder"
+        ab.shoulder = trunc_u8 cl
+      elif zkey == "back"
+        ab.back = trunc_u8 cl
+      elif zkey == "hips"
+        ab.hips = trunc_u8 cl
+      elif zkey == "calf_leg"
+        ab.calf_leg = trunc_u8 cl
+      elif zkey == "foot"
+        ab.foot = trunc_u8 cl
+      st.airbags = Some ab
+  elif kind == "hback"
+    v = val.to_i64 ?? 0
+    cl = if v < 0 then 0 else (if v > 3 then 3 else v)
+    st.heat_back = trunc_u8 cl
+  elif kind == "hfoot"
+    v = val.to_i64 ?? 0
+    cl = if v < 0 then 0 else (if v > 3 then 3 else v)
+    st.heat_foot = trunc_u8 cl
+  elif kind == "froll"
+    v = val.to_i64 ?? 0
+    cl = if v < 0 then 0 else (if v > 3 then 3 else v)
+    st.foot_rollers = trunc_u8 cl
+  elif kind == "croll"
+    v = val.to_i64 ?? 0
+    cl = if v < 0 then 0 else (if v > 3 then 3 else v)
+    st.calf_rollers = trunc_u8 cl
+  else
+    return false
+
+  r.steps[idx] = st
+  ui_st.editing_routine = Some r
+  true
+
+pub def action_to_client act:String inout ui_st:WebUiState -> Option[ClientAction]
+  st = ui_st.snapshot.status
+  if act == "auth:toggle_readonly"
+    return Some (ClientAction.SetReadOnly (not ui_st.snapshot.read_only))
+  elif act == "auth:unlock"
+    return Some (ClientAction.SetReadOnly false)
+  elif act == "act:estop"
+    return Some ClientAction.EmergencyStop
+  elif act == "cmd:power"
+    return Some (ClientAction.SendCommand (ChairCommand.Power (not st.powered_on)))
+  elif act == "cmd:pause"
+    return Some (ClientAction.SendCommand (ChairCommand.Pause (not st.paused)))
+  elif act == "cmd:zg:0"
+    return Some (ClientAction.SendCommand (ChairCommand.ZeroGravity (trunc_u8 0)))
+  elif act == "cmd:zg:1"
+    return Some (ClientAction.SendCommand (ChairCommand.ZeroGravity (trunc_u8 1)))
+  elif act == "cmd:zg:2"
+    return Some (ClientAction.SendCommand (ChairCommand.ZeroGravity (trunc_u8 2)))
+  elif act.starts_with "cmd:timer:"
+    mins = act[10:].to_i64 ?? 20
+    return Some (ClientAction.SendCommand (ChairCommand.SessionTimer (trunc_u8 mins)))
+  elif act.starts_with "cmd:heat:back:"
+    lvl = act[14:].to_i64 ?? 0
+    return Some (ClientAction.SendCommand (ChairCommand.Heat HeatZone.Back (trunc_u8 lvl)))
+  elif act.starts_with "cmd:heat:foot:"
+    lvl = act[14:].to_i64 ?? 0
+    return Some (ClientAction.SendCommand (ChairCommand.Heat HeatZone.Foot (trunc_u8 lvl)))
+  elif act.starts_with "cmd:vol:"
+    lvl = act[8:].to_i64 ?? 0
+    return Some (ClientAction.SendCommand (ChairCommand.Volume (trunc_u8 lvl)))
+  elif act == "cmd:led"
+    return Some (ClientAction.SendCommand (ChairCommand.LedLights (not st.led_on)))
+  elif act == "cmd:sleep"
+    return Some (ClientAction.SendCommand (ChairCommand.SleepMode (not st.sleep_mode)))
+  elif act == "cmd:voice"
+    return Some (ClientAction.SendCommand (ChairCommand.VoiceControl (not st.voice_control)))
+  elif act == "cmd:rocking"
+    return Some (ClientAction.SendCommand (ChairCommand.RockingChair (not st.rocking_chair)))
+  elif act == "hold:backrest:up"
+    return Some (ClientAction.SendCommand (ChairCommand.Actuator ActuatorAxis.Backrest ActuatorDirection.UpOrExtend))
+  elif act == "hold:backrest:down"
+    return Some (ClientAction.SendCommand (ChairCommand.Actuator ActuatorAxis.Backrest ActuatorDirection.DownOrRetract))
+  elif act == "hold:footrest:up"
+    return Some (ClientAction.SendCommand (ChairCommand.Actuator ActuatorAxis.Footrest ActuatorDirection.UpOrExtend))
+  elif act == "hold:footrest:down"
+    return Some (ClientAction.SendCommand (ChairCommand.Actuator ActuatorAxis.Footrest ActuatorDirection.DownOrRetract))
+  elif act == "hold:leg_extension:up"
+    return Some (ClientAction.SendCommand (ChairCommand.Actuator ActuatorAxis.LegExtension ActuatorDirection.UpOrExtend))
+  elif act == "hold:leg_extension:down"
+    return Some (ClientAction.SendCommand (ChairCommand.Actuator ActuatorAxis.LegExtension ActuatorDirection.DownOrRetract))
+  elif act == "hold:mech:up"
+    return Some (ClientAction.SendCommand (ChairCommand.Actuator ActuatorAxis.MechPosition ActuatorDirection.UpOrExtend))
+  elif act == "hold:mech:down"
+    return Some (ClientAction.SendCommand (ChairCommand.Actuator ActuatorAxis.MechPosition ActuatorDirection.DownOrRetract))
+  elif act.starts_with "auto:run:"
+    pid = act[9:].to_i64 ?? 1
+    return Some (ClientAction.SendCommand (ChairCommand.AutoProgram (trunc_u8 pid)))
+  elif act == "cap:toggle_auto"
+    return Some (ClientAction.SetAutoCapture (not ui_st.snapshot.capture_run.auto_passive))
+  elif act == "cap:start_passive"
+    return Some ClientAction.StartPassiveCapture
+  elif act == "cap:stop"
+    return Some ClientAction.StopCapture
+  elif act == "cap:start_batch"
+    ids = auto.preset_program_ids ui_st.batch_preset ui_st.snapshot.captures ui_st.per_program_mins
+    if not ids.is_empty
+      return Some (ClientAction.StartBatchCapture ids (trunc_u8 ui_st.per_program_mins) (trunc_u8 ui_st.cooldown_mins))
+    return None
+  elif act == "cap:start_probe"
+    return Some ClientAction.StartTelemetryProbe
+  elif act.starts_with "cap:transform:"
+    return Some (ClientAction.TransformCapture act[14:])
+  elif act.starts_with "cap:delete:"
+    cid = act[11:]
+    if ui_st.inspecting_capture_id == cid
+      ui_st.inspecting_capture_id = ""
+    return Some (ClientAction.DeleteCapture cid)
+  elif act == "man:ut:knead"
+    return Some (ClientAction.SendCommand (ChairCommand.UpperTechnique MassageTechnique.Knead))
+  elif act == "man:ut:tap"
+    return Some (ClientAction.SendCommand (ChairCommand.UpperTechnique MassageTechnique.Tap))
+  elif act == "man:ut:knock"
+    return Some (ClientAction.SendCommand (ChairCommand.UpperTechnique MassageTechnique.Knock))
+  elif act == "man:ut:shiatsu"
+    return Some (ClientAction.SendCommand (ChairCommand.UpperTechnique MassageTechnique.Shiatsu))
+  elif act == "man:ut:sync"
+    return Some (ClientAction.SendCommand (ChairCommand.UpperTechnique MassageTechnique.Sync))
+  elif act == "man:ut:shiatsu4d"
+    return Some (ClientAction.SendCommand (ChairCommand.UpperTechnique MassageTechnique.Shiatsu4D))
+  elif act == "man:ut:rev"
+    return Some (ClientAction.SendCommand (ChairCommand.UpperTechnique MassageTechnique.KneadReverse))
+  elif act == "man:ut:rub"
+    return Some (ClientAction.SendCommand (ChairCommand.UpperTechnique MassageTechnique.KneadRub))
+  elif act == "man:ut:rhythm"
+    return Some (ClientAction.SendCommand (ChairCommand.UpperTechnique MassageTechnique.TappingRhythm))
+  elif act == "man:ut:var"
+    return Some (ClientAction.SendCommand (ChairCommand.UpperTechnique MassageTechnique.TappingVariable))
+  elif act == "man:ut:tuina"
+    return Some (ClientAction.SendCommand (ChairCommand.UpperTechnique MassageTechnique.Tuina))
+  elif act == "man:ut:decomp"
+    return Some (ClientAction.SendCommand (ChairCommand.UpperTechnique MassageTechnique.BoneRelax))
+  elif act == "man:lt:knead"
+    return Some (ClientAction.SendCommand (ChairCommand.LowerTechnique LowerMechTechnique.Knead))
+  elif act == "man:lt:tap"
+    return Some (ClientAction.SendCommand (ChairCommand.LowerTechnique LowerMechTechnique.Tap))
+  elif act == "man:lt:knock"
+    return Some (ClientAction.SendCommand (ChairCommand.LowerTechnique LowerMechTechnique.Knock))
+  elif act == "man:lt:sync"
+    return Some (ClientAction.SendCommand (ChairCommand.LowerTechnique LowerMechTechnique.Sync))
+  elif act == "man:fz:whole"
+    return Some (ClientAction.SendCommand (ChairCommand.FocusZone ui_st.mech FocusZone.Whole))
+  elif act == "man:fz:partial"
+    return Some (ClientAction.SendCommand (ChairCommand.FocusZone ui_st.mech FocusZone.Partial))
+  elif act == "man:fz:point"
+    return Some (ClientAction.SendCommand (ChairCommand.FocusZone ui_st.mech FocusZone.Point))
+  elif act == "man:width:narrow"
+    return Some (ClientAction.SendCommand (ChairCommand.Width MassageWidth.Narrow))
+  elif act == "man:width:medium"
+    return Some (ClientAction.SendCommand (ChairCommand.Width MassageWidth.Medium))
+  elif act == "man:width:wide"
+    return Some (ClientAction.SendCommand (ChairCommand.Width MassageWidth.Wide))
+  elif act.starts_with "man:speed:"
+    lvl = act[10:].to_i64 ?? 1
+    return Some (ClientAction.SendCommand (ChairCommand.Speed ui_st.mech (trunc_u8 lvl)))
+  elif act.starts_with "man:4d:"
+    lvl = act[7:].to_i64 ?? 0
+    return Some (ClientAction.SendCommand (ChairCommand.Strength4D (trunc_u8 lvl)))
+  elif act == "man:air:all_off"
+    return Some (ClientAction.SendCommand (ChairCommand.AirbagToggle AirbagZone.All false))
+  elif act.starts_with "man:air:"
+    parts = act[8:].split ":"
+    if parts.length == 2
+      z_s = parts[0]
+      lvl = parts[1].to_i64 ?? 0
+      mut z = AirbagZone.All
+      if z_s == "shoulder"
+        z = AirbagZone.Shoulder
+      elif z_s == "arm"
+        z = AirbagZone.Arm
+      elif z_s == "back"
+        z = AirbagZone.Back
+      elif z_s == "hips"
+        z = AirbagZone.Hips
+      elif z_s == "calf_leg"
+        z = AirbagZone.CalfLeg
+      elif z_s == "foot"
+        z = AirbagZone.Foot
+      return Some (ClientAction.SendCommand (ChairCommand.AirbagStrength z (trunc_u8 lvl)))
+  elif act.starts_with "man:footroller:"
+    sp = act[15:].to_i64 ?? 0
+    return Some (ClientAction.SendCommand (ChairCommand.FootRollers (trunc_u8 sp)))
+  elif act.starts_with "man:calfroller:"
+    sp = act[15:].to_i64 ?? 0
+    return Some (ClientAction.SendCommand (ChairCommand.CalfRollers (trunc_u8 sp)))
+  elif act == "rou:pause"
+    return Some ClientAction.PauseRoutine
+  elif act == "rou:resume"
+    return Some ClientAction.ResumeRoutine
+  elif act == "rou:skip"
+    return Some ClientAction.NextRoutineStep
+  elif act == "rou:stop"
+    return Some ClientAction.StopRoutine
+  elif act == "rou:save"
+    if let Some(er) = ui_st.editing_routine
+      ui_st.routine_mode = "list"
+      ui_st.editing_routine = None
+      ui_st.focused_field = ""
+      return Some (ClientAction.SaveRoutine er)
+    return None
+  elif act.starts_with "rou:run:"
+    return Some (ClientAction.StartRoutine act[8:])
+  elif act.starts_with "rou:delete:"
+    return Some (ClientAction.DeleteRoutine act[11:])
+  elif act == "dev:scan"
+    return Some ClientAction.Scan
+  elif act == "dev:disconnect"
+    return Some ClientAction.Disconnect
+  elif act == "dev:fw_query"
+    return Some ClientAction.QueryBoardFirmware
+  elif act == "dev:connect_input"
+    return Some (ClientAction.Connect ui_st.manual_mac)
+  elif act.starts_with "dev:connect:"
+    return Some (ClientAction.Connect act[12:])
+  None
+
+pub def handle_local_action act:String inout ui_st:WebUiState -> bool
+  if act.starts_with "nav:"
+    ui_st.tab = act[4:]
+    ui_st.scroll_y = 0
+    ui_st.mac_focused = false
+    ui_st.focused_field = ""
+    return true
+  elif act.starts_with "auto:inspect:"
+    ui_st.inspecting_id = act[13:].to_i64 ?? 0
+    ui_st.inspecting_capture_id = ""
+    ui_st.scroll_y = 0
+    return true
+  elif act == "auto:back"
+    ui_st.inspecting_id = 0
+    return true
+  elif act.starts_with "auto:clone:"
+    pid = act[11:].to_i64 ?? 1
+    if let Some(tpl) = routine_from_auto_program (trunc_u8 pid)
+      cloned = clone_routine tpl ui_st.snapshot.routines
+      ui_st.editing_routine = Some (Routine { id: cloned.id, name: tpl.name, description: tpl.description, power_off_at_end: tpl.power_off_at_end, steps: tpl.steps })
+      ui_st.editing_is_new = true
+      ui_st.routine_mode = "edit"
+      ui_st.tab = "routines"
+      ui_st.inspecting_id = 0
+      ui_st.scroll_y = 0
+    return true
+  elif act.starts_with "auto:preset:"
+    ui_st.batch_preset = act[12:]
+    return true
+  elif act.starts_with "auto:mins:"
+    m = act[10:].to_i64 ?? 30
+    ui_st.per_program_mins = m
+    return true
+  elif act.starts_with "auto:cool:"
+    c = act[10:].to_i64 ?? 5
+    ui_st.cooldown_mins = c
+    return true
+  elif act.starts_with "cap:inspect:"
+    ui_st.inspecting_capture_id = act[12:]
+    ui_st.inspecting_id = 0
+    ui_st.scroll_y = 0
+    return true
+  elif act == "cap:inspect_back"
+    ui_st.inspecting_capture_id = ""
+    return true
+  elif act.starts_with "man:mech:"
+    ms = act[9:]
+    if ms == "lower"
+      ui_st.mech = MechSelector.Lower
+    elif ms == "both"
+      ui_st.mech = MechSelector.Both
+    else
+      ui_st.mech = MechSelector.Upper
+    return true
+  elif act == "rou:new"
+    tpl = new_routine_template ui_st.snapshot.routines
+    ui_st.editing_routine = Some tpl
+    ui_st.editing_is_new = true
+    ui_st.routine_mode = "edit"
+    ui_st.viewing_routine_id = ""
+    ui_st.scroll_y = 0
+    return true
+  elif act.starts_with "rou:clone:"
+    rid = act[10:]
+    for r in ui_st.snapshot.routines
+      if r.id == rid
+        cloned = clone_routine r ui_st.snapshot.routines
+        ui_st.editing_routine = Some cloned
+        ui_st.editing_is_new = true
+        ui_st.routine_mode = "edit"
+        ui_st.viewing_routine_id = ""
+        ui_st.scroll_y = 0
+        break
+    return true
+  elif act.starts_with "rou:edit:"
+    rid = act[9:]
+    for r in ui_st.snapshot.routines
+      if r.id == rid
+        ui_st.editing_routine = Some r
+        ui_st.editing_is_new = false
+        ui_st.routine_mode = "edit"
+        ui_st.viewing_routine_id = ""
+        ui_st.scroll_y = 0
+        break
+    return true
+  elif act == "rou:cancel"
+    ui_st.routine_mode = "list"
+    ui_st.editing_routine = None
+    ui_st.focused_field = ""
+    return true
+  elif act.starts_with "rou:ed:"
+    return _apply_routine_editor_action act ui_st
+  elif act.starts_with "rou:view:"
+    ui_st.viewing_routine_id = act[9:]
+    ui_st.routine_mode = "view"
+    ui_st.scroll_y = 0
+    return true
+  elif act == "rou:back"
+    ui_st.viewing_routine_id = ""
+    ui_st.routine_mode = "list"
+    return true
+  elif act.starts_with "input:"
+    fld = act[6:]
+    ui_st.focused_field = fld
+    ui_st.mac_focused = (fld == "mac")
+    return true
+  false
+
+pub def handle_text_key key:i64 ch:String inout ui_st:WebUiState -> bool
+  fld = ui_st.focused_field
+  if fld.is_empty
+    return false
+  is_bs = (key == 8) or (key == 65288)
+  if fld == "mac"
+    if is_bs
+      if ui_st.manual_mac.length > 0
+        ui_st.manual_mac = ui_st.manual_mac[0:(ui_st.manual_mac.length - 1)]
+    elif not ch.is_empty
+      ui_st.manual_mac += ch
+    return true
+  elif fld == "acct_cur"
+    if is_bs
+      if ui_st.acct_cur_pw.length > 0
+        ui_st.acct_cur_pw = ui_st.acct_cur_pw[0:(ui_st.acct_cur_pw.length - 1)]
+    elif not ch.is_empty
+      ui_st.acct_cur_pw += ch
+    return true
+  elif fld == "acct_user"
+    if is_bs
+      if ui_st.acct_new_user.length > 0
+        ui_st.acct_new_user = ui_st.acct_new_user[0:(ui_st.acct_new_user.length - 1)]
+    elif not ch.is_empty
+      ui_st.acct_new_user += ch
+    return true
+  elif fld == "acct_new"
+    if is_bs
+      if ui_st.acct_new_pw.length > 0
+        ui_st.acct_new_pw = ui_st.acct_new_pw[0:(ui_st.acct_new_pw.length - 1)]
+    elif not ch.is_empty
+      ui_st.acct_new_pw += ch
+    return true
+  elif fld == "acct_conf"
+    if is_bs
+      if ui_st.acct_confirm_pw.length > 0
+        ui_st.acct_confirm_pw = ui_st.acct_confirm_pw[0:(ui_st.acct_confirm_pw.length - 1)]
+    elif not ch.is_empty
+      ui_st.acct_confirm_pw += ch
+    return true
+  elif fld == "rname" or fld == "rdesc" or (fld.starts_with "stitle:")
+    if let Some(r0) = ui_st.editing_routine
+      mut r = r0
+      if fld == "rname"
+        if is_bs
+          if r.name.length > 0
+            r.name = r.name[0:(r.name.length - 1)]
+        elif not ch.is_empty
+          r.name += ch
+      elif fld == "rdesc"
+        if is_bs
+          if r.description.length > 0
+            r.description = r.description[0:(r.description.length - 1)]
+        elif not ch.is_empty
+          r.description += ch
+      elif fld.starts_with "stitle:"
+        idx = fld[7:].to_i64 ?? -1
+        if idx >= 0 and idx < r.steps.length
+          mut s = r.steps[idx]
+          if is_bs
+            if s.title.length > 0
+              s.title = s.title[0:(s.title.length - 1)]
+          elif not ch.is_empty
+            s.title += ch
+          r.steps[idx] = s
+      ui_st.editing_routine = Some r
+      return true
+  false
+
+test "web_ui_renders_all_tabs_and_hit_tests"
+  mut snap = AppSnapshot.default_val ()
+  snap.demo_mode = true
+  snap.connection = BleConnectionState.Demo
+  snap.read_only = true
+  snap.routines = default_starter_routines ()
+  mut st = WebUiState.new snap
+
+  for t in ["home", "auto", "manual", "routines", "device"]
+    _ = handle_local_action "nav:${t}" st
+    tree = build_tree st
+    assert (not tree.nodes.is_empty)
+    c = ui.canvas_new st.win_w st.win_h
+    ui.render_tree c tree 0
+    ui.canvas_free c
+    html = ui.render_html tree "Ultra Imperial"
+    assert (html.contains "Ultra Imperial")
+
+  ## Test interactive routine step editor (add, reorder, edit, fit, save)
+  _ = handle_local_action "nav:routines" st
+  _ = handle_local_action "rou:new" st
+  assert_eq st.routine_mode "edit"
+  assert st.editing_routine.is_some
+  assert_eq st.editing_routine.unwrap.steps.length 2
+  _ = handle_local_action "rou:ed:add_step" st
+  assert_eq st.editing_routine.unwrap.steps.length 3
+  _ = handle_local_action "rou:ed:up:2" st
+  assert_eq st.editing_routine.unwrap.steps[1].title "Stage 3"
+  _ = handle_local_action "rou:ed:utech:0:shiatsu_4d" st
+  _ = handle_local_action "rou:ed:rec_mode:0:pose" st
+  assert st.editing_routine.unwrap.steps[0].recline.is_some
+  _ = handle_local_action "rou:ed:air_mode:0:zones" st
+  assert st.editing_routine.unwrap.steps[0].airbags.is_some
+  _ = handle_local_action "rou:ed:fit:20" st
+  assert_eq st.editing_routine.unwrap.total_secs (20 * 60)
+  tree_ed = build_tree st
+  assert (not tree_ed.nodes.is_empty)
+  save_ca = action_to_client "rou:save" st
+  assert save_ca.is_some
+  assert_eq st.routine_mode "list"
+
+  ## Test Auto batch config actions
+  _ = handle_local_action "nav:auto" st
+  _ = handle_local_action "auto:preset:core4" st
+  _ = handle_local_action "auto:mins:15" st
+  _ = handle_local_action "auto:cool:3" st
+  assert_eq st.batch_preset "core4"
+  assert_eq st.per_program_mins 15
+  assert_eq st.cooldown_mins 3
+  batch_ca = action_to_client "cap:start_batch" st
+  assert batch_ca.is_some
+
+  ## Test Manual lower mech + rollers + width + speed
+  _ = handle_local_action "nav:manual" st
+  _ = handle_local_action "man:mech:lower" st
+  assert_eq st.mech MechSelector.Lower
+  assert (action_to_client "man:lt:sync" st).is_some
+  assert (action_to_client "man:width:wide" st).is_some
+  assert (action_to_client "man:speed:4" st).is_some
+  assert (action_to_client "man:footroller:2" st).is_some
+
+  _ = handle_local_action "nav:home" st
+  tree_h = build_tree st
+  mut found_unlock = false
+  for n in tree_h.nodes
+    if n.action == "auth:unlock" and n.rect.w > 0 and n.rect.h > 0
+      got = ui.hit_test tree_h (n.rect.x + n.rect.w / 2) (n.rect.y + n.rect.h / 2)
+      assert_eq got "auth:unlock"
+      found_unlock = true
+      break
+  assert found_unlock

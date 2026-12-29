@@ -1,0 +1,168 @@
+## Auto-ported from labels.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+import routine
+import capture
+from commands import FocusZone
+from commands import LowerMechTechnique
+from commands import MassageTechnique
+from commands import MassageWidth
+from commands import ULTRA_IMPERIAL_AUTO_PROGRAMS
+
+def _ben_fmt_dec val:i64 width:i64 -> String
+  mut neg = false
+  mut v = val
+  if v < 0
+    neg = true
+    v = -v
+  mut s = "$v"
+  target_w = if neg == true then (width - 1) else width
+  while s.length < target_w
+    s = "0$s"
+  if neg
+    return "-$s"
+  s
+pub def technique_label t:MassageTechnique -> String
+  _mv0 = do
+    match t
+      MassageTechnique.Knead -> "Knead"
+      MassageTechnique.Tap -> "Tap"
+      MassageTechnique.Knock -> "Knock"
+      MassageTechnique.Shiatsu -> "Shiatsu"
+      MassageTechnique.Sync -> "Sync (Knead + Tap)"
+      MassageTechnique.Shiatsu4D -> "4D Shiatsu"
+      MassageTechnique.KneadReverse -> "Reverse Knead"
+      MassageTechnique.KneadRub -> "Knead & Rub"
+      MassageTechnique.TappingRhythm -> "Rhythm Tap"
+      MassageTechnique.TappingVariable -> "Variable Tap"
+      MassageTechnique.Tuina -> "Tuina"
+      MassageTechnique.BoneRelax -> "Bone Relax"
+  _mv0
+
+pub def lower_technique_label t:Option[LowerMechTechnique] -> String
+  _mv4 = do
+    _ms1 = t
+    mut _mf2 = false
+    mut _mres3: Option[String] = None
+    if not _mf2
+      if ((_ms1.is_some) and ((_ms1.unwrap) == LowerMechTechnique.Knead))
+        _mf2 = true
+        _mres3 = Some ("Knead")
+    if not _mf2
+      if ((_ms1.is_some) and ((_ms1.unwrap) == LowerMechTechnique.Tap))
+        _mf2 = true
+        _mres3 = Some ("Tap")
+    if not _mf2
+      if ((_ms1.is_some) and ((_ms1.unwrap) == LowerMechTechnique.Knock))
+        _mf2 = true
+        _mres3 = Some ("Knock")
+    if not _mf2
+      if ((_ms1.is_some) and ((_ms1.unwrap) == LowerMechTechnique.Sync))
+        _mf2 = true
+        _mres3 = Some ("Sync")
+    if not _mf2
+      if (_ms1.is_none)
+        _mf2 = true
+        _mres3 = Some ("Off")
+    _mres3.unwrap
+  _mv4
+
+pub def focus_zone_label z:FocusZone -> String
+  _mv5 = do
+    match z
+      FocusZone.Whole -> "Whole Track"
+      FocusZone.Partial -> "Partial Zone"
+      FocusZone.Point -> "Point Focus"
+  _mv5
+
+pub def width_label w:MassageWidth -> String
+  _mv6 = do
+    match w
+      MassageWidth.Narrow -> "Narrow"
+      MassageWidth.Medium -> "Medium"
+      MassageWidth.Wide -> "Wide"
+  _mv6
+
+## The chair's built-in program's name ("Morning"), "Auto Program" if unknown.
+pub def auto_program_name id:u8 -> String
+  ((ULTRA_IMPERIAL_AUTO_PROGRAMS.find (fn (p) = p.id == id)).map (fn (p) = p.name)) ?? "Auto Program"
+
+## "04:05"
+pub def format_mmss secs:u32 -> String
+  "${_ben_fmt_dec ((secs / 60) as i64) 2}:${_ben_fmt_dec ((secs % 60) as i64) 2}"
+
+## A built-in program, for lists (AutoProgramMeta with owned strings).
+@derive(Debug, Eq)
+pub struct AutoProgram
+  id: u8
+  name: String
+  subtitle: String
+  category: String
+  target_zones: String
+  techniques: String
+  intensity: String
+  default_mins: u8
+
+## The chair's built-in programs, in the owner's manual's order.
+pub def auto_programs -> Array[AutoProgram]
+  ULTRA_IMPERIAL_AUTO_PROGRAMS.map (fn (p) = AutoProgram { id: p.id, name: p.name, subtitle: p.subtitle, category: p.category, target_zones: p.target_zones, techniques: p.techniques, intensity: p.intensity, default_mins: p.default_mins })
+
+## A routine's total length in seconds.
+pub def routine_total_secs routine:Routine -> u32
+  routine.total_secs
+
+## One of the server's built-in routines (not deletable).
+pub def routine_is_builtin id:String -> bool
+  routine.is_builtin_routine_id id
+
+## The upper mech's technique from the status frame's mode code (None: not a
+## manual technique).
+pub def upper_technique_from_code code:u8 -> Option[MassageTechnique]
+  capture.decode_upper_mode code
+
+## The lower mech's technique from its mode code (None: off / not manual).
+pub def lower_technique_from_code code:u8 -> Option[LowerMechTechnique]
+  capture.decode_lower_mode code
+
+## A focus zone from its status code (1 whole, 2 partial, 3 point).
+pub def focus_zone_from_code code:u8 -> Option[FocusZone]
+  match code
+    1 ->
+      Some FocusZone.Whole
+    2 ->
+      Some FocusZone.Partial
+    3 ->
+      Some FocusZone.Point
+    _ ->
+      None
+
+## The roller width from its status code (1 narrow, 2 medium, 3 wide).
+pub def width_from_code code:u8 -> Option[MassageWidth]
+  match code
+    1 ->
+      Some MassageWidth.Narrow
+    2 ->
+      Some MassageWidth.Medium
+    3 ->
+      Some MassageWidth.Wide
+    _ ->
+      None
+
+## Every upper technique, in the web app's order.
+pub def upper_techniques -> Array[MassageTechnique]
+  [MassageTechnique.Knead, MassageTechnique.Tap, MassageTechnique.Knock, MassageTechnique.Shiatsu, MassageTechnique.Sync, MassageTechnique.Shiatsu4D, MassageTechnique.KneadReverse, MassageTechnique.KneadRub, MassageTechnique.TappingRhythm, MassageTechnique.TappingVariable, MassageTechnique.Tuina, MassageTechnique.BoneRelax]
+
+## Every lower technique, in the web app's order.
+pub def lower_techniques -> Array[LowerMechTechnique]
+  [LowerMechTechnique.Knead, LowerMechTechnique.Tap, LowerMechTechnique.Knock, LowerMechTechnique.Sync]
+
+## The session length the chair is set to, in minutes.
+pub def session_minutes status:ChairStatus -> u8
+  status.timer_minutes
+
+## Any anti-pinch sensor triggered (the chair stops moving).
+pub def pinch_triggered pinch:PinchSensors -> bool
+  pinch.any_triggered
+
+## Any airbag zone inflating right now.
+pub def airbags_inflating air:LiveAirbags -> bool
+  air.any
+

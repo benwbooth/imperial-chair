@@ -1,4 +1,7 @@
 target/
+out/
+.ben-cache/
+.parity/
 /crates/web/dist
 /result
 /result-*

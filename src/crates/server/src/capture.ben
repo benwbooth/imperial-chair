@@ -1,0 +1,671 @@
+## Pure-BenLang telemetry capture engine (passive, auto-passive, batch queue, and airbag-map probe).
+import ble
+import datetime
+import imperial_protocol
+import log
+import sequencer
+import storage
+import sync
+from ble import ChairController, POLL_BOOST_CAPTURE, POLL_INTERVAL_CAPTURE_MS, TelemetryEvent
+from imperial_protocol import (
+  AppSnapshot,
+  AirbagZone, BleConnectionState, CaptureRecord, CaptureRunState,
+  CaptureSegment, CapturedFrame, ChairCommand, ChairStatus, HeatZone,
+  PhaseSignature, RawFrame, Routine, auto_program_display_name,
+  bytes_to_hex, capture_to_routine, count_detected_phases,
+  finalize_unmapped_map, is_builtin_routine_id, record_unmapped_bytes
+)
+from sequencer import RoutineSequencer
+from sync import AtomicBool, AtomicUsize, Channel
+
+const MANUAL_PROGRAM_ID: u8 = 254
+
+def is_chair_running st:ChairStatus -> bool
+  st.powered_on and (st.running_state >= (trunc_u8 2))
+
+def is_chair_adjusting st:ChairStatus -> bool
+  (st.shoulder_scanning > (trunc_u8 0)) or (st.shoulder_adjust_countdown > (trunc_u8 0))
+
+def _now_ms_u64 -> u64
+  pair = datetime.now_unix_secs_nanos ()
+  if pair.length >= 2
+    return trunc_u64 ((pair[0] * 1000) + (pair[1] / 1000000))
+  trunc_u64 (os_monotonic_ms ())
+
+struct LiveAccumulator
+  program_id: u8
+  program_name: String
+  started_at_ms: u64
+  sample_count: u32
+  exposed_manual_telemetry: bool
+  min_walk: u8
+  max_walk: u8
+  seen_walk: bool
+  unmapped: Dict[i64, Array[u8]]
+  frames: Array[CapturedFrame]
+  last_sig: Option[PhaseSignature]
+  last_walk: u8
+  last_saved_t_ms: u64
+  last_unmapped_count: i64
+  raw_frames: Array[RawFrame]
+  segments: Array[CaptureSegment]
+  id_prefix: String
+  poll_interval_ms: u32
+
+impl LiveAccumulator
+  def new program_id:u8 -> LiveAccumulator
+    LiveAccumulator
+      program_id: program_id
+      program_name: auto_program_display_name program_id
+      started_at_ms: _now_ms_u64 ()
+      sample_count: trunc_u32 0
+      exposed_manual_telemetry: false
+      min_walk: trunc_u8 100
+      max_walk: trunc_u8 0
+      seen_walk: false
+      unmapped: Dict[i64, Array[u8]] {}
+      frames: []
+      last_sig: None
+      last_walk: trunc_u8 0
+      last_saved_t_ms: trunc_u64 0
+      last_unmapped_count: 0
+      raw_frames: []
+      segments: []
+      id_prefix: "auto"
+      poll_interval_ms: trunc_u32 POLL_INTERVAL_CAPTURE_MS
+
+  def t_ms self -> u64
+    n = _now_ms_u64 ()
+    if n > self.started_at_ms
+      return n - self.started_at_ms
+    trunc_u64 0
+
+  def end_segment inout self -> ()
+    t = self.t_ms ()
+    if not self.segments.is_empty
+      last_idx = self.segments.length - 1
+      mut last = self.segments[last_idx]
+      if last.end_ms == last.start_ms
+        last.end_ms = t
+        self.segments[last_idx] = last
+
+  def begin_segment inout self label:String -> ()
+    t = self.t_ms ()
+    self.end_segment ()
+    self.segments.push (CaptureSegment { start_ms: t, end_ms: t, label: label })
+
+  def push inout self status:ChairStatus payload:Array[u8] -> ()
+    t_ms = self.t_ms ()
+    self.sample_count += (trunc_u32 1)
+    self.raw_frames.push (RawFrame.new t_ms payload)
+    if (status.upper_manual_mode > (trunc_u8 0)) or (status.lower_manual_mode > (trunc_u8 0))
+      self.exposed_manual_telemetry = true
+    if status.walk_percent > (trunc_u8 0)
+      if not self.seen_walk
+        self.min_walk = status.walk_percent
+        self.max_walk = status.walk_percent
+        self.seen_walk = true
+      else
+        if status.walk_percent < self.min_walk
+          self.min_walk = status.walk_percent
+        if status.walk_percent > self.max_walk
+          self.max_walk = status.walk_percent
+
+    mut um = self.unmapped
+    record_unmapped_bytes um payload
+    self.unmapped = um
+    mut unmapped_events: i64 = 0
+    for k in (self.unmapped.keys ())
+      unmapped_events += (self.unmapped[k].length)
+
+    sig = PhaseSignature.from_status status
+    mut sig_changed = true
+    if let Some(prev) = self.last_sig
+      sig_changed = prev != sig
+    mut diff_walk = (status.walk_percent as i64) - (self.last_walk as i64)
+    if diff_walk < 0
+      diff_walk = -diff_walk
+    walk_moved = diff_walk >= 5
+    unmapped_changed = unmapped_events != self.last_unmapped_count
+    since_last = if t_ms > self.last_saved_t_ms then (t_ms - self.last_saved_t_ms) else (trunc_u64 0)
+    heartbeat_due = since_last >= (trunc_u64 5000)
+
+    if sig_changed or walk_moved or unmapped_changed or heartbeat_due
+      self.frames.push (CapturedFrame { t_ms: t_ms, status: status, raw_hex: bytes_to_hex payload })
+      self.last_sig = Some sig
+      self.last_walk = status.walk_percent
+      self.last_saved_t_ms = t_ms
+      self.last_unmapped_count = unmapped_events
+
+  def elapsed_secs self -> u32
+    trunc_u32 ((self.t_ms ()) / (trunc_u64 1000))
+
+  def into_record inout self -> CaptureRecord
+    self.end_segment ()
+    mut dur = self.elapsed_secs ()
+    if dur < (trunc_u32 1)
+      dur = trunc_u32 1
+    id = "${self.id_prefix}-${self.program_id}-${self.started_at_ms / (trunc_u64 1000)}"
+    um_changes = finalize_unmapped_map self.unmapped
+    CaptureRecord
+      id: id
+      program_id: self.program_id
+      program_name: self.program_name
+      started_at_ms: self.started_at_ms
+      duration_secs: dur
+      sample_count: self.sample_count
+      exposed_manual_telemetry: self.exposed_manual_telemetry
+      min_walk_pct: if self.seen_walk then self.min_walk else (trunc_u8 0)
+      max_walk_pct: if self.seen_walk then self.max_walk else (trunc_u8 0)
+      unmapped_byte_changes: um_changes
+      frames: self.frames
+      generated_routine_id: None
+      poll_interval_ms: self.poll_interval_ms
+      raw_frames: self.raw_frames
+      segments: self.segments
+
+struct ProbeStep
+  label: String
+  start: Array[ChairCommand]
+  hold_secs: u32
+  r_end: Array[ChairCommand]
+
+def _probe_plan -> Array[ProbeStep]
+  mut plan: Array[ProbeStep] = [ProbeStep {
+    label: "Baseline (powered on, idle)",
+    start: [ChairCommand.Power true],
+    hold_secs: trunc_u32 20,
+    r_end: []
+  }]
+  zones = [
+    (AirbagZone.Shoulder, "Shoulder"),
+    (AirbagZone.Arm, "Arm"),
+    (AirbagZone.Back, "Back"),
+    (AirbagZone.Hips, "Hips"),
+    (AirbagZone.CalfLeg, "Calf/Leg"),
+    (AirbagZone.Foot, "Foot"),
+    (AirbagZone.All, "All zones")
+  ]
+  for z in zones
+    zone = z.0
+    name = z.1
+    lbl = "Airbag: $name"
+    plan.push (ProbeStep {
+      label: lbl,
+      start: [ChairCommand.AirbagToggle zone true, ChairCommand.AirbagStrength zone (trunc_u8 3)],
+      hold_secs: trunc_u32 45,
+      r_end: [ChairCommand.AirbagToggle zone false]
+    })
+    plan.push (ProbeStep {
+      label: "Settle after $lbl",
+      start: [],
+      hold_secs: trunc_u32 10,
+      r_end: []
+    })
+  plan
+
+pub struct CaptureEngine
+  ctrl: ChairController
+  seq: RoutineSequencer
+  run_gen: AtomicUsize
+  active: AtomicBool
+  auto_passive: AtomicBool
+
+impl CaptureEngine
+  pub def new ctrl:ChairController seq:RoutineSequencer -> CaptureEngine
+    engine = CaptureEngine
+      ctrl: ctrl
+      seq: seq
+      run_gen: AtomicUsize.new 0
+      active: AtomicBool.new false
+      auto_passive: AtomicBool.new true
+    ctrl.set_capture_auto_passive true
+    _ = spawn (fn () -> engine.auto_passive_loop ())
+    engine
+
+  def auto_passive_loop self -> ()
+    rx = self.ctrl.subscribe_telemetry ()
+    mut active_acc: Option[LiveAccumulator] = None
+    while true
+      ev_opt = rx.recv_timeout 1000
+      if let Some(ev) = ev_opt
+        status = ev.status
+        payload = ev.payload
+        if not self.auto_passive.load
+          if let Some(acc0) = active_acc
+            mut acc = acc0
+            active_acc = None
+            if acc.sample_count >= (trunc_u32 5)
+              _ = CaptureEngine.finalize_and_save self.ctrl acc
+            self.update_idle_state ()
+          continue
+        if self.active.load
+          active_acc = None
+          continue
+        running_auto = (is_chair_running status) and (not (is_chair_adjusting status)) and (not status.paused) and (status.auto_program_id > (trunc_u8 0)) and (status.auto_program_id != MANUAL_PROGRAM_ID)
+        if active_acc.is_none and running_auto
+          pid = status.auto_program_id
+          log.info "Auto-capture started for built-in Auto Program #$pid"
+          mut acc = LiveAccumulator.new pid
+          acc.push status payload
+          self.publish_live_state "passive" acc [pid] 0 1 (trunc_u32 0) false false (trunc_u32 0) (trunc_u32 0) None
+          active_acc = Some acc
+        elif active_acc.is_some and running_auto
+          mut acc = active_acc.unwrap
+          if status.auto_program_id != acc.program_id
+            if acc.sample_count >= (trunc_u32 5)
+              _ = CaptureEngine.finalize_and_save self.ctrl acc
+            pid = status.auto_program_id
+            mut nxt = LiveAccumulator.new pid
+            nxt.push status payload
+            self.publish_live_state "passive" nxt [pid] 0 1 (trunc_u32 0) false false (trunc_u32 0) (trunc_u32 0) None
+            active_acc = Some nxt
+          else
+            acc.push status payload
+            if (acc.sample_count % (trunc_u32 3)) == (trunc_u32 0)
+              self.publish_live_state "passive" acc [acc.program_id] 0 1 (trunc_u32 0) false false (trunc_u32 0) (trunc_u32 0) None
+            active_acc = Some acc
+        elif active_acc.is_some and (not running_auto)
+          mut finished = active_acc.unwrap
+          active_acc = None
+          if finished.sample_count >= (trunc_u32 5)
+            _ = CaptureEngine.finalize_and_save self.ctrl finished
+          self.update_idle_state ()
+
+  pub def set_auto_passive self enabled:bool -> ()
+    self.auto_passive.store enabled
+    self.ctrl.set_capture_auto_passive enabled
+
+  pub def start_passive self -> Result[(), String]
+    snap = self.ctrl.get_snapshot
+    if snap.capture_run.active and snap.capture_run.mode == "batch"
+      return Err "Batch capture is already recording automatically — no need to press Record."
+    self.stop ()
+    my_gen = (self.run_gen.fetch_add 1) + 1
+    self.active.store true
+    initial_pid = snap.status.auto_program_id
+    engine = self
+    _ = spawn fn ()
+      rx = engine.ctrl.subscribe_telemetry ()
+      mut acc = LiveAccumulator.new initial_pid
+      engine.publish_live_state "passive" acc [initial_pid] 0 1 (trunc_u32 0) false false (trunc_u32 0) (trunc_u32 0) None
+      while engine.run_gen.load == my_gen
+        sec_end = (os_monotonic_ms ()) + 1000
+        while (os_monotonic_ms ()) < sec_end and (engine.run_gen.load == my_gen)
+          if let Some(ev) = rx.recv_timeout 100
+            acc.push ev.status ev.payload
+        if engine.run_gen.load != my_gen
+          break
+        st = engine.ctrl.get_snapshot.status
+        engine.publish_live_state "passive" acc [acc.program_id] 0 1 (trunc_u32 0) (is_chair_adjusting st) false (trunc_u32 0) (trunc_u32 0) None
+      rx.close
+      if acc.sample_count > (trunc_u32 0)
+        _ = CaptureEngine.finalize_and_save engine.ctrl acc
+      engine.active.store false
+      engine.update_idle_state ()
+    Ok ()
+
+  pub def start_batch self program_ids:Array[u8] per_program_mins:u8 cooldown_mins:u8 -> Result[(), String]
+    snap = self.ctrl.get_snapshot
+    if snap.read_only
+      return Err "Unlock Control Mode before starting an automated batch capture (click Unlock in the top bar)."
+    if (not snap.demo_mode) and (snap.connection != BleConnectionState.Connected)
+      return Err "Chair BLE is not connected yet — wait for the green dot in the top bar and try again."
+    if program_ids.is_empty
+      return Err "Select at least one Auto Program to capture."
+
+    self.seq.stop ()
+    self.stop ()
+    my_gen = (self.run_gen.fetch_add 1) + 1
+    self.active.store true
+
+    mut per_mins: i64 = per_program_mins as i64
+    if per_mins < 2
+      per_mins = 2
+    elif per_mins > 30
+      per_mins = 30
+    mut cool_mins: i64 = cooldown_mins as i64
+    if cool_mins > 30
+      cool_mins = 30
+
+    first_pid = program_ids[0]
+    first_mins = if (first_pid as i64) == 199 and per_mins > 8 then 8 else per_mins
+    auto_p = self.auto_passive.load
+    init_run = CaptureRunState
+      active: true
+      mode: "batch"
+      auto_passive: auto_p
+      current_program_id: Some first_pid
+      current_program_name: Some (auto_program_display_name first_pid)
+      queue_program_ids: program_ids
+      queue_index: trunc_u32 0
+      queue_total: trunc_u32 program_ids.length
+      adjusting: true
+      cooling_down: false
+      cooldown_remaining_secs: trunc_u32 0
+      cooldown_total_secs: trunc_u32 0
+      elapsed_secs: trunc_u32 0
+      target_secs: trunc_u32 (first_mins * 60)
+      frames_recorded: trunc_u32 0
+      phases_detected: trunc_u32 0
+    self.ctrl.set_capture_run init_run true
+
+    final_per = per_mins
+    final_cool = cool_mins
+    engine = self
+    _ = spawn fn ()
+      engine.run_batch_worker program_ids final_per final_cool my_gen
+    Ok ()
+
+  def run_batch_worker self program_ids:Array[u8] per_mins:i64 cool_mins:i64 my_gen:i64 -> ()
+    total = program_ids.length
+    demo_mode = self.ctrl.get_snapshot.demo_mode
+    log.info "Starting batch telemetry capture for $total programs (${per_mins}m each, ${cool_mins}m paused cool-down)"
+
+    mut idx: i64 = 0
+    while idx < total
+      if self.run_gen.load != my_gen
+        break
+      pid = program_ids[idx]
+      prog_mins = if (pid as i64) == 199 and per_mins > 8 then 8 else per_mins
+      target_secs = trunc_u32 (prog_mins * 60)
+      mut hw_timer: u8 = trunc_u8 30
+      if prog_mins <= 10
+        hw_timer = trunc_u8 10
+      elif prog_mins <= 15
+        hw_timer = trunc_u8 15
+      elif prog_mins <= 20
+        hw_timer = trunc_u8 20
+      elif prog_mins <= 25
+        hw_timer = trunc_u8 25
+
+      mut prep_acc = LiveAccumulator.new pid
+      self.publish_live_state "batch" prep_acc program_ids idx total target_secs true false (trunc_u32 0) (trunc_u32 0) (Some (trunc_u32 0))
+
+      cur_st = self.ctrl.get_snapshot.status
+      if not cur_st.powered_on
+        if let Err(e) = self.ctrl.send_command (ChairCommand.Power true)
+          self.ctrl.set_error "Batch capture stopped — power-on failed: $e"
+          break
+        sync.sleep_ms 2500
+      elif cur_st.paused
+        _ = self.ctrl.send_command (ChairCommand.Pause false)
+        sync.sleep_ms 450
+
+      if self.run_gen.load != my_gen
+        break
+      if let Err(e) = self.ctrl.send_command (ChairCommand.AutoProgram pid)
+        self.ctrl.set_error "Batch capture stopped — AutoProgram #$pid failed: $e"
+        break
+      sync.sleep_ms 600
+      if (pid as i64) != 199
+        _ = self.ctrl.send_command (ChairCommand.SessionTimer hw_timer)
+
+      rx = self.ctrl.subscribe_telemetry ()
+      mut acc = LiveAccumulator.new pid
+      wall_started = os_monotonic_ms ()
+      mut massage_started_at: Option[i64] = if demo_mode then Some (os_monotonic_ms ()) else None
+      mut last_skip_sent: i64 = -100000
+      mut timer_aligned_after_scan = false
+      mut pinch_aborted = false
+      mut seen_running = demo_mode
+      mut idle_after_run_secs: i64 = 0
+
+      self.publish_live_state "batch" acc program_ids idx total target_secs massage_started_at.is_none false (trunc_u32 0) (trunc_u32 0) (Some (trunc_u32 0))
+
+      while true
+        sec_end = (os_monotonic_ms ()) + 1000
+        while (os_monotonic_ms ()) < sec_end and (self.run_gen.load == my_gen)
+          if let Some(ev) = rx.recv_timeout 100
+            acc.push ev.status ev.payload
+        if self.run_gen.load != my_gen
+          break
+        st = self.ctrl.get_snapshot.status
+        if st.pinch.any_triggered
+          log.warn "Pinch sensor triggered during batch capture — pausing & aborting!"
+          _ = self.ctrl.send_command (ChairCommand.Pause true)
+          pinch_aborted = true
+          break
+        wall_secs = ((os_monotonic_ms ()) - wall_started) / 1000
+        adjusting_now = is_chair_adjusting st
+        running_now = (is_chair_running st) and (not st.paused)
+        if massage_started_at.is_none
+          cooled_skip = ((os_monotonic_ms ()) - last_skip_sent) >= 8000
+          if st.shoulder_adjust_countdown > (trunc_u8 0) and cooled_skip and wall_secs >= 6
+            _ = self.ctrl.send_command ChairCommand.SkipShoulderAdjust
+            last_skip_sent = os_monotonic_ms ()
+          active_massage = running_now and (not adjusting_now) and wall_secs >= 4
+          if active_massage or wall_secs >= 240
+            massage_started_at = Some (os_monotonic_ms ())
+            seen_running = true
+            if (pid as i64) != 199 and (not timer_aligned_after_scan) and st.timer_minutes != hw_timer
+              timer_aligned_after_scan = true
+              _ = self.ctrl.send_command (ChairCommand.SessionTimer hw_timer)
+        is_adj = massage_started_at.is_none
+        mut massage_elapsed: i64 = 0
+        if let Some(ms_t) = massage_started_at
+          massage_elapsed = ((os_monotonic_ms ()) - ms_t) / 1000
+        ov_secs = trunc_u32 (if is_adj then wall_secs else massage_elapsed)
+        self.publish_live_state "batch" acc program_ids idx total target_secs is_adj false (trunc_u32 0) (trunc_u32 0) (Some ov_secs)
+
+        if massage_elapsed >= (target_secs as i64)
+          break
+        if wall_secs >= ((target_secs as i64) + 360)
+          break
+        if (idx + 1) < total and seen_running and massage_elapsed >= 60 and running_now and st.remain_seconds > (trunc_u16 0) and st.remain_seconds <= (trunc_u16 5)
+          break
+        if running_now and (not adjusting_now)
+          seen_running = true
+          idle_after_run_secs = 0
+        elif seen_running and massage_elapsed >= 60
+          idle_after_run_secs += 1
+          if idle_after_run_secs >= 6
+            break
+
+      rx.close
+      if acc.sample_count > (trunc_u32 0)
+        _ = CaptureEngine.finalize_and_save self.ctrl acc
+      if pinch_aborted or (self.run_gen.load != my_gen)
+        break
+      if (idx + 1) < total
+        _ = self.ctrl.send_command (ChairCommand.Pause true)
+        _ = self.ctrl.send_command (ChairCommand.Heat HeatZone.All (trunc_u8 0))
+        cool_total = cool_mins * 60
+        mut cool_left = cool_total
+        if cool_left > 0
+          next_pid = program_ids[idx + 1]
+          mut dummy = LiveAccumulator.new next_pid
+          while cool_left > 0 and (self.run_gen.load == my_gen)
+            self.publish_live_state "batch" dummy program_ids (idx + 1) total (trunc_u32 0) false true (trunc_u32 cool_left) (trunc_u32 cool_total) (Some (trunc_u32 0))
+            sync.sleep_ms 1000
+            cool_left -= 1
+        else
+          sync.sleep_ms 2000
+      idx += 1
+
+    if not self.ctrl.get_snapshot.read_only
+      _ = self.ctrl.send_command (ChairCommand.Power false)
+    log.info "Batch telemetry capture finished"
+    self.active.store false
+    self.update_idle_state ()
+
+  pub def start_probe self -> Result[(), String]
+    snap = self.ctrl.get_snapshot
+    if snap.read_only
+      return Err "Unlock Control Mode before running the telemetry-map probe."
+    if snap.routine_run.active
+      return Err "Stop the running routine before starting the telemetry-map probe."
+    self.stop ()
+    my_gen = (self.run_gen.fetch_add 1) + 1
+    self.active.store true
+    engine = self
+    _ = spawn fn ()
+      engine.run_probe_worker (_probe_plan ()) "Airbag map probe" my_gen
+    Ok ()
+
+  def run_probe_worker self plan:Array[ProbeStep] name:String my_gen:i64 -> ()
+    total = plan.length
+    mut acc = LiveAccumulator.new (trunc_u8 0)
+    acc.id_prefix = "probe"
+    rx = self.ctrl.subscribe_telemetry ()
+    mut pinch_aborted = false
+    mut last_skip_sent: i64 = -100000
+
+    mut idx: i64 = 0
+    while idx < total
+      if self.run_gen.load != my_gen
+        break
+      step = plan[idx]
+      acc.program_name = "$name · ${step.label}"
+      self.publish_live_state "probe" acc [] idx total step.hold_secs false false (trunc_u32 0) (trunc_u32 0) (Some (trunc_u32 0))
+
+      mut cmd_err = false
+      for cmd in step.start
+        if let Err(e) = self.ctrl.send_command cmd
+          self.ctrl.set_error "Telemetry probe stopped — command failed: $e"
+          cmd_err = true
+          break
+        sync.sleep_ms 350
+      if cmd_err
+        break
+
+      acc.begin_segment step.label
+      started = os_monotonic_ms ()
+      while true
+        sec_end = (os_monotonic_ms ()) + 1000
+        while (os_monotonic_ms ()) < sec_end and (self.run_gen.load == my_gen)
+          if let Some(ev) = rx.recv_timeout 100
+            acc.push ev.status ev.payload
+        if self.run_gen.load != my_gen
+          break
+        st = self.ctrl.get_snapshot.status
+        if st.pinch.any_triggered
+          pinch_aborted = true
+          break
+        if st.shoulder_adjust_countdown > (trunc_u8 0) and ((os_monotonic_ms ()) - last_skip_sent) >= 8000
+          _ = self.ctrl.send_command ChairCommand.SkipShoulderAdjust
+          last_skip_sent = os_monotonic_ms ()
+        held = ((os_monotonic_ms ()) - started) / 1000
+        self.publish_live_state "probe" acc [] idx total step.hold_secs (is_chair_adjusting st) false (trunc_u32 0) (trunc_u32 0) (Some (trunc_u32 held))
+        if held >= (step.hold_secs as i64)
+          break
+      if pinch_aborted or (self.run_gen.load != my_gen)
+        break
+      for cmd in step.r_end
+        _ = self.ctrl.send_command cmd
+        sync.sleep_ms 350
+      idx += 1
+
+    rx.close
+    if pinch_aborted
+      _ = self.ctrl.send_command (ChairCommand.Pause true)
+    elif not self.ctrl.get_snapshot.read_only
+      _ = self.ctrl.send_command (ChairCommand.Power false)
+
+    acc.program_name = name
+    if acc.sample_count > (trunc_u32 0)
+      mut cap_rec = acc.into_record ()
+      if let Ok(_) = storage.save_capture cap_rec
+        self.refresh_summaries ()
+    self.active.store false
+    self.update_idle_state ()
+
+  pub def stop self -> ()
+    _ = self.run_gen.fetch_add 1
+    if self.active.swap false
+      sync.sleep_ms 60
+    self.update_idle_state ()
+
+  pub def retransform_capture self capture_id:String -> Result[(), String]
+    mut cap_rec = (storage.load_capture capture_id)?
+    routine = capture_to_routine cap_rec
+    if routine.steps.is_empty
+      return Err "Capture has no convertible active massage frames"
+    cap_rec.generated_routine_id = Some routine.id
+    (storage.save_capture cap_rec)?
+    (CaptureEngine.upsert_generated_routine self.ctrl routine)?
+    self.refresh_summaries ()
+    Ok ()
+
+  pub def delete_capture self capture_id:String -> Result[(), String]
+    (storage.delete_capture capture_id)?
+    self.refresh_summaries ()
+    Ok ()
+
+  def refresh_summaries self -> ()
+    summaries = storage.load_capture_summaries ()
+    self.ctrl.set_captures summaries
+
+  def publish_live_state self mode:String acc:LiveAccumulator queue_program_ids:Array[u8] queue_index:i64 queue_total:i64 target_secs:u32 adjusting:bool cooling_down:bool cooldown_remaining_secs:u32 cooldown_total_secs:u32 elapsed_override:Option[u32] -> ()
+    self.ctrl.set_poll_boost POLL_BOOST_CAPTURE true
+    phases = count_detected_phases acc.frames
+    auto_p = self.auto_passive.load
+    mut el = acc.elapsed_secs ()
+    if cooling_down
+      el = trunc_u32 0
+    elif let Some(ov) = elapsed_override
+      el = ov
+    cr = CaptureRunState
+      active: true
+      mode: mode
+      auto_passive: auto_p
+      current_program_id: Some acc.program_id
+      current_program_name: Some acc.program_name
+      queue_program_ids: queue_program_ids
+      queue_index: trunc_u32 queue_index
+      queue_total: trunc_u32 queue_total
+      adjusting: adjusting
+      cooling_down: cooling_down
+      cooldown_remaining_secs: cooldown_remaining_secs
+      cooldown_total_secs: cooldown_total_secs
+      elapsed_secs: el
+      target_secs: target_secs
+      frames_recorded: acc.sample_count
+      phases_detected: trunc_u32 phases
+    self.ctrl.set_capture_run cr
+
+  def update_idle_state self -> ()
+    self.ctrl.set_poll_boost POLL_BOOST_CAPTURE false
+    auto_p = self.auto_passive.load
+    mut cr = CaptureRunState.default_val ()
+    cr.active = false
+    cr.mode = "idle"
+    cr.auto_passive = auto_p
+    self.ctrl.set_capture_run cr
+
+  def finalize_and_save ctrl:ChairController acc_in:LiveAccumulator -> Result[(), String]
+    mut acc = acc_in
+    mut cap_rec = acc.into_record ()
+    routine = capture_to_routine cap_rec
+    if not routine.steps.is_empty
+      cap_rec.generated_routine_id = Some routine.id
+    (storage.save_capture cap_rec)?
+    if not routine.steps.is_empty
+      (CaptureEngine.upsert_generated_routine ctrl routine)?
+    summaries = storage.load_capture_summaries ()
+    ctrl.set_captures summaries
+    Ok ()
+
+  def upsert_generated_routine ctrl:ChairController routine:Routine -> Result[(), String]
+    if is_builtin_routine_id routine.id
+      return Err "Refusing to overwrite built-in routine ID"
+    updated = ctrl.upsert_routine routine
+    (storage.save_routines updated)?
+    Ok ()
+
+test "capture_engine_batch_guard_and_accumulator"
+  ctrl = ChairController.new true true [] []
+  seq = RoutineSequencer.new ctrl
+  cap = CaptureEngine.new ctrl seq
+  ## Batch blocked while read_only
+  b_err = cap.start_batch [trunc_u8 3] (trunc_u8 2) (trunc_u8 0)
+  assert b_err.is_err
+  mut acc = LiveAccumulator.new (trunc_u8 3)
+  mut st = ChairStatus.default_val ()
+  st.powered_on = true
+  st.running_state = trunc_u8 2
+  st.auto_program_id = trunc_u8 3
+  acc.push st [trunc_u8 0xAA, trunc_u8 0x55]
+  assert_eq acc.sample_count (trunc_u32 1)
+  mut cap_rec = acc.into_record ()
+  assert_eq cap_rec.program_id (trunc_u8 3)

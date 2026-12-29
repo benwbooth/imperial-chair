@@ -1,0 +1,545 @@
+## Auto-ported from routine.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+from commands import AirbagZone
+from commands import ChairCommand
+from commands import FocusZone
+from commands import HeatZone
+from commands import LowerMechTechnique
+from commands import MassageTechnique
+from commands import MassageWidth
+from commands import MechSelector
+from commands import ULTRA_IMPERIAL_AUTO_PROGRAMS
+from recline import ReclinePose
+from status import LiveMechs
+
+## Where a mech should work during a stage, in raw track units: status byte 8 for the upper
+## mech (~65 at the neck end .. 250), byte 9 for the lower (0 at the top .. ~119).
+@derive(Debug, Eq, Json, FromJson)
+pub struct TrackRange
+  min: u8
+  max: u8
+
+impl TrackRange
+  pub def new a:u8 b:u8 -> TrackRange
+    TrackRange { min: if (a < b) == true then a else b, max: if (a > b) == true then a else b }
+
+  pub def span self -> u8
+    _ss0 = self.max
+    _ss1 = self.min
+    _tv2 = if (_ss0 > _ss1) == true then (_ss0 - _ss1) else 0
+    _tv2
+
+  pub def center self -> u8
+    self.min + (self.span / 2)
+
+  ## Upper-mech range from percentages of its travel (0 = neck end).
+  pub def upper_from_pct min_pct:u8 max_pct:u8 -> TrackRange
+    _ca6 = do
+      mut p: u8 = min_pct
+      mut span = trunc_u32 (LiveMechs.UPPER_TRACK_BOTTOM - LiveMechs.UPPER_TRACK_TOP)
+      _mn5 = 100
+      LiveMechs.UPPER_TRACK_TOP + (trunc_u8 ((((trunc_u32 (if (p < _mn5) == true then p else _mn5)) * span) + 50) / 100))
+    _ca8 = do
+      mut p: u8 = max_pct
+      mut span = trunc_u32 (LiveMechs.UPPER_TRACK_BOTTOM - LiveMechs.UPPER_TRACK_TOP)
+      _mn7 = 100
+      LiveMechs.UPPER_TRACK_TOP + (trunc_u8 ((((trunc_u32 (if (p < _mn7) == true then p else _mn7)) * span) + 50) / 100))
+    TrackRange.new _ca6 _ca8
+
+  ## Lower-mech range from percentages of its travel (0 = top of its section).
+  pub def lower_from_pct min_pct:u8 max_pct:u8 -> TrackRange
+    _ca12 = do
+      mut p: u8 = min_pct
+      _mn11 = 100
+      trunc_u8 ((((trunc_u32 (if (p < _mn11) == true then p else _mn11)) * (trunc_u32 LiveMechs.LOWER_TRACK_BOTTOM)) + 50) / 100)
+    _ca14 = do
+      mut p: u8 = max_pct
+      _mn13 = 100
+      trunc_u8 ((((trunc_u32 (if (p < _mn13) == true then p else _mn13)) * (trunc_u32 LiveMechs.LOWER_TRACK_BOTTOM)) + 50) / 100)
+    TrackRange.new _ca12 _ca14
+
+  pub def upper_pct self -> (u8, u8)
+    (LiveMechs.upper_pct self.min, LiveMechs.upper_pct self.max)
+
+  pub def lower_pct self -> (u8, u8)
+    (LiveMechs.lower_pct self.min, LiveMechs.lower_pct self.max)
+
+## Per-zone airbag levels for a stage (0 = off, 1–5). Zones combine on the chair, and each
+## keeps its own pressure. Shoulder includes the arm bags.
+@derive(Debug, Default, Eq, Json, FromJson)
+pub struct AirbagLevels
+  shoulder: u8
+  back: u8
+  hips: u8
+  calf_leg: u8
+  foot: u8
+
+impl AirbagLevels
+  pub def default -> AirbagLevels
+    AirbagLevels
+      shoulder: 0
+      back: 0
+      hips: 0
+      calf_leg: 0
+      foot: 0
+  pub def default_val -> AirbagLevels = AirbagLevels.default
+
+impl AirbagLevels
+  pub def ZONES -> Array[(AirbagZone, String)] = [(AirbagZone.Shoulder, "Shoulder/Arm"), (AirbagZone.Back, "Back"), (AirbagZone.Hips, "Hips"), (AirbagZone.CalfLeg, "Calf/Leg"), (AirbagZone.Foot, "Foot")]
+  pub def as_array self -> Array[u8]
+    [self.shoulder, self.back, self.hips, self.calf_leg, self.foot]
+
+  pub def get self zone:AirbagZone -> u8
+    match zone
+      AirbagZone.Shoulder ->
+        self.shoulder
+      AirbagZone.Arm ->
+        self.shoulder
+      AirbagZone.Back ->
+        self.back
+      AirbagZone.Hips ->
+        self.hips
+      AirbagZone.CalfLeg ->
+        self.calf_leg
+      AirbagZone.Foot ->
+        self.foot
+      AirbagZone.All ->
+        0
+
+  pub def set inout self zone:AirbagZone level:u8 -> ()
+    _mn0 = 5
+    mut level = if (level < _mn0) == true then level else _mn0
+    match zone
+      AirbagZone.Shoulder ->
+        self.shoulder = level
+      AirbagZone.Arm ->
+        self.shoulder = level
+      AirbagZone.Back ->
+        self.back = level
+      AirbagZone.Hips ->
+        self.hips = level
+      AirbagZone.CalfLeg ->
+        self.calf_leg = level
+      AirbagZone.Foot ->
+        self.foot = level
+      AirbagZone.All ->
+        ()
+
+  ## Short label like "Shoulder/Arm 5 · Back 3", or "off".
+  pub def summary self -> String
+    mut parts: Array[String] = (AirbagLevels.ZONES.filter (fn (_cp0) = (self.get _cp0.0) > 0)).map (fn (_cp0) = "${_cp0.1} ${self.get _cp0.0}")
+    if parts.is_empty
+      "off"
+    else
+      parts.join " · "
+
+
+@derive(Debug, Eq, Json, FromJson)
+@serde(tag = "kind", rename_all = "snake_case")
+pub enum StepMode
+  Auto(program_id: u8)
+  Manual(upper_technique: MassageTechnique, lower_technique: Option[LowerMechTechnique], focus_zone: FocusZone, width: MassageWidth, speed: u8, strength_4d: u8)
+
+@derive(Debug, Eq, Json, FromJson)
+pub struct RoutineStep
+  title: String
+  duration_secs: u32
+  mode: StepMode
+  zero_gravity: u8
+  heat_back: u8
+  heat_foot: u8
+  air_all: u8
+  foot_rollers: u8
+  calf_rollers: u8
+  ## Per-zone airbags. When set it replaces `air_all` for this stage.
+  @serde(default, skip_serializing_if = "Option::is_none")
+  airbags: Option[AirbagLevels]
+  ## Where the upper / lower mech should work during this stage. When set, the sequencer
+  ## steers that mech there instead of using the stage's focus zone.
+  @serde(default, skip_serializing_if = "Option::is_none")
+  upper_range: Option[TrackRange]
+  @serde(default, skip_serializing_if = "Option::is_none")
+  lower_range: Option[TrackRange]
+  ## The recline pose to hold during this stage. When set, the sequencer steers the
+  ## backrest and legrest there and the zero-gravity preset is not sent (the preset key
+  ## would drive the chair to its own posture, upright for preset 0).
+  @serde(default, skip_serializing_if = "Option::is_none")
+  recline: Option[ReclinePose]
+  ## The lower mech's speed (1–5) when it is to differ from the stage's speed, which
+  ## otherwise applies to both mechs.
+  @serde(default, skip_serializing_if = "Option::is_none")
+  lower_speed: Option[u8]
+  ## The upper mech rests during this stage: only the lower mech works (or neither, for a
+  ## pause). The stage's upper technique is then ignored.
+  @serde(default, skip_serializing_if = "std::ops::Not::not")
+  upper_off: bool
+
+impl RoutineStep
+  ## Expand a stage into an ordered list of warranty-safe runtime commands.
+  pub def to_commands self -> Array[ChairCommand]
+    mut cmds: Array[ChairCommand] = []
+    if self.recline.is_none
+      _mn1 = self.zero_gravity
+      _mn2 = 2
+      cmds.push (ChairCommand.ZeroGravity (if (_mn1 < _mn2) == true then _mn1 else _mn2))
+    _m3 = self.mode
+    match _m3
+      StepMode.Auto(program_id) ->
+        mut program_id = program_id
+        cmds.push (ChairCommand.AutoProgram program_id)
+      StepMode.Manual(upper_technique, lower_technique, focus_zone, width, speed, strength_4d) ->
+        mut upper_technique = upper_technique
+        mut lower_technique = lower_technique
+        mut focus_zone = focus_zone
+        mut width = width
+        mut speed = speed
+        mut strength_4d = strength_4d
+        if not self.upper_off
+          cmds.push (ChairCommand.UpperTechnique upper_technique)
+        if let Some(_ifb4) = lower_technique
+          mut lower = _ifb4
+          cmds.push (ChairCommand.LowerTechnique lower)
+        _m5 = (self.upper_range.is_some, self.lower_range.is_some)
+        mut _mf6 = false
+        if not _mf6
+          if ((_m5.0 == false) and (_m5.1 == false))
+            _mf6 = true
+            cmds.push (ChairCommand.FocusZone MechSelector.Both focus_zone)
+        if not _mf6
+          if ((_m5.0 == false) and (_m5.1 == true))
+            _mf6 = true
+            cmds.push (ChairCommand.FocusZone MechSelector.Upper focus_zone)
+        if not _mf6
+          if ((_m5.0 == true) and (_m5.1 == false))
+            if (lower_technique.is_some)
+              _mf6 = true
+              cmds.push (ChairCommand.FocusZone MechSelector.Lower focus_zone)
+        if not _mf6
+          _mf6 = true
+          ()
+        cmds.push (ChairCommand.Width width)
+        _m7 = self.lower_speed.filter (fn (_) = lower_technique.is_some)
+        mut _mf8 = false
+        if not _mf8
+          if (_m7.is_some)
+            mut lower = (_m7.unwrap)
+            if ((if (lower < 1) == true then 1 else (if (lower > 5) == true then 5 else lower)) != (if (speed < 1) == true then 1 else (if (speed > 5) == true then 5 else speed)))
+              _mf8 = true
+              cmds.push (ChairCommand.Speed MechSelector.Upper (if (speed < 1) == true then 1 else (if (speed > 5) == true then 5 else speed)))
+              cmds.push (ChairCommand.Speed MechSelector.Lower (if (lower < 1) == true then 1 else (if (lower > 5) == true then 5 else lower)))
+        if not _mf8
+          _mf8 = true
+          cmds.push (ChairCommand.Speed MechSelector.Both (if (speed < 1) == true then 1 else (if (speed > 5) == true then 5 else speed)))
+        _mn9 = 5
+        cmds.push (ChairCommand.Strength4D (if (strength_4d < _mn9) == true then strength_4d else _mn9))
+    _mn10 = self.heat_back
+    _mn11 = 3
+    cmds.push (ChairCommand.Heat HeatZone.Back (if (_mn10 < _mn11) == true then _mn10 else _mn11))
+    _mn12 = self.heat_foot
+    _mn13 = 3
+    cmds.push (ChairCommand.Heat HeatZone.Foot (if (_mn12 < _mn13) == true then _mn12 else _mn13))
+    if let Some(_ifb14) = self.airbags
+      mut air = _ifb14
+      cmds.push (ChairCommand.AirbagToggle AirbagZone.All false)
+      for _for15 in AirbagLevels.ZONES
+        mut zone = _for15.0
+        mut level = air.get zone
+        if level > 0
+          cmds.push (ChairCommand.AirbagToggle zone true)
+          cmds.push (ChairCommand.AirbagStrength zone level)
+    elif self.air_all == 0
+      cmds.push (ChairCommand.AirbagToggle AirbagZone.All false)
+    else
+      _mn16 = self.air_all
+      _mn17 = 5
+      cmds.push (ChairCommand.AirbagStrength AirbagZone.All (if (_mn16 < _mn17) == true then _mn16 else _mn17))
+    _mn18 = self.foot_rollers
+    _mn19 = 3
+    cmds.push (ChairCommand.FootRollers (if (_mn18 < _mn19) == true then _mn18 else _mn19))
+    _mn20 = self.calf_rollers
+    _mn21 = 3
+    cmds.push (ChairCommand.CalfRollers (if (_mn20 < _mn21) == true then _mn20 else _mn21))
+    cmds
+
+
+@derive(Debug, Eq, Json, FromJson)
+pub struct Routine
+  id: String
+  name: String
+  description: String
+  power_off_at_end: bool
+  steps: Array[RoutineStep]
+
+impl Routine
+  pub def total_secs self -> u32
+    (self.steps.map (fn (s:RoutineStep) = s.duration_secs)).sum
+
+
+@derive(Debug, Default, Eq, Json, FromJson)
+pub struct RoutineRunState
+  active: bool
+  paused: bool
+  routine_id: Option[String]
+  routine_name: Option[String]
+  step_index: u32
+  total_steps: u32
+  step_title: String
+  step_remaining_secs: u32
+  total_remaining_secs: u32
+
+impl RoutineRunState
+  pub def default -> RoutineRunState
+    RoutineRunState
+      active: false
+      paused: false
+      routine_id: None
+      routine_name: None
+      step_index: 0
+      total_steps: 0
+      step_title: ""
+      step_remaining_secs: 0
+      total_remaining_secs: 0
+  pub def default_val -> RoutineRunState = RoutineRunState.default
+
+def manual_step title:String mins:u32 upper_technique:MassageTechnique lower_technique:Option[LowerMechTechnique] focus_zone:FocusZone width:MassageWidth speed:u8 strength_4d:u8 zero_gravity:u8 heat_back:u8 heat_foot:u8 air_all:u8 foot_rollers:u8 calf_rollers:u8 -> RoutineStep
+  RoutineStep { title: title, duration_secs: mins * 60, mode: StepMode.Manual upper_technique lower_technique focus_zone width speed strength_4d, zero_gravity: zero_gravity, heat_back: heat_back, heat_foot: heat_foot, air_all: air_all, foot_rollers: foot_rollers, calf_rollers: calf_rollers, airbags: None, upper_range: None, lower_range: None, recline: None, lower_speed: None, upper_off: false }
+
+def auto_step title:String mins:u32 program_id:u8 zero_gravity:u8 heat_back:u8 heat_foot:u8 air_all:u8 foot_rollers:u8 calf_rollers:u8 -> RoutineStep
+  RoutineStep { title: title, duration_secs: mins * 60, mode: StepMode.Auto program_id, zero_gravity: zero_gravity, heat_back: heat_back, heat_foot: heat_foot, air_all: air_all, foot_rollers: foot_rollers, calf_rollers: calf_rollers, airbags: None, upper_range: None, lower_range: None, recline: None, lower_speed: None, upper_off: false }
+
+## Built-in 30-minute example routines:
+## - The 3 original reference routines (30 min each)
+## - 10 creative deep-tissue intense 30-minute routines with wide variation
+## across neck/shoulders, lower back/lumbar, Syner-D dual-mech, and recovery.
+pub def default_starter_routines -> Array[Routine]
+  [Routine { id: "neck-back-recovery", name: "Deep Neck & Back Recovery", description: "Warm up with gentle kneading, transition into focused Syner-D shiatsu, and finish with decompression.", power_off_at_end: false, steps: [manual_step "Warm-Up Full Back Knead" 8 MassageTechnique.Knead (Some LowerMechTechnique.Knead) FocusZone.Whole MassageWidth.Medium 2 2 1 2 1 2 1 1, manual_step "Deep 4D Shiatsu Focus" 15 MassageTechnique.Shiatsu4D (Some LowerMechTechnique.Sync) FocusZone.Partial MassageWidth.Narrow 3 4 2 3 2 3 2 2, auto_step "Gentle Cool-Down" 7 10 1 1 1 1 0 1] }, Routine { id: "post-workout-stretch", name: "Post-Workout Full Stretch", description: "Combines Extension stretch, Waist & Glutes mobility, and intense calf/foot reflexology.", power_off_at_end: false, steps: [auto_step "Full-Body Extension Stretch" 11 4 2 2 2 4 2 3, auto_step "Waist, Hips & Lower Body" 11 11 2 3 3 4 3 3, auto_step "Deep Vigor Finish" 8 6 1 2 2 3 2 2] }, Routine { id: "evening-wind-down", name: "Evening Wind-Down", description: "Slow rhythmic breathing program followed by Night mode with soothing warmth.", power_off_at_end: false, steps: [auto_step "Breathe & Decompress" 12 2 1 2 2 2 1 1, auto_step "Night Relaxation" 18 9 2 1 2 1 0 0] }, Routine { id: "neck-trap-crusher", name: "Neck & Trap Trigger-Point Crusher", description: "Heavy upper-back, traps, and cervical release with narrow max-4D shiatsu, intense sync work, and percussive trap knocking.", power_off_at_end: false, steps: [auto_step "Upper Back Heat Prep" 4 3 1 3 1 3 1 1, manual_step "Narrow 4D Shiatsu — Neck & Traps" 8 MassageTechnique.Shiatsu4D (Some LowerMechTechnique.Knead) FocusZone.Partial MassageWidth.Narrow 3 5 2 3 1 4 1 1, manual_step "High-Pressure Shoulder Blade Sync" 7 MassageTechnique.Sync (Some LowerMechTechnique.Sync) FocusZone.Partial MassageWidth.Medium 4 5 2 3 2 5 2 2, manual_step "Deep Percussive Trap Knock" 7 MassageTechnique.Knock (Some LowerMechTechnique.Knead) FocusZone.Point MassageWidth.Narrow 4 5 2 3 1 4 1 1, auto_step "Cervical Deep Flush & Release" 4 3 1 2 1 2 1 1] }, Routine { id: "lumbar-ironwork", name: "Lumbar & Lower Back Ironwork", description: "Relentless deep-tissue pressure targeting lumbar erectors, sacrum, hips, and glutes with full back heat and airbag anchoring.", power_off_at_end: false, steps: [auto_step "Heated Spinal Mobilization" 5 7 2 3 2 3 1 2, manual_step "Deep 4D Shiatsu — Lower Back" 9 MassageTechnique.Shiatsu4D (Some LowerMechTechnique.Sync) FocusZone.Partial MassageWidth.Narrow 3 5 2 3 2 4 2 2, auto_step "Heavy Waist, Hips & Glutes" 7 11 2 3 2 5 2 3, manual_step "Syner-D Knead & Knock — Sacrum" 6 MassageTechnique.KneadRub (Some LowerMechTechnique.Knock) FocusZone.Point MassageWidth.Medium 4 5 2 3 2 4 2 2, auto_step "Lumbar Decompression Finish" 3 4 1 2 1 3 1 2] }, Routine { id: "dual-zone-neck-lumbar", name: "Dual-Zone Assault: Neck + Lower Back", description: "Alternates maximum-depth 4D work between upper neck/shoulders and lower lumbar/glutes for total spine relief.", power_off_at_end: false, steps: [auto_step "Neck & Shoulder Deep Lock-In" 5 3 2 3 1 4 1 2, manual_step "Intense Upper Neck & Shoulders 4D" 7 MassageTechnique.Shiatsu4D (Some LowerMechTechnique.Knead) FocusZone.Partial MassageWidth.Narrow 4 5 2 3 2 4 2 2, auto_step "Deep Back & Spine Lock-In" 5 7 2 3 2 4 2 2, manual_step "Intense Lower Back & Lumbar 4D" 7 MassageTechnique.Tuina (Some LowerMechTechnique.Sync) FocusZone.Partial MassageWidth.Narrow 4 5 2 3 2 5 2 2, manual_step "Full-Spine Sync Hammer Finish" 6 MassageTechnique.Sync (Some LowerMechTechnique.Knock) FocusZone.Whole MassageWidth.Medium 5 5 2 3 2 4 2 2] }, Routine { id: "desk-warrior-rescue", name: "Desk-Warrior Tech-Neck & Lumbar Rescue", description: "Counteracts hours of sitting: base-of-skull shiatsu, chest-opening stretch, and deep hip/lumbar decompression.", power_off_at_end: false, steps: [auto_step "Neck & Shoulder Tension Opener" 5 3 1 3 1 3 1 1, manual_step "Narrow Scapula & Cervical Shiatsu" 7 MassageTechnique.Shiatsu (Some LowerMechTechnique.Knead) FocusZone.Point MassageWidth.Narrow 2 5 2 3 1 4 1 2, auto_step "Chest & Spine Extension Stretch" 6 4 2 3 2 5 2 2, manual_step "Wide-Track Glute & Lumbar Knead" 7 MassageTechnique.KneadReverse (Some LowerMechTechnique.Sync) FocusZone.Partial MassageWidth.Wide 3 5 2 3 2 5 2 2, auto_step "Waist & Glutes Mobility Flush" 5 11 1 2 2 3 2 2] }, Routine { id: "zerog-shiatsu-slowburn", name: "Zero-G 4D Shiatsu Slow Burn", description: "Deliberate, ultra-slow maximum-depth 4D acupressure in full Zero-G 2 so bodyweight maximizes roller penetration.", power_off_at_end: false, steps: [manual_step "Slow Heated Full-Track Knead" 5 MassageTechnique.Knead (Some LowerMechTechnique.Knead) FocusZone.Whole MassageWidth.Medium 2 4 2 3 2 3 1 1, manual_step "Ultra-Slow Deep 4D Trigger Hold" 8 MassageTechnique.Shiatsu4D (Some LowerMechTechnique.Knead) FocusZone.Point MassageWidth.Narrow 1 5 2 3 2 4 1 2, manual_step "Ultra-Slow Full-Spine 4D Shiatsu" 9 MassageTechnique.Shiatsu4D (Some LowerMechTechnique.Sync) FocusZone.Whole MassageWidth.Narrow 2 5 2 3 3 4 2 2, manual_step "Deep Partial Acupressure Hold" 8 MassageTechnique.Shiatsu (Some LowerMechTechnique.Sync) FocusZone.Partial MassageWidth.Medium 1 5 2 3 3 5 2 2] }, Routine { id: "synerd-percussive-flush", name: "Syner-D Percussive Rhythm & Flush", description: "High-tempo tapping, heavy knocking, and synchronized dual-mech percussion to break up dense muscle knots and fascia.", power_off_at_end: false, steps: [auto_step "Energizing Vigor Warm-Up" 4 6 1 2 1 3 2 2, manual_step "Rapid Dual-Mech Tapping Blitz" 7 MassageTechnique.TappingRhythm (Some LowerMechTechnique.Knock) FocusZone.Whole MassageWidth.Wide 5 4 1 2 2 4 2 2, manual_step "Heavy Partial-Zone Knocking" 7 MassageTechnique.Knock (Some LowerMechTechnique.Knead) FocusZone.Partial MassageWidth.Narrow 5 5 2 3 2 4 2 2, manual_step "Deep Synced Knead+Tap Full Back" 7 MassageTechnique.Sync (Some LowerMechTechnique.Sync) FocusZone.Whole MassageWidth.Medium 4 5 2 3 2 5 3 3, auto_step "Post-Workout Circulation Flush" 5 8 1 2 2 3 2 2] }, Routine { id: "athletic-leg-crusher", name: "Athletic Recovery & Leg Crusher", description: "Built for heavy training days: max airbag compression, intense calf/foot reflexology, and deep glute/lumbar recovery.", power_off_at_end: false, steps: [auto_step "Post-Workout Full Activation" 6 8 2 2 3 4 3 3, manual_step "Max Compression & Calf/Foot Drive" 8 MassageTechnique.Knead (Some LowerMechTechnique.Sync) FocusZone.Partial MassageWidth.Wide 4 5 2 3 3 5 3 3, auto_step "Deep Vigor Total-Body Drive" 8 6 2 3 3 5 3 3, auto_step "Waist, Glutes & Leg Stretch" 8 11 2 3 2 4 3 3] }, Routine { id: "spinal-traction-deep", name: "Heavy-Duty Spinal Traction & Stretch", description: "Pairs aggressive airbag-anchored full-body stretching with deep narrow paraspinal 4D roller tracking.", power_off_at_end: false, steps: [auto_step "Anchored Extension Stretch" 7 4 2 3 2 5 2 3, manual_step "Narrow Paraspinal 4D Shiatsu" 8 MassageTechnique.Shiatsu4D (Some LowerMechTechnique.Sync) FocusZone.Whole MassageWidth.Narrow 3 5 2 3 2 4 2 2, auto_step "Deep Back & Spine Decompression" 8 7 2 3 2 5 2 2, manual_step "Wide-Track Sync & Final Unwind" 7 MassageTechnique.Sync (Some LowerMechTechnique.Knead) FocusZone.Whole MassageWidth.Wide 3 5 1 2 2 4 2 2] }, Routine { id: "hot-stone-deep-melt", name: "Hot-Stone Deep Tissue Melt", description: "Maximum back and foot heat throughout, progressively ramping from wide warm kneading to max-4D shiatsu and deep vigor.", power_off_at_end: false, steps: [manual_step "Thermal Saturation — Wide Knead" 6 MassageTechnique.Knead (Some LowerMechTechnique.Knead) FocusZone.Whole MassageWidth.Wide 2 3 2 3 3 3 1 1, manual_step "Hot Deep 4D — Narrow Focus" 8 MassageTechnique.Shiatsu4D (Some LowerMechTechnique.Knead) FocusZone.Partial MassageWidth.Narrow 2 5 2 3 3 4 2 2, manual_step "Hot Deep Tuina — Medium Track" 8 MassageTechnique.Tuina (Some LowerMechTechnique.Sync) FocusZone.Whole MassageWidth.Medium 2 5 2 3 3 5 2 2, auto_step "Heated Vigor Full-Body Integration" 8 6 2 3 3 4 2 2] }, Routine { id: "synerd-contrast-wave", name: "Syner-D Contrast Wave (Fast / Slow)", description: "Alternates brisk wide-track flushing waves with slow max-depth 4D pressure so muscles stay responsive across the full 30 minutes.", power_off_at_end: false, steps: [manual_step "Brisk Wide-Track Sync Flush" 5 MassageTechnique.Sync (Some LowerMechTechnique.Sync) FocusZone.Whole MassageWidth.Wide 5 4 1 2 2 4 2 2, manual_step "Slow Max-4D Trigger Shiatsu" 6 MassageTechnique.Shiatsu4D (Some LowerMechTechnique.Knead) FocusZone.Point MassageWidth.Narrow 2 5 2 3 2 4 2 2, manual_step "Fast Percussive Full-Back Knock" 5 MassageTechnique.Knock (Some LowerMechTechnique.Knock) FocusZone.Whole MassageWidth.Medium 5 4 1 3 2 3 2 2, manual_step "Slow Max-4D Partial Shiatsu" 6 MassageTechnique.Shiatsu4D (Some LowerMechTechnique.Sync) FocusZone.Partial MassageWidth.Narrow 2 5 2 3 2 5 2 2, auto_step "Deep Extension Reset" 4 4 2 3 2 5 2 3, auto_step "High-Energy Vigor Finale" 4 6 1 2 2 4 2 2] }, Routine { id: "glute-hammer-intense", name: "Glute & Hip Hammer (Max Lower-Mech)", description: "All-out 30-minute glute, piriformis, and hip assault in Zero-G 2 using max lower-mech 4D shiatsu, heavy knocking, wide kneading, and max hip airbag compression.", power_off_at_end: false, steps: [auto_step "Heated Hip & Glute Opener" 5 11 2 3 2 4 2 2, manual_step "Max-4D Glute & Piriformis Shiatsu" 7 MassageTechnique.Shiatsu4D (Some LowerMechTechnique.Sync) FocusZone.Partial MassageWidth.Narrow 3 5 2 3 2 5 2 3, manual_step "Heavy Lower-Mech Glute Knocking" 6 MassageTechnique.Knock (Some LowerMechTechnique.Knock) FocusZone.Point MassageWidth.Medium 5 5 2 3 2 5 2 3, manual_step "Wide-Track Crushing Glute Knead" 7 MassageTechnique.Sync (Some LowerMechTechnique.Knead) FocusZone.Partial MassageWidth.Wide 4 5 2 3 2 5 3 3, auto_step "Waist, Hips & Glutes Power Finish" 5 11 2 3 2 5 2 3] }]
+
+## Returns true if `id` belongs to one of the immutable built-in starter routines.
+pub def is_builtin_routine_id id:String -> bool
+  default_starter_routines.any (fn (r:Routine) = r.id == id)
+
+## Always keeps all built-in starter routines intact and pristine at the top,
+## followed by any user-created or cloned custom routines.
+pub def ensure_builtin_routines saved:Array[Routine] -> Array[Routine]
+  mut out = default_starter_routines
+  for r in saved
+    if not (is_builtin_routine_id r.id)
+      out.push r
+  out
+
+## Creates a customizable routine template seeded from one of the chair's 12 built-in Auto Programs.
+pub def routine_from_auto_program program_id:u8 -> Option[Routine]
+  mut prog = (ULTRA_IMPERIAL_AUTO_PROGRAMS.find (fn (p) = p.id == program_id))?
+  mut duration_secs = if (prog.id == 199) == true then 480 else 1800
+  Some (Routine { id: "auto-${prog.id}-copy", name: "${prog.name} (Custom)", description: "${prog.subtitle}", power_off_at_end: false, steps: [RoutineStep { title: "${prog.name}", duration_secs: duration_secs, mode: StepMode.Auto prog.id, zero_gravity: 1, heat_back: 2, heat_foot: 1, air_all: 3, foot_rollers: 2, calf_rollers: 2, airbags: None, upper_range: None, lower_range: None, recline: None, lower_speed: None, upper_off: false }] })
+
+## Proportionally scales all stage durations (in whole minutes, >= 1 min per stage)
+## so their sum equals `target_total_mins` (clamped up to `steps.len()` if smaller).
+## Uses iterative floor-clamping + Largest Remainder (Hamilton) apportionment for exact totals.
+pub def scale_step_durations_to_minutes inout steps:Array[RoutineStep] target_total_mins:u32 -> ()
+  mut n = steps.length
+  if n == 0
+    return ()
+  _mx22 = trunc_u32 n
+  mut target = if (target_total_mins > _mx22) == true then target_total_mins else _mx22
+  _call25 = steps.map fn (s:RoutineStep)
+    _mx23 = s.duration_secs
+    _mx24 = 60
+    trunc_u64 (if (_mx23 > _mx24) == true then _mx23 else _mx24)
+  mut weights: Array[u64] = _call25
+  mut locked = [false; n]
+  mut mins = [0; n]
+  mut remaining = target
+  while true
+    mut free_weight: u64 = ((weights.enumerate.filter (fn (_cp0) = not locked[_cp0.0])).map (fn (_cp0) = _cp0.1)).sum
+    if free_weight == 0
+      break
+    mut clamped_any = false
+    for i in 0..n
+      if not locked[i]
+        mut exact = (((trunc_i64 remaining) as f64) * ((trunc_i64 weights[i]) as f64)) / ((trunc_i64 free_weight) as f64)
+        if exact < 1.0
+          locked[i] = true
+          mins[i] = 1
+          _ss26 = 1
+          remaining = if (remaining > _ss26) == true then (remaining - _ss26) else 0
+          clamped_any = true
+    if (clamped_any and true)
+      continue
+    mut remainders: Array[(i64, f64)] = []
+    mut assigned = 0
+    for i in 0..n
+      if not locked[i]
+        mut exact = (((trunc_i64 remaining) as f64) * ((trunc_i64 weights[i]) as f64)) / ((trunc_i64 free_weight) as f64)
+        _mx27 = trunc_u32 (math_floor exact)
+        _mx28 = 1
+        mut base = if (_mx27 > _mx28) == true then _mx27 else _mx28
+        mins[i] = base
+        assigned += base
+        remainders.push (i, exact - ((trunc_i64 base) as f64))
+    mut leftover = if (remaining > assigned) == true then (remaining - assigned) else 0
+    remainders.sort_by fn (a, b)
+      _ord29 = (Some (if (b.1 < a.1) == true then -1 else (if (b.1 > a.1) == true then 1 else 0))) ?? 0
+      _tv30 = if (_ord29 != 0) == true then _ord29 else (if (a.0 < b.0) == true then -1 else (if (a.0 > b.0) == true then 1 else 0))
+      _tv30
+    for _for31 in remainders
+      mut idx = _for31.0
+      if leftover == 0
+        break
+      mins[idx] += 1
+      leftover -= 1
+    break
+  mut si: i64 = 0
+  while si < steps.length and si < mins.length
+    mut step = steps[si]
+    mut m = mins[si]
+    _mx33 = 1
+    step.duration_secs = (if (m > _mx33) == true then m else _mx33) * 60
+    steps[si] = step
+    si += 1
+
+@test
+def test_all_builtin_routines_are_30_minutes_and_unique -> ()
+  mut starters = default_starter_routines
+  assert_eq starters.length 14
+  mut ids = Set {}
+  for r in starters
+    assert (ids.insert r.id)
+    assert_eq r.total_secs (30 * 60)
+    assert (not r.steps.is_empty)
+
+test "all_builtin_routines_are_30_minutes_and_unique"
+  test_all_builtin_routines_are_30_minutes_and_unique
+
+@test
+def test_builtin_routines_are_protected_and_preserved -> ()
+  assert (is_builtin_routine_id "neck-back-recovery")
+  assert (is_builtin_routine_id "post-workout-stretch")
+  assert (is_builtin_routine_id "evening-wind-down")
+  assert (is_builtin_routine_id "neck-trap-crusher")
+  assert (is_builtin_routine_id "lumbar-ironwork")
+  assert (not (is_builtin_routine_id "neck-back-recovery-copy-1"))
+  mut tampered_builtin = default_starter_routines.remove 0
+  tampered_builtin.name = "Corrupted"
+  mut custom = tampered_builtin
+  custom.id = "neck-back-recovery-copy-1"
+  custom.name = "My Custom Clone"
+  mut merged = ensure_builtin_routines [tampered_builtin, custom]
+  assert_eq merged.length 15
+  assert_eq merged[0].name "Deep Neck & Back Recovery"
+  assert_eq merged[14].id "neck-back-recovery-copy-1"
+  assert_eq merged[14].name "My Custom Clone"
+
+test "builtin_routines_are_protected_and_preserved"
+  test_builtin_routines_are_protected_and_preserved
+
+@test
+def test_auto_program_template_builds_valid_routine -> ()
+  mut r = (routine_from_auto_program 4).expect "Extension auto program"
+  assert (not (is_builtin_routine_id r.id))
+  assert_eq r.steps.length 1
+  assert_eq r.total_secs (30 * 60)
+  assert_eq r.steps[0].mode (StepMode.Auto 4)
+
+test "auto_program_template_builds_valid_routine"
+  test_auto_program_template_builds_valid_routine
+
+@test
+def test_proportional_scaling_hits_exact_window -> ()
+  mut r = default_starter_routines.remove 0
+  scale_step_durations_to_minutes r.steps 20
+  mut mins: Array[u32] = r.steps.map (fn (s) = s.duration_secs / 60)
+  assert_eq mins [5, 10, 5]
+  assert_eq r.total_secs (20 * 60)
+  mut two = default_starter_routines.remove 2
+  two.steps[0].duration_secs = 60
+  two.steps[1].duration_secs = 180
+  scale_step_durations_to_minutes two.steps 20
+  mut mins2: Array[u32] = two.steps.map (fn (s) = s.duration_secs / 60)
+  assert_eq mins2 [5, 15]
+  two.steps[0].duration_secs = 60
+  two.steps[1].duration_secs = 6000
+  scale_step_durations_to_minutes two.steps 5
+  mut mins3: Array[u32] = two.steps.map (fn (s) = s.duration_secs / 60)
+  assert_eq mins3 [1, 4]
+  scale_step_durations_to_minutes r.steps 1
+  mut mins4: Array[u32] = r.steps.map (fn (s) = s.duration_secs / 60)
+  assert_eq mins4 [1, 1, 1]
+
+test "proportional_scaling_hits_exact_window"
+  test_proportional_scaling_hits_exact_window
+
+def _test_blank_step n:u32 -> RoutineStep
+  RoutineStep { title: "Stage $n", duration_secs: 240, mode: StepMode.Manual MassageTechnique.Knead (Some LowerMechTechnique.Knead) FocusZone.Whole MassageWidth.Medium 3 3, zero_gravity: 1, heat_back: 2, heat_foot: 1, air_all: 3, foot_rollers: 2, calf_rollers: 2, airbags: None, upper_range: None, lower_range: None, recline: None, lower_speed: None, upper_off: false }
+
+@test
+def test_a_stage_without_airbags_switches_the_zones_off -> ()
+  mut step = _test_blank_step 1
+  step.air_all = 0
+  mut codes: Array[u16] = step.to_commands.filter_map (fn (c) = c.to_key_code)
+  assert (codes.contains 0x250F)
+  assert (not (codes.contains 0x251D))
+  step.air_all = 3
+  mut codes: Array[u16] = step.to_commands.filter_map (fn (c) = c.to_key_code)
+  assert ((codes.contains 0x2512) and (not (codes.contains 0x250F)))
+
+test "a_stage_without_airbags_switches_the_zones_off"
+  test_a_stage_without_airbags_switches_the_zones_off
+
+@test
+def test_an_upper_mech_that_rests_gets_no_technique_and_no_steering -> ()
+  mut step = _test_blank_step 1
+  step.upper_off = true
+  step.upper_range = Some (TrackRange.new 100 104)
+  _call36 = step.to_commands.any fn (c)
+    mut _mr34: Option[bool] = Some false
+    mut _mm35 = false
+    if not _mm35
+      match c
+        ChairCommand.UpperTechnique(_) ->
+          _mm35 = true
+          _mr34 = Some (true)
+        _ -> ()
+    _mr34 ?? false
+  assert (not _call36)
+  _call39 = step.to_commands.any fn (c)
+    mut _mr37: Option[bool] = Some false
+    mut _mm38 = false
+    if not _mm38
+      match c
+        ChairCommand.LowerTechnique(_) ->
+          _mm38 = true
+          _mr37 = Some (true)
+        _ -> ()
+    _mr37 ?? false
+  assert _call39
+
+test "an_upper_mech_that_rests_gets_no_technique_and_no_steering"
+  test_an_upper_mech_that_rests_gets_no_technique_and_no_steering
+
+@test
+def test_per_zone_airbags_clear_then_add_each_zone -> ()
+  mut step = (routine_from_auto_program 3).unwrap.steps[0]
+  step.airbags = Some (AirbagLevels { shoulder: 5, back: 0, hips: 2, calf_leg: 0, foot: 0 })
+  _call42 = step.to_commands.filter fn (c)
+    mut _mr40: Option[bool] = Some false
+    mut _mm41 = false
+    if not _mm41
+      match c
+        ChairCommand.AirbagToggle(_, _) ->
+          _mm41 = true
+          _mr40 = Some (true)
+        _ -> ()
+    if not _mm41
+      match c
+        ChairCommand.AirbagStrength(_, _) ->
+          _mm41 = true
+          _mr40 = Some (true)
+        _ -> ()
+    _mr40 ?? false
+  mut air: Array[ChairCommand] = _call42
+  assert_eq air [ChairCommand.AirbagToggle AirbagZone.All false, ChairCommand.AirbagToggle AirbagZone.Shoulder true, ChairCommand.AirbagStrength AirbagZone.Shoulder 5, ChairCommand.AirbagToggle AirbagZone.Hips true, ChairCommand.AirbagStrength AirbagZone.Hips 2]
+  assert_eq step.airbags.unwrap.summary "Shoulder/Arm 5 · Hips 2"
+
+test "per_zone_airbags_clear_then_add_each_zone"
+  test_per_zone_airbags_clear_then_add_each_zone
+

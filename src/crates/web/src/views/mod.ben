@@ -1,0 +1,6 @@
+## Views barrel module
+import auto
+import device
+import home
+import manual
+import routines

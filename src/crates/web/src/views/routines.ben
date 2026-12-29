@@ -1,0 +1,543 @@
+## BenUI RoutinesView matching `crates/web/src/views/routines.rs` 1:1 (List, Viewer, and full interactive Step Editor).
+import imperial_protocol
+import ui
+import views.home as home
+from imperial_protocol import (
+  AirbagLevels, AirbagZone, AppSnapshot, FocusZone, LowerMechTechnique,
+  MassageTechnique, MassageWidth, ReclinePose, Routine, RoutineStep, StepMode,
+  ULTRA_IMPERIAL_AUTO_PROGRAMS, auto_program_display_name, is_builtin_routine_id
+)
+
+def _tech_label t:MassageTechnique -> String
+  match t
+    MassageTechnique.Knead -> "Knead"
+    MassageTechnique.Tap -> "Tap"
+    MassageTechnique.Knock -> "Knock"
+    MassageTechnique.Shiatsu -> "Shiatsu"
+    MassageTechnique.Sync -> "Sync"
+    MassageTechnique.Shiatsu4D -> "4D Shiatsu"
+    MassageTechnique.KneadReverse -> "Rev. Knead"
+    MassageTechnique.KneadRub -> "Knead & Rub"
+    MassageTechnique.TappingRhythm -> "Rhythm Tap"
+    MassageTechnique.TappingVariable -> "Var. Tap"
+    MassageTechnique.Tuina -> "Tuina"
+    MassageTechnique.BoneRelax -> "Bone Relax"
+
+def _lower_tech_label lt:Option[LowerMechTechnique] -> String
+  match lt
+    Some(t) ->
+      match t
+        LowerMechTechnique.Knead -> "Knead"
+        LowerMechTechnique.Tap -> "Tap"
+        LowerMechTechnique.Knock -> "Knock"
+        LowerMechTechnique.Sync -> "Sync"
+    None -> "Off"
+
+def _zone_label z:FocusZone -> String
+  match z
+    FocusZone.Whole -> "Whole Track"
+    FocusZone.Partial -> "Partial Zone"
+    FocusZone.Point -> "Point Focus"
+
+def _width_label w:MassageWidth -> String
+  match w
+    MassageWidth.Narrow -> "Narrow"
+    MassageWidth.Medium -> "Medium"
+    MassageWidth.Wide -> "Wide"
+
+def _build_viewer r:Routine -> ui.El
+  is_b = is_builtin_routine_id r.id
+  total = r.total_secs ()
+  mut step_cards: Array[ui.El] = []
+  mut idx: i64 = 0
+  while idx < r.steps.length
+    s = r.steps[idx]
+    mins = ((s.duration_secs as i64) + 59) / 60
+    mut mode_fields: Array[ui.El] = []
+    match s.mode
+      StepMode.Auto(pid) ->
+        mode_fields.push (ui.Column spacing=2 fill_w=true children=[
+          ui.Text "Mode" size=11 font_family="Inter" font_weight=600 fg=(home.c_muted ()),
+          ui.Text "Chair Auto Program" size=13 font_family="Inter" font_weight=600 fg=(home.c_text ())
+        ])
+        mode_fields.push (ui.Column spacing=2 fill_w=true children=[
+          ui.Text "Program" size=11 font_family="Inter" font_weight=600 fg=(home.c_muted ()),
+          ui.Text "${auto_program_display_name pid} (#${pid})" size=13 font_family="Inter" font_weight=600 fg=(home.c_text ())
+        ])
+      StepMode.Manual(ut, lt, fz, w, sp, s4d) ->
+        up_lbl = if s.upper_off then "Off (rests)" else (_tech_label ut)
+        mut sp_lbl = "Speed ${sp}/5 · 4D ${s4d}/5"
+        if lt.is_some
+          if let Some(lsp) = s.lower_speed
+            if lsp != sp
+              sp_lbl = "Speed ${sp}/5 (lower ${lsp}/5) · 4D ${s4d}/5"
+        mode_fields.push (ui.Column spacing=2 fill_w=true children=[
+          ui.Text "Mode" size=11 font_family="Inter" font_weight=600 fg=(home.c_muted ()),
+          ui.Text "Manual Syner-D" size=13 font_family="Inter" font_weight=600 fg=(home.c_text ())
+        ])
+        mode_fields.push (ui.Column spacing=2 fill_w=true children=[
+          ui.Text "Upper Mech" size=11 font_family="Inter" font_weight=600 fg=(home.c_muted ()),
+          ui.Text up_lbl size=13 font_family="Inter" font_weight=600 fg=(home.c_text ())
+        ])
+        mode_fields.push (ui.Column spacing=2 fill_w=true children=[
+          ui.Text "Lower Mech" size=11 font_family="Inter" font_weight=600 fg=(home.c_muted ()),
+          ui.Text (_lower_tech_label lt) size=13 font_family="Inter" font_weight=600 fg=(home.c_text ())
+        ])
+        mode_fields.push (ui.Column spacing=2 fill_w=true children=[
+          ui.Text "Focus Zone" size=11 font_family="Inter" font_weight=600 fg=(home.c_muted ()),
+          ui.Text (_zone_label fz) size=13 font_family="Inter" font_weight=600 fg=(home.c_text ())
+        ])
+        mode_fields.push (ui.Column spacing=2 fill_w=true children=[
+          ui.Text "Width" size=11 font_family="Inter" font_weight=600 fg=(home.c_muted ()),
+          ui.Text (_width_label w) size=13 font_family="Inter" font_weight=600 fg=(home.c_text ())
+        ])
+        mode_fields.push (ui.Column spacing=2 fill_w=true children=[
+          ui.Text "Speed / 4D Depth" size=11 font_family="Inter" font_weight=600 fg=(home.c_muted ()),
+          ui.Text sp_lbl size=13 font_family="Inter" font_weight=600 fg=(home.c_text ())
+        ])
+
+    mut air_lbl = "Airbags ${s.air_all}/5"
+    if let Some(ab) = s.airbags
+      air_lbl = "Airbags: ${ab.summary ()}"
+    mut badges: Array[ui.El] = [
+      home.badge_el "Zero-G ${s.zero_gravity}",
+      home.badge_el "Back Heat ${s.heat_back}/3",
+      home.badge_el "Foot Heat ${s.heat_foot}/3",
+      home.badge_el air_lbl
+    ]
+    if let Some(ur) = s.upper_range
+      up_p = ur.upper_pct ()
+      badges.push (home.badge_el "Upper ${up_p.0}–${up_p.1}%" bg=(ui.rgba 45 212 191 41) fg=(home.c_teal_fg ()))
+    if let Some(lr) = s.lower_range
+      lo_p = lr.lower_pct ()
+      badges.push (home.badge_el "Lower ${lo_p.0}–${lo_p.1}%" bg=(ui.rgba 45 212 191 41) fg=(home.c_teal_fg ()))
+    if let Some(rp) = s.recline
+      rc_p = rp.pct ()
+      badges.push (home.badge_el "Recline: back ${rc_p.0}% · legs ${rc_p.1}%" bg=(ui.rgba 45 212 191 41) fg=(home.c_teal_fg ()))
+    badges.push (home.badge_el "Foot Rollers ${s.foot_rollers}/3")
+    badges.push (home.badge_el "Calf Rollers ${s.calf_rollers}/3")
+
+    mut badge_rows: Array[ui.El] = []
+    mut b_row: Array[ui.El] = []
+    for bd in badges
+      if b_row.length >= 4
+        badge_rows.push (ui.Row spacing=6 fill_w=true children=b_row)
+        b_row = []
+      b_row.push bd
+    if not b_row.is_empty
+      badge_rows.push (ui.Row spacing=6 fill_w=true children=b_row)
+
+    step_cards.push (ui.Rectangle radius=12 bg=(ui.rgba 10 16 29 166) has_border=true border=(home.c_border ()) pad=12 fill_w=true children=[
+      ui.Column spacing=8 anchors_fill="parent" children=[
+        ui.Row spacing=8 fill_w=true align_v="center" children=[
+          ui.Text "Stage ${idx + 1}: ${s.title}" size=14 font_family="Inter" font_weight=700 fg=(home.c_text ()) flex=1 fill_w=true,
+          home.badge_el "${mins} min" bg=(ui.rgba 45 212 191 41) fg=(home.c_teal_fg ())
+        ],
+        ui.Grid cols=3 col_spacing=10 row_spacing=8 fill_w=true children=mode_fields,
+        ui.Column spacing=6 fill_w=true children=badge_rows
+      ]
+    ])
+    idx += 1
+
+  mut body: Array[ui.El] = [
+    ui.Row spacing=8 fill_w=true align_v="center" children=[
+      home.action_btn_el "Back" icon="arrow-left-symbolic|go-previous" action="rou:back" height=36 flex=0 fill_w=false,
+      ui.Column spacing=2 flex=1 fill_w=true children=[
+        ui.Row spacing=8 align_v="center" children=[
+          ui.Text r.name size=16 font_family="Inter" font_weight=700 fg=(home.c_text ()),
+          home.badge_el (if is_b then "Built-in · Read-Only" else "Custom") bg=(home.c_accent_soft ()) fg=(home.c_accent ()),
+          home.badge_el (home.format_mmss total) bg=(ui.rgba 45 212 191 41) fg=(home.c_teal_fg ())
+        ],
+        ui.Text r.description size=13 font_family="Inter" fg=(home.c_muted ()) wrap=true
+      ],
+      home.action_btn_el "Run Routine" variant="primary" action="rou:run:${r.id}" height=36 flex=0 fill_w=false,
+      home.action_btn_el (if is_b then "Clone & Edit" else "Edit") variant=(if is_b then "teal" else "") action=(if is_b then "rou:clone:${r.id}" else "rou:edit:${r.id}") height=36 flex=0 fill_w=false
+    ]
+  ]
+  if is_b
+    body.push (ui.Rectangle radius=12 bg=(home.c_accent_soft ()) has_border=true border=(home.c_accent_border ()) pad=10 fill_w=true children=[
+      ui.Text "This is a protected built-in routine (read-only). Click \"Clone & Edit\" to make your own customizable copy." size=13 font_family="Inter" fg=(ui.rgb 186 230 253) wrap=true anchors_fill="parent"
+    ])
+  end_beh = if r.power_off_at_end then "Power off & return upright" else "Stay reclined in standby"
+  body.push (ui.Text "${r.steps.length} stages · ${home.format_mmss total} total · End behavior: ${end_beh}" size=12 font_family="Inter" fg=(home.c_muted ()))
+  for sc in step_cards
+    body.push sc
+
+  ui.Rectangle radius=16 bg=(home.c_card ()) has_border=true border=(home.c_border ()) pad=16 fill_w=true children=[
+    ui.Column spacing=12 anchors_fill="parent" children=body
+  ]
+
+def _build_editor r:Routine is_new:bool focused_field:String -> ui.El
+  total_mins = ((r.total_secs () as i64) + 59) / 60
+  mut stage_cards: Array[ui.El] = []
+  mut idx: i64 = 0
+  while idx < r.steps.length
+    s = r.steps[idx]
+    mins = (s.duration_secs as i64) / 60
+    dur_mins = if mins < 1 then 1 else mins
+    mut is_auto = false
+    mut auto_pid: i64 = 1
+    mut ut = MassageTechnique.Knead
+    mut lt: Option[LowerMechTechnique] = Some LowerMechTechnique.Knead
+    mut fz = FocusZone.Whole
+    mut wd = MassageWidth.Medium
+    mut sp: i64 = 3
+    mut s4d: i64 = 3
+    match s.mode
+      StepMode.Auto(pid) ->
+        is_auto = true
+        auto_pid = pid as i64
+      StepMode.Manual(u0, l0, f0, w0, sp0, d0) ->
+        ut = u0
+        lt = l0
+        fz = f0
+        wd = w0
+        sp = sp0 as i64
+        s4d = d0 as i64
+
+    mut mode_controls: Array[ui.El] = []
+    if is_auto
+      mut prog_btns: Array[ui.El] = []
+      for p in ULTRA_IMPERIAL_AUTO_PROGRAMS
+        prog_btns.push (home.action_btn_el p.name active=(auto_pid == (p.id as i64)) action="rou:ed:autoprog:${idx}:${p.id}" height=32)
+      mode_controls.push (ui.Text "Auto Program (${auto_program_display_name (trunc_u8 auto_pid)})" size=12 font_family="Inter" font_weight=600 fg=(home.c_muted ()))
+      mode_controls.push (ui.Grid cols=4 col_spacing=6 row_spacing=6 fill_w=true children=prog_btns)
+    else
+      mode_controls.push (ui.Text "Upper Technique" size=12 font_family="Inter" font_weight=600 fg=(home.c_muted ()))
+      mode_controls.push (ui.Grid cols=4 col_spacing=6 row_spacing=6 fill_w=true children=[
+        home.action_btn_el "Off" active=s.upper_off action="rou:ed:utech:${idx}:off" height=32,
+        home.action_btn_el "Knead" active=((not s.upper_off) and ut == MassageTechnique.Knead) action="rou:ed:utech:${idx}:knead" height=32,
+        home.action_btn_el "Tap" active=((not s.upper_off) and ut == MassageTechnique.Tap) action="rou:ed:utech:${idx}:tap" height=32,
+        home.action_btn_el "Knock" active=((not s.upper_off) and ut == MassageTechnique.Knock) action="rou:ed:utech:${idx}:knock" height=32,
+        home.action_btn_el "Shiatsu" active=((not s.upper_off) and ut == MassageTechnique.Shiatsu) action="rou:ed:utech:${idx}:shiatsu" height=32,
+        home.action_btn_el "Sync" active=((not s.upper_off) and ut == MassageTechnique.Sync) action="rou:ed:utech:${idx}:sync" height=32,
+        home.action_btn_el "4D Shiatsu" active=((not s.upper_off) and ut == MassageTechnique.Shiatsu4D) action="rou:ed:utech:${idx}:shiatsu_4d" height=32,
+        home.action_btn_el "Tuina" active=((not s.upper_off) and ut == MassageTechnique.Tuina) action="rou:ed:utech:${idx}:tuina" height=32
+      ])
+      mode_controls.push (ui.Text "Lower Technique" size=12 font_family="Inter" font_weight=600 fg=(home.c_muted ()))
+      mode_controls.push (ui.Row spacing=6 fill_w=true children=[
+        home.seg_btn_el "Off" (lt.is_none) "rou:ed:ltech:${idx}:off",
+        home.seg_btn_el "Knead" (lt == (Some LowerMechTechnique.Knead)) "rou:ed:ltech:${idx}:knead",
+        home.seg_btn_el "Tap" (lt == (Some LowerMechTechnique.Tap)) "rou:ed:ltech:${idx}:tap",
+        home.seg_btn_el "Knock" (lt == (Some LowerMechTechnique.Knock)) "rou:ed:ltech:${idx}:knock",
+        home.seg_btn_el "Sync" (lt == (Some LowerMechTechnique.Sync)) "rou:ed:ltech:${idx}:sync"
+      ])
+      mode_controls.push (ui.Row spacing=10 fill_w=true children=[
+        ui.Column spacing=4 flex=1 fill_w=true children=[
+          ui.Text "Focus Zone" size=12 font_family="Inter" font_weight=600 fg=(home.c_muted ()),
+          ui.Row spacing=5 fill_w=true children=[
+            home.seg_btn_el "Whole" (fz == FocusZone.Whole) "rou:ed:fz:${idx}:whole",
+            home.seg_btn_el "Partial" (fz == FocusZone.Partial) "rou:ed:fz:${idx}:partial",
+            home.seg_btn_el "Point" (fz == FocusZone.Point) "rou:ed:fz:${idx}:point"
+          ]
+        ],
+        ui.Column spacing=4 flex=1 fill_w=true children=[
+          ui.Text "Width" size=12 font_family="Inter" font_weight=600 fg=(home.c_muted ()),
+          ui.Row spacing=5 fill_w=true children=[
+            home.seg_btn_el "Narrow" (wd == MassageWidth.Narrow) "rou:ed:width:${idx}:narrow",
+            home.seg_btn_el "Medium" (wd == MassageWidth.Medium) "rou:ed:width:${idx}:medium",
+            home.seg_btn_el "Wide" (wd == MassageWidth.Wide) "rou:ed:width:${idx}:wide"
+          ]
+        ]
+      ])
+      mode_controls.push (ui.Row spacing=10 fill_w=true children=[
+        ui.Column spacing=4 flex=1 fill_w=true children=[
+          ui.Text "Speed (${sp}/5)" size=12 font_family="Inter" font_weight=600 fg=(home.c_muted ()),
+          ui.Row spacing=5 fill_w=true children=[
+            home.seg_btn_el "1" (sp == 1) "rou:ed:speed:${idx}:1",
+            home.seg_btn_el "2" (sp == 2) "rou:ed:speed:${idx}:2",
+            home.seg_btn_el "3" (sp == 3) "rou:ed:speed:${idx}:3",
+            home.seg_btn_el "4" (sp == 4) "rou:ed:speed:${idx}:4",
+            home.seg_btn_el "5" (sp == 5) "rou:ed:speed:${idx}:5"
+          ]
+        ],
+        ui.Column spacing=4 flex=1 fill_w=true children=[
+          ui.Text "4D Depth (${s4d}/5)" size=12 font_family="Inter" font_weight=600 fg=(home.c_muted ()),
+          ui.Row spacing=5 fill_w=true children=[
+            home.seg_btn_el "0" (s4d == 0) "rou:ed:4d:${idx}:0",
+            home.seg_btn_el "1" (s4d == 1) "rou:ed:4d:${idx}:1",
+            home.seg_btn_el "2" (s4d == 2) "rou:ed:4d:${idx}:2",
+            home.seg_btn_el "3" (s4d == 3) "rou:ed:4d:${idx}:3",
+            home.seg_btn_el "4" (s4d == 4) "rou:ed:4d:${idx}:4",
+            home.seg_btn_el "5" (s4d == 5) "rou:ed:4d:${idx}:5"
+          ]
+        ]
+      ])
+
+    ## Recline pose section
+    has_recline = s.recline.is_some
+    mut recline_els: Array[ui.El] = [
+      ui.Row spacing=6 fill_w=true align_v="center" children=[
+        ui.Text "Recline Posture" size=12 font_family="Inter" font_weight=600 fg=(home.c_muted ()) flex=1 fill_w=true,
+        home.seg_btn_el "Zero-G Preset" (not has_recline) "rou:ed:rec_mode:${idx}:preset",
+        home.seg_btn_el "Hold a Pose" has_recline "rou:ed:rec_mode:${idx}:pose"
+      ]
+    ]
+    if let Some(rp) = s.recline
+      pp = rp.pct ()
+      recline_els.push (ui.Row spacing=8 fill_w=true align_v="center" children=[
+        ui.Text "Backrest ${pp.0}%" size=12 font_family="Inter" font_weight=600 fg=(home.c_text ()),
+        home.action_btn_el "-10%" action="rou:ed:rec_back:${idx}:-10" height=30 flex=0 fill_w=false,
+        home.action_btn_el "+10%" action="rou:ed:rec_back:${idx}:10" height=30 flex=0 fill_w=false,
+        ui.Spacer flex=1,
+        ui.Text "Legrest ${pp.1}%" size=12 font_family="Inter" font_weight=600 fg=(home.c_text ()),
+        home.action_btn_el "-10%" action="rou:ed:rec_leg:${idx}:-10" height=30 flex=0 fill_w=false,
+        home.action_btn_el "+10%" action="rou:ed:rec_leg:${idx}:10" height=30 flex=0 fill_w=false
+      ])
+    else
+      zg = s.zero_gravity as i64
+      recline_els.push (ui.Row spacing=6 fill_w=true children=[
+        home.seg_btn_el "ZG 0 (Upright)" (zg == 0) "rou:ed:zg:${idx}:0",
+        home.seg_btn_el "ZG 1" (zg == 1) "rou:ed:zg:${idx}:1",
+        home.seg_btn_el "ZG 2" (zg == 2) "rou:ed:zg:${idx}:2"
+      ])
+
+    ## Airbags section (All vs Per-zone)
+    has_pz = s.airbags.is_some
+    mut air_els: Array[ui.El] = [
+      ui.Row spacing=6 fill_w=true align_v="center" children=[
+        ui.Text "Airbags" size=12 font_family="Inter" font_weight=600 fg=(home.c_muted ()) flex=1 fill_w=true,
+        home.seg_btn_el "All Zones" (not has_pz) "rou:ed:air_mode:${idx}:all",
+        home.seg_btn_el "Per Zone" has_pz "rou:ed:air_mode:${idx}:zones"
+      ]
+    ]
+    if let Some(ab) = s.airbags
+      zlist = [("Shoulder/Arm", "shoulder", ab.shoulder as i64), ("Back", "back", ab.back as i64), ("Hips", "hips", ab.hips as i64), ("Calf/Leg", "calf_leg", ab.calf_leg as i64), ("Foot", "foot", ab.foot as i64)]
+      for zd in zlist
+        zname = zd.0
+        zkey = zd.1
+        zval = zd.2
+        air_els.push (ui.Row spacing=6 fill_w=true align_v="center" children=[
+          ui.Text "${zname} (${zval})" size=12 font_family="Inter" fg=(home.c_text ()) width=110,
+          home.seg_btn_el "0" (zval == 0) "rou:ed:air_z:${idx}:${zkey}:0",
+          home.seg_btn_el "1" (zval == 1) "rou:ed:air_z:${idx}:${zkey}:1",
+          home.seg_btn_el "2" (zval == 2) "rou:ed:air_z:${idx}:${zkey}:2",
+          home.seg_btn_el "3" (zval == 3) "rou:ed:air_z:${idx}:${zkey}:3",
+          home.seg_btn_el "4" (zval == 4) "rou:ed:air_z:${idx}:${zkey}:4",
+          home.seg_btn_el "5" (zval == 5) "rou:ed:air_z:${idx}:${zkey}:5"
+        ])
+    else
+      aa = s.air_all as i64
+      air_els.push (ui.Row spacing=6 fill_w=true children=[
+        home.seg_btn_el "Off" (aa == 0) "rou:ed:air_all:${idx}:0",
+        home.seg_btn_el "1" (aa == 1) "rou:ed:air_all:${idx}:1",
+        home.seg_btn_el "2" (aa == 2) "rou:ed:air_all:${idx}:2",
+        home.seg_btn_el "3" (aa == 3) "rou:ed:air_all:${idx}:3",
+        home.seg_btn_el "4" (aa == 4) "rou:ed:air_all:${idx}:4",
+        home.seg_btn_el "5" (aa == 5) "rou:ed:air_all:${idx}:5"
+      ])
+
+    hb = s.heat_back as i64
+    hf = s.heat_foot as i64
+    fr = s.foot_rollers as i64
+    cr = s.calf_rollers as i64
+
+    mut card_ch: Array[ui.El] = [
+      ui.Row spacing=6 fill_w=true align_v="center" children=[
+        ui.Text "Stage ${idx + 1}" size=14 font_family="Inter" font_weight=700 fg=(home.c_text ()) flex=1 fill_w=true,
+        home.action_btn_el "↑" action="rou:ed:up:${idx}" height=32 flex=0 fill_w=false,
+        home.action_btn_el "↓" action="rou:ed:down:${idx}" height=32 flex=0 fill_w=false,
+        home.action_btn_el "✕" variant="danger" action="rou:ed:del:${idx}" height=32 flex=0 fill_w=false
+      ],
+      ui.Row spacing=10 fill_w=true align_v="center" children=[
+        ui.Column spacing=4 flex=1 fill_w=true children=[
+          ui.Text "Stage Title" size=12 font_family="Inter" font_weight=600 fg=(home.c_muted ()),
+          ui.TextField text=s.title placeholder="Stage title" focused=(focused_field == "stitle:${idx}") action="input:stitle:${idx}" fill_w=true height=36
+        ],
+        ui.Column spacing=4 flex=0 children=[
+          ui.Text "Duration (${dur_mins} min)" size=12 font_family="Inter" font_weight=600 fg=(home.c_muted ()),
+          ui.Row spacing=6 align_v="center" children=[
+            home.action_btn_el "-1m" action="rou:ed:dur:${idx}:-1" height=36 flex=0 fill_w=false,
+            home.action_btn_el "+1m" action="rou:ed:dur:${idx}:1" height=36 flex=0 fill_w=false,
+            home.action_btn_el "+5m" action="rou:ed:dur:${idx}:5" height=36 flex=0 fill_w=false
+          ]
+        ]
+      ],
+      ui.Row spacing=6 fill_w=true children=[
+        home.seg_btn_el "Manual Syner-D" (not is_auto) "rou:ed:mode:${idx}:manual",
+        home.seg_btn_el "Auto Program" is_auto "rou:ed:mode:${idx}:auto"
+      ]
+    ]
+    for mc in mode_controls
+      card_ch.push mc
+    for re in recline_els
+      card_ch.push re
+    for ae in air_els
+      card_ch.push ae
+    card_ch.push (ui.Row spacing=10 fill_w=true children=[
+      ui.Column spacing=4 flex=1 fill_w=true children=[
+        ui.Text "Back Heat (${hb}/3)" size=12 font_family="Inter" font_weight=600 fg=(home.c_muted ()),
+        ui.Row spacing=5 fill_w=true children=[
+          home.seg_btn_el "0" (hb == 0) "rou:ed:hback:${idx}:0",
+          home.seg_btn_el "1" (hb == 1) "rou:ed:hback:${idx}:1",
+          home.seg_btn_el "2" (hb == 2) "rou:ed:hback:${idx}:2",
+          home.seg_btn_el "3" (hb == 3) "rou:ed:hback:${idx}:3"
+        ]
+      ],
+      ui.Column spacing=4 flex=1 fill_w=true children=[
+        ui.Text "Foot Heat (${hf}/3)" size=12 font_family="Inter" font_weight=600 fg=(home.c_muted ()),
+        ui.Row spacing=5 fill_w=true children=[
+          home.seg_btn_el "0" (hf == 0) "rou:ed:hfoot:${idx}:0",
+          home.seg_btn_el "1" (hf == 1) "rou:ed:hfoot:${idx}:1",
+          home.seg_btn_el "2" (hf == 2) "rou:ed:hfoot:${idx}:2",
+          home.seg_btn_el "3" (hf == 3) "rou:ed:hfoot:${idx}:3"
+        ]
+      ]
+    ])
+    card_ch.push (ui.Row spacing=10 fill_w=true children=[
+      ui.Column spacing=4 flex=1 fill_w=true children=[
+        ui.Text "Foot Rollers (${fr}/3)" size=12 font_family="Inter" font_weight=600 fg=(home.c_muted ()),
+        ui.Row spacing=5 fill_w=true children=[
+          home.seg_btn_el "0" (fr == 0) "rou:ed:froll:${idx}:0",
+          home.seg_btn_el "1" (fr == 1) "rou:ed:froll:${idx}:1",
+          home.seg_btn_el "2" (fr == 2) "rou:ed:froll:${idx}:2",
+          home.seg_btn_el "3" (fr == 3) "rou:ed:froll:${idx}:3"
+        ]
+      ],
+      ui.Column spacing=4 flex=1 fill_w=true children=[
+        ui.Text "Calf Rollers (${cr}/3)" size=12 font_family="Inter" font_weight=600 fg=(home.c_muted ()),
+        ui.Row spacing=5 fill_w=true children=[
+          home.seg_btn_el "0" (cr == 0) "rou:ed:croll:${idx}:0",
+          home.seg_btn_el "1" (cr == 1) "rou:ed:croll:${idx}:1",
+          home.seg_btn_el "2" (cr == 2) "rou:ed:croll:${idx}:2",
+          home.seg_btn_el "3" (cr == 3) "rou:ed:croll:${idx}:3"
+        ]
+      ]
+    ])
+
+    stage_cards.push (ui.Rectangle radius=14 bg=(ui.rgba 10 16 29 166) has_border=true border=(home.c_border ()) pad=14 fill_w=true children=[
+      ui.Column spacing=10 anchors_fill="parent" children=card_ch
+    ])
+    idx += 1
+
+  mut ed_body: Array[ui.El] = [
+    ui.Row spacing=8 fill_w=true align_v="center" children=[
+      ui.Column spacing=2 flex=1 fill_w=true children=[
+        ui.Text (if is_new then "Routine Builder (New Copy)" else "Routine Builder") size=16 font_family="Inter" font_weight=700 fg=(home.c_text ()),
+        ui.Text "Original built-in routines stay untouched — saving writes only this custom routine." size=13 font_family="Inter" fg=(home.c_muted ()) wrap=true
+      ],
+      home.action_btn_el "Cancel" action="rou:cancel" height=36 flex=0 fill_w=false,
+      home.action_btn_el "Save Routine" variant="primary" action="rou:save" height=36 flex=0 fill_w=false
+    ],
+    ui.Row spacing=10 fill_w=true children=[
+      ui.Column spacing=4 flex=1 fill_w=true children=[
+        ui.Text "Routine Name" size=12 font_family="Inter" font_weight=600 fg=(home.c_muted ()),
+        ui.TextField text=r.name placeholder="Custom Program" focused=(focused_field == "rname") action="input:rname" fill_w=true height=38
+      ],
+      ui.Column spacing=4 flex=1 fill_w=true children=[
+        ui.Text "Description" size=12 font_family="Inter" font_weight=600 fg=(home.c_muted ()),
+        ui.TextField text=r.description placeholder="Description" focused=(focused_field == "rdesc") action="input:rdesc" fill_w=true height=38
+      ]
+    ],
+    ui.Row spacing=8 fill_w=true align_v="center" children=[
+      home.action_btn_el (if r.power_off_at_end then "☑ Power off & return upright at end" else "☐ Stay reclined in standby at end") active=r.power_off_at_end action="rou:ed:power_off" height=36 flex=0 fill_w=false
+    ],
+    ui.Rectangle radius=12 bg=(ui.rgba 45 212 191 18) has_border=true border=(ui.rgba 45 212 191 64) pad=12 fill_w=true children=[
+      ui.Column spacing=8 anchors_fill="parent" children=[
+        ui.Row spacing=8 fill_w=true align_v="center" children=[
+          ui.Column spacing=2 flex=1 fill_w=true children=[
+            ui.Text "Fit All Stages to Time Window" size=13 font_family="Inter" font_weight=700 fg=(home.c_text ()),
+            ui.Text "Proportionally scales every stage so the full routine fits your session length." size=12 font_family="Inter" fg=(home.c_muted ())
+          ],
+          home.badge_el "Total: ${total_mins} min" bg=(ui.rgba 45 212 191 41) fg=(home.c_teal_fg ())
+        ],
+        ui.Row spacing=6 fill_w=true children=[
+          home.seg_btn_el "10m" (total_mins == 10) "rou:ed:fit:10",
+          home.seg_btn_el "15m" (total_mins == 15) "rou:ed:fit:15",
+          home.seg_btn_el "20m" (total_mins == 20) "rou:ed:fit:20",
+          home.seg_btn_el "30m" (total_mins == 30) "rou:ed:fit:30",
+          home.seg_btn_el "45m" (total_mins == 45) "rou:ed:fit:45",
+          home.seg_btn_el "60m" (total_mins == 60) "rou:ed:fit:60"
+        ]
+      ]
+    ],
+    ui.Row spacing=8 fill_w=true align_v="center" children=[
+      ui.Text "Stages (${r.steps.length})" size=15 font_family="Inter" font_weight=700 fg=(home.c_text ()) flex=1 fill_w=true,
+      home.action_btn_el "+ Add Stage" variant="teal" action="rou:ed:add_step" height=36 flex=0 fill_w=false
+    ]
+  ]
+  for sc in stage_cards
+    ed_body.push sc
+
+  ui.Rectangle radius=16 bg=(home.c_card ()) has_border=true border=(home.c_border ()) pad=16 fill_w=true children=[
+    ui.Column spacing=12 anchors_fill="parent" children=ed_body
+  ]
+
+pub def build_routines_view snap:AppSnapshot routine_mode:String viewing_id:String editing_routine:Option[Routine] editing_is_new:bool focused_field:String -> ui.El
+  if routine_mode == "edit"
+    if let Some(er) = editing_routine
+      return _build_editor er editing_is_new focused_field
+
+  if routine_mode == "view" and (not viewing_id.is_empty)
+    for r in snap.routines
+      if r.id == viewing_id
+        return _build_viewer r
+
+  mut cards: Array[ui.El] = []
+  for r in snap.routines
+    is_b = is_builtin_routine_id r.id
+    mut running_this = false
+    if let Some(rid) = snap.routine_run.routine_id
+      running_this = rid == r.id
+    mut chip_rows: Array[ui.El] = []
+    mut cur_row: Array[ui.El] = []
+    mut cur_chars: i64 = 0
+    mut si: i64 = 0
+    while si < r.steps.length and si < 6
+      s = r.steps[si]
+      m = ((s.duration_secs as i64) + 59) / 60
+      lbl = "${si + 1}. ${s.title} (${m}m)"
+      if (not cur_row.is_empty) and ((cur_chars + lbl.length) > 74 or cur_row.length >= 3)
+        chip_rows.push (ui.Row spacing=6 fill_w=true children=cur_row)
+        cur_row = []
+        cur_chars = 0
+      cur_row.push (home.badge_el lbl)
+      cur_chars += lbl.length + 6
+      si += 1
+    if not cur_row.is_empty
+      chip_rows.push (ui.Row spacing=6 fill_w=true children=cur_row)
+    mut btns: Array[ui.El] = [
+      home.action_btn_el "Run Routine" variant=(if running_this then "teal" else "primary") action="rou:run:${r.id}" height=36
+    ]
+    if is_b
+      btns.push (home.action_btn_el "View Program" action="rou:view:${r.id}" height=36)
+      btns.push (home.action_btn_el "Clone & Edit" action="rou:clone:${r.id}" height=36)
+    else
+      btns.push (home.action_btn_el "View" action="rou:view:${r.id}" height=36)
+      btns.push (home.action_btn_el "Edit" action="rou:edit:${r.id}" height=36)
+      btns.push (home.action_btn_el "Clone" action="rou:clone:${r.id}" height=36)
+      btns.push (home.action_btn_el "Delete" variant="danger" action="rou:delete:${r.id}" height=36)
+
+    mut badge_bg = ui.rgba 148 163 184 41
+    mut badge_fg = home.c_text ()
+    if is_b
+      badge_bg = home.c_accent_soft ()
+      badge_fg = home.c_accent ()
+
+    cards.push (ui.Rectangle radius=14 bg=(ui.rgba 10 16 29 140) has_border=true border=(home.c_border ()) pad=14 fill_w=true children=[
+      ui.Column spacing=10 anchors_fill="parent" children=[
+        ui.Row spacing=8 fill_w=true align_v="center" children=[
+          ui.Column spacing=2 flex=1 fill_w=true children=[
+            ui.Text r.name size=15 font_family="Inter" font_weight=700 fg=(home.c_text ()),
+            ui.Text r.description size=13 font_family="Inter" fg=(home.c_muted ()) wrap=true
+          ],
+          home.badge_el (if is_b then "Built-in" else "Custom") bg=badge_bg fg=badge_fg,
+          home.badge_el (home.format_mmss (r.total_secs ())) bg=(ui.rgba 45 212 191 41) fg=(home.c_teal_fg ())
+        ],
+        ui.Column spacing=6 fill_w=true children=chip_rows,
+        ui.Row spacing=8 fill_w=true children=btns
+      ]
+    ])
+
+  ui.Rectangle radius=16 bg=(home.c_card ()) has_border=true border=(home.c_border ()) pad=16 fill_w=true children=[
+    ui.Column spacing=12 anchors_fill="parent" children=[
+      ui.Row spacing=8 fill_w=true align_v="center" children=[
+        ui.Column spacing=2 flex=1 fill_w=true children=[
+          ui.Text "Custom Choreographed Routines" size=15 font_family="Inter" font_weight=700 fg=(home.c_text ()),
+          ui.Text "Multi-stage timed sequences run in the server — tap any built-in routine to inspect or clone & edit it." size=13 font_family="Inter" fg=(home.c_muted ()) wrap=true
+        ],
+        home.action_btn_el "+ New Routine" variant="primary" action="rou:new" height=36 flex=0 fill_w=false
+      ],
+      ui.Column spacing=10 fill_w=true children=cards
+    ]
+  ]

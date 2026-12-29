@@ -1,0 +1,67 @@
+## Auto-ported from handoff.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
+from chair import Chair
+from chair import Res
+from recordings import round_half_even
+from session import upper_technique
+from session import wire_name
+from session import yes_no
+from session import Session
+from imperial_protocol import ChairCommand
+from imperial_protocol import ChairStatus
+from imperial_protocol import FocusZone
+from imperial_protocol import MassageTechnique
+from imperial_protocol import MechSelector
+
+def snap_line inout s:Session label:String -> Res[ChairStatus]
+  mut st = s.status?
+  s.say "$label: program=${st.auto_program_id} upper=${st.upper_manual_mode} lower=${st.lower_manual_mode} zones=${st.upper_focus_zone}/${st.lower_focus_zone} lower_kneading=${st.mechs.lower_kneading} lower_track=${st.mechs.lower_track} lower_angle=${st.mechs.lower_knead_angle}"
+  Ok st
+
+## True once the lower mech has been kneading for `need` seconds on end.
+def wait_lower_kneading inout s:Session timeout:f64 need:f64 -> Res[bool]
+  mut t0 = s.now
+  mut since: Option[f64] = None
+  while (s.now - t0) < timeout
+    if (s.status?).mechs.lower_kneading
+      if since.is_none
+        since = Some s.now
+      if (s.now - since.unwrap) >= need
+        return Ok true
+    else
+      since = None
+    (s.sleep 0.5)?
+  Ok false
+
+## Press a key and see whether the chair left the program for manual mode.
+def try_key inout s:Session label:String command:ChairCommand program_id:u8 -> Res[bool]
+  (s.mark "H key: $label")?
+  (s.cmd command)?
+  (s.sleep 5.0)?
+  Ok (((snap_line s "after $label")?).auto_program_id != program_id)
+
+pub def run inout s:Session program_id:u8 -> Res[()]
+  (s.power_on_and_scan "H" program_id)?
+  mut kneading = (wait_lower_kneading s 300.0 6.0)?
+  (s.mark "H lower kneading=${yes_no kneading}")?
+  (snap_line s "built-in running, before any key")?
+  (s.sleep 8.0)?
+  (snap_line s "built-in running, 8 s later")?
+  mut flipped = false
+  for _for0 in [("focus zone upper whole", MechSelector.Upper), ("focus zone lower whole", MechSelector.Lower)]
+    mut label = _for0.0
+    mut mech = _for0.1
+    flipped = (try_key s label (ChairCommand.FocusZone { mech: mech, zone: FocusZone.Whole }) program_id)?
+    if (flipped and true)
+      break
+  if not flipped
+    mut cur = (s.status?).upper_manual_mode
+    mut technique = (upper_technique cur) ?? MassageTechnique.Knead
+    mut label = "upper technique ${wire_name technique} (program was on code $cur)"
+    flipped = (try_key s label (ChairCommand.UpperTechnique { technique: technique }) program_id)?
+  (s.mark "H flipped to manual=${yes_no flipped}")?
+  for i in 1..=8
+    (s.sleep 2.5)?
+    (snap_line s "t+${round_half_even (((trunc_i64 i) as f64) * 2.5)}s")?
+  (s.mark "end")?
+  Ok ()
+

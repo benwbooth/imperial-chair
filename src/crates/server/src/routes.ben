@@ -1,0 +1,652 @@
+## Pure-BenLang HTTP/1.1 + RFC 6455 WebSocket server & ClientAction dispatcher (`routes.ben`).
+import auth
+import ble
+import capture
+import crypto
+import encoding
+import ffi
+import fs
+import http
+import http_client
+import imperial_protocol
+import json
+import libc
+import log
+import net
+import path
+import sequencer
+import storage
+import string
+import sync
+import web_spa
+from auth import AuthManager, SESSION_TTL_SECS, build_session_cookie, is_https_request
+from ble import ChairController
+from capture import CaptureEngine
+from http import HttpHeader, HttpRequest, HttpResponse
+from imperial_protocol import AppSnapshot, ChairCommand, ClientAction, is_builtin_routine_id
+from sequencer import RoutineSequencer
+from sync import Channel
+
+pub struct AppState
+  ctrl: ChairController
+  seq: RoutineSequencer
+  cap: CaptureEngine
+  auth: AuthManager
+  static_dir: String
+
+def bound_port fd:i64 -> i64
+  unsafe
+    h = ffi.dlopen ""
+    fn_gsn = ffi.dlsym h "getsockname"
+    if fn_gsn == 0
+      return 0
+    addr = ffi.alloc 16
+    len_p = ffi.alloc 8
+    ffi.memset addr 0 16
+    ffi.write_i32 len_p 0 16
+    rc = ffi.call3 fn_gsn fd addr len_p
+    mut port: i64 = 0
+    if rc == 0
+      hi = ffi.read_u8 addr 2
+      lo = ffi.read_u8 addr 3
+      port = (hi * 256) + lo
+    ffi.free addr
+    ffi.free len_p
+    port
+
+def _write_all_bytes fd:i64 data:Array[u8] -> bool
+  if data.is_empty
+    return true
+  n = data.length
+  unsafe
+    h = ffi.dlopen ""
+    fn_w = ffi.dlsym h "write"
+    if fn_w == 0
+      return false
+    buf = ffi.alloc n
+    if buf == 0
+      return false
+    mut i: i64 = 0
+    while i < n
+      ffi.write_u8 buf i (data[i] as i64)
+      i += 1
+    mut sent: i64 = 0
+    mut ok = true
+    while sent < n
+      w = ffi.call3 fn_w fd (buf + sent) (n - sent)
+      if w <= 0
+        ok = false
+        break
+      sent += w
+    ffi.free buf
+    ok
+
+def _write_all_str fd:i64 s:String -> bool
+  _write_all_bytes fd (libc.string_to_bytes s)
+
+def _poll_readable fd:i64 timeout_ms:i64 -> i64
+  ## Returns >0 if data ready, 0 on timeout, -1 on error/hup
+  unsafe
+    h = ffi.dlopen ""
+    fn_poll = ffi.dlsym h "poll"
+    if fn_poll == 0
+      return 1
+    pfd = ffi.alloc 16
+    if pfd == 0
+      return -1
+    ffi.memset pfd 0 16
+    ffi.write_i32 pfd 0 (trunc_i32 fd)
+    ffi.write_i16 pfd 4 (trunc_i16 1)
+    rc = ffi.call3 fn_poll pfd 1 timeout_ms
+    rev = ffi.read_i16 pfd 6
+    ffi.free pfd
+    if rc < 0
+      return -1
+    if rc == 0
+      return 0
+    if (rev & 24) != 0 and (rev & 1) == 0
+      return -1
+    1
+
+def _read_exact_fd fd:i64 count:i64 timeout_ms:i64=5000 -> Option[Array[u8]]
+  mut out: Array[u8] = []
+  if count <= 0
+    return Some out
+  unsafe
+    h = ffi.dlopen ""
+    fn_r = ffi.dlsym h "read"
+    if fn_r == 0
+      return None
+    buf = ffi.alloc 4096
+    if buf == 0
+      return None
+    deadline = (os_monotonic_ms ()) + timeout_ms
+    while out.length < count
+      left = count - out.length
+      if (os_monotonic_ms ()) > deadline
+        ffi.free buf
+        return None
+      pr = _poll_readable fd 100
+      if pr < 0
+        ffi.free buf
+        return None
+      if pr == 0
+        continue
+      want = if left < 4096 then left else 4096
+      got = ffi.call3 fn_r fd buf want
+      if got <= 0
+        ffi.free buf
+        return None
+      mut i: i64 = 0
+      while i < got
+        out.push (trunc_u8 (ffi.read_u8 buf i))
+        i += 1
+    ffi.free buf
+  Some out
+
+def _read_http_request fd:i64 -> Option[HttpRequest]
+  mut acc = ""
+  mut hdr_end: i64 = -1
+  mut loops: i64 = 0
+  while loops < 100
+    pr = _poll_readable fd 50
+    if pr < 0
+      return None
+    if pr > 0
+      chunk = net.net_read fd 8192
+      if chunk.is_empty
+        break
+      acc += chunk
+      idx = acc.index_of "\r\n\r\n"
+      if idx >= 0
+        hdr_end = idx
+        break
+    elif acc.length > 0
+      idx = acc.index_of "\r\n\r\n"
+      if idx >= 0
+        hdr_end = idx
+        break
+    loops += 1
+
+  if hdr_end < 0
+    return None
+  mut req = http.parse_request acc[0:(hdr_end + 4)]
+  body_start = hdr_end + 4
+  mut body_str = acc[body_start:]
+  if req.content_length > 0
+    while body_str.length < req.content_length
+      pr = _poll_readable fd 2000
+      if pr <= 0
+        break
+      more = net.net_read fd 8192
+      if more.is_empty
+        break
+      body_str += more
+    if body_str.length > req.content_length
+      body_str = body_str[0:req.content_length]
+  req.body = body_str
+  Some req
+
+def _ws_send_frame fd:i64 opcode:i64 payload:Array[u8] -> bool
+  mut frame: Array[u8] = [trunc_u8 (128 | opcode)]
+  plen = payload.length
+  if plen < 126
+    frame.push (trunc_u8 plen)
+  elif plen < 65536
+    frame.push (trunc_u8 126)
+    frame.push (trunc_u8 ((plen >> 8) & 255))
+    frame.push (trunc_u8 (plen & 255))
+  else
+    frame.push (trunc_u8 127)
+    mut sh: i64 = 56
+    while sh >= 0
+      frame.push (trunc_u8 ((plen >> sh) & 255))
+      sh -= 8
+  for b in payload
+    frame.push b
+  _write_all_bytes fd frame
+
+def _ws_send_text fd:i64 text:String -> bool
+  _ws_send_frame fd 1 (libc.string_to_bytes text)
+
+def _ws_read_frame fd:i64 -> Option[(i64, Array[u8])]
+  h2_opt = _read_exact_fd fd 2 5000
+  if h2_opt.is_none
+    return None
+  h2 = h2_opt.unwrap
+  b0 = h2[0] as i64
+  b1 = h2[1] as i64
+  opcode = b0 & 15
+  masked = (b1 & 128) != 0
+  mut plen = b1 & 127
+  if plen == 126
+    ex2 = (_read_exact_fd fd 2 2000)?
+    plen = ((ex2[0] as i64) << 8) | (ex2[1] as i64)
+  elif plen == 127
+    ex8 = (_read_exact_fd fd 8 2000)?
+    plen = 0
+    mut i: i64 = 0
+    while i < 8
+      plen = (plen << 8) | (ex8[i] as i64)
+      i += 1
+  if plen > 4194304
+    return None
+  mut mask: Array[u8] = []
+  if masked
+    mask = (_read_exact_fd fd 4 2000)?
+  payload_raw = (_read_exact_fd fd plen 5000)?
+  mut payload: Array[u8] = []
+  if masked
+    mut i: i64 = 0
+    while i < payload_raw.length
+      pb = (payload_raw[i] as i64) ^ (mask[i % 4] as i64)
+      payload.push (trunc_u8 pb)
+      i += 1
+  else
+    payload = payload_raw
+  Some (opcode, payload)
+
+def _ws_accept_key sec_key:String -> String
+  magic = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+  digest = crypto.sha1_bytes (libc.string_to_bytes "${sec_key.trim}${magic}")
+  encoding.base64_encode_bytes digest
+
+def _send_http_resp cfd:i64 resp_in:HttpResponse -> ()
+  mut resp = http.with_header resp_in "Cache-Control" "no-cache, must-revalidate"
+  resp = http.with_header resp "Access-Control-Allow-Origin" "*"
+  resp = http.with_header resp "Access-Control-Allow-Methods" "GET, POST, OPTIONS"
+  resp = http.with_header resp "Access-Control-Allow-Headers" "Content-Type"
+  if not resp.body_bytes.is_empty
+    mut hdr_s = "HTTP/1.1 ${resp.status} OK\r\nContent-Type: ${resp.content_type}\r\nContent-Length: ${resp.body_bytes.length}\r\n"
+    for h in resp.headers
+      if h.name.to_ascii_lower != "last-modified"
+        hdr_s += "${h.name}: ${h.value}\r\n"
+    hdr_s += "Connection: close\r\n\r\n"
+    _ = _write_all_str cfd hdr_s
+    _ = _write_all_bytes cfd resp.body_bytes
+  else
+    raw = http.format_response resp
+    _ = _write_all_str cfd raw
+
+def _json_err status:i64 msg:String -> HttpResponse
+  http.http_json status (json.obj [json.kv_bool "ok" false, json.kv "error" msg])
+
+def _serve_ws cfd:i64 req:HttpRequest state:AppState -> ()
+  if (state.auth.validate_headers req.headers).is_none
+    _send_http_resp cfd (_json_err 401 "Authentication required")
+    return ()
+  key_opt = http.header_get req.headers "sec-websocket-key"
+  if key_opt.is_none
+    _send_http_resp cfd (_json_err 400 "Missing Sec-WebSocket-Key")
+    return ()
+  accept = _ws_accept_key (key_opt.unwrap)
+  handshake = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n"
+  if not (_write_all_str cfd handshake)
+    return ()
+
+  rx = state.ctrl.subscribe_snapshots ()
+  initial_json = (state.ctrl.get_snapshot ()).to_json
+  if not (_ws_send_text cfd initial_json)
+    state.ctrl.unsubscribe_snapshots rx
+    return ()
+
+  while true
+    ## Flush pending snapshots immediately
+    mut send_ok = true
+    for snap in (rx.try_drain ())
+      if not (_ws_send_text cfd (snap.to_json))
+        send_ok = false
+        break
+    if not send_ok
+      break
+
+    pr = _poll_readable cfd 50
+    if pr < 0
+      break
+    if pr > 0
+      fr_opt = _ws_read_frame cfd
+      if fr_opt.is_none
+        break
+      fr = fr_opt.unwrap
+      op = fr.0
+      pl = fr.1
+      if op == 8
+        _ = _ws_send_frame cfd 8 []
+        break
+      elif op == 9
+        if not (_ws_send_frame cfd 10 pl)
+          break
+      elif op == 1
+        txt = libc.bytes_to_string pl
+        match ClientAction.from_json txt
+          Ok(act) ->
+            if let Err(e) = handle_action state act
+              log.warn "WS action error: $e"
+          Err(e) -> log.info "Ignoring malformed WS message: $e"
+
+  state.ctrl.unsubscribe_snapshots rx
+
+pub def handle_action state:AppState action:ClientAction -> Result[(), String]
+  match action
+    ClientAction.Scan ->
+      _ = (state.ctrl.scan ())?
+      Ok ()
+    ClientAction.Connect(address) ->
+      (state.ctrl.connect address)?
+      Ok ()
+    ClientAction.Disconnect ->
+      state.seq.stop ()
+      state.ctrl.disconnect ()
+      Ok ()
+    ClientAction.SetReadOnly(read_only) ->
+      if read_only
+        state.seq.stop ()
+      state.ctrl.set_read_only read_only
+      Ok ()
+    ClientAction.SendCommand(command) ->
+      (state.ctrl.send_command command)?
+      Ok ()
+    ClientAction.QueryBoardFirmware ->
+      (state.ctrl.query_board_firmware ())?
+      Ok ()
+    ClientAction.EmergencyStop ->
+      state.seq.stop ()
+      state.cap.stop ()
+      if not state.ctrl.get_snapshot.read_only
+        _ = state.ctrl.send_command (ChairCommand.Pause true)
+      Ok ()
+    ClientAction.StartRoutine(routine_id) ->
+      mut found: Option[imperial_protocol.Routine] = None
+      for r in state.ctrl.get_snapshot.routines
+        if r.id == routine_id
+          found = Some r
+          break
+      if let Some(r) = found
+        (state.seq.start r)?
+        Ok ()
+      else
+        Err "Routine '${routine_id}' not found"
+    ClientAction.PauseRoutine ->
+      state.seq.pause ()
+      Ok ()
+    ClientAction.ResumeRoutine ->
+      state.seq.resume ()
+      Ok ()
+    ClientAction.StopRoutine ->
+      state.seq.stop ()
+      Ok ()
+    ClientAction.NextRoutineStep ->
+      state.seq.skip_step ()
+      Ok ()
+    ClientAction.SaveRoutine(routine) ->
+      if is_builtin_routine_id routine.id
+        return Err "Built-in routines are read-only — clone it to save a customized copy."
+      updated = state.ctrl.upsert_routine routine
+      (storage.save_routines updated)?
+      Ok ()
+    ClientAction.DeleteRoutine(routine_id) ->
+      if is_builtin_routine_id routine_id
+        return Err "Built-in routines cannot be deleted."
+      updated = state.ctrl.remove_routine routine_id
+      (storage.save_routines updated)?
+      Ok ()
+    ClientAction.SetAutoCapture(enabled) ->
+      state.cap.set_auto_passive enabled
+      Ok ()
+    ClientAction.StartPassiveCapture ->
+      (state.cap.start_passive ())?
+      Ok ()
+    ClientAction.StopCapture ->
+      state.cap.stop ()
+      Ok ()
+    ClientAction.StartBatchCapture(program_ids, per_program_mins, cooldown_mins) ->
+      (state.cap.start_batch program_ids per_program_mins cooldown_mins)?
+      Ok ()
+    ClientAction.StartTelemetryProbe ->
+      (state.cap.start_probe ())?
+      Ok ()
+    ClientAction.TransformCapture(capture_id) ->
+      (state.cap.retransform_capture capture_id)?
+      Ok ()
+    ClientAction.DeleteCapture(capture_id) ->
+      (state.cap.delete_capture capture_id)?
+      Ok ()
+
+def _serve_asset state:AppState rel:String ctype:String -> HttpResponse
+  p = web_spa.resolve_asset_path state.static_dir rel
+  if p.is_empty
+    return http.http_text 404 "Asset not found: $rel"
+  if (ctype.starts_with "text/") or ctype == "image/svg+xml" or (ctype.contains "json")
+    if let Ok(txt) = fs.read_to_string p
+      return http.response_with_headers 200 ctype [] txt
+  if let Some(bs) = web_spa.read_binary_file p
+    return HttpResponse { status: 200, content_type: ctype, body: "", body_bytes: bs, headers: [], error: "" }
+  http.http_text 404 "Asset unreadable: $rel"
+
+pub def handle_http_request req:HttpRequest state:AppState -> HttpResponse
+  p = req.path
+  m = req.method.to_ascii_upper
+  if m == "OPTIONS"
+    return http.response_with_headers 204 "text/plain" [] ""
+
+  if m == "GET" and p == "/api/auth/me"
+    auth_en = state.auth.is_enabled ()
+    uname = state.auth.validate_headers req.headers
+    is_auth = uname.is_some
+    u_json = if auth_en and is_auth then (json.quote (uname.unwrap)) else "null"
+    body = "{\"auth_enabled\":${auth_en},\"authenticated\":${is_auth},\"username\":${u_json}}"
+    return http.http_json 200 body
+
+  if m == "POST" and p == "/api/auth/login"
+    if not (state.auth.is_enabled ())
+      return http.http_json 200 (json.obj [json.kv_bool "ok" true, json.kv "username" "local"])
+    j = json.parse req.body
+    u = (j.get "username").as_str ?? ""
+    pw = (j.get "password").as_str ?? ""
+    if let Some(uname) = state.auth.verify_credentials u pw
+      tok = state.auth.create_session uname
+      ck = build_session_cookie tok SESSION_TTL_SECS (is_https_request req.headers)
+      resp = http.http_json 200 (json.obj [json.kv_bool "ok" true, json.kv "username" uname])
+      return http.with_header resp "Set-Cookie" ck
+    sync.sleep_ms 450
+    log.warn "Failed login attempt for username '${u.trim}'"
+    return _json_err 401 "Invalid username or password"
+
+  if m == "POST" and p == "/api/auth/logout"
+    state.auth.revoke_headers req.headers
+    ck = build_session_cookie "" (trunc_u64 0) (is_https_request req.headers)
+    resp = http.http_json 200 (json.obj [json.kv_bool "ok" true])
+    return http.with_header resp "Set-Cookie" ck
+
+  if m == "GET" and ((p == "/imperial-app-icon-180.png") or (p.starts_with "/apple-touch-icon"))
+    return _serve_asset state "apple-touch-icon.png" "image/png"
+  if m == "GET" and p == "/icon-192.png"
+    return _serve_asset state "icon-192.png" "image/png"
+  if m == "GET" and p == "/icon-512.png"
+    return _serve_asset state "icon-512.png" "image/png"
+  if m == "GET" and p == "/imperial.svg"
+    return _serve_asset state "imperial.svg" "image/svg+xml"
+  if m == "GET" and p == "/manifest.json"
+    return _serve_asset state "manifest.json" "application/manifest+json"
+  if m == "GET" and p == "/style.css"
+    return _serve_asset state "style.css" "text/css; charset=utf-8"
+
+  ## Protected API routes
+  if (state.auth.validate_headers req.headers).is_none
+    if (p.starts_with "/api/")
+      return _json_err 401 "Authentication required"
+
+  if m == "GET" and p == "/api/snapshot"
+    return http.http_json 200 ((state.ctrl.get_snapshot ()).to_json)
+
+  if m == "GET" and (p.starts_with "/api/captures/")
+    cid = p[14:]
+    match storage.load_capture cid
+      Err(e) -> return _json_err 404 e
+      Ok(cap0) ->
+        mut cap_rec = cap0
+        cap_rec.raw_frames = []
+        return http.http_json 200 (cap_rec.to_json)
+
+  if m == "POST" and p == "/api/action"
+    match ClientAction.from_json req.body
+      Err(e) ->
+        state.ctrl.set_error "Invalid action JSON: $e"
+        return _json_err 400 "Invalid action: $e"
+      Ok(act) ->
+        match handle_action state act
+          Ok(_) -> return http.http_json 200 (json.obj [json.kv_bool "ok" true])
+          Err(e) ->
+            state.ctrl.set_error e
+            return _json_err 400 e
+
+  if m == "POST" and p == "/api/auth/credentials"
+    j = json.parse req.body
+    cur_pw = (j.get "current_password").as_str ?? ""
+    new_user = (j.get "new_username").as_str ?? ""
+    new_pw = (j.get "new_password").as_str
+    match state.auth.update_credentials req.headers cur_pw new_user new_pw
+      Ok(u) -> return http.http_json 200 (json.obj [json.kv_bool "ok" true, json.kv "username" u])
+      Err(e) ->
+        sync.sleep_ms 300
+        return _json_err 400 e
+
+  ## Static files inside static_dir or pure-BenLang SPA HTML fallback
+  if m == "GET" and p.length > 1 and (not (p.contains ".."))
+    rel = p[1:]
+    cand = "${state.static_dir}/${rel}"
+    if fs.path_exists cand
+      if rel.ends_with ".js"
+        return _serve_asset state rel "application/javascript; charset=utf-8"
+      elif rel.ends_with ".wasm"
+        return _serve_asset state rel "application/wasm"
+      elif rel.ends_with ".css"
+        return _serve_asset state rel "text/css; charset=utf-8"
+      elif rel.ends_with ".svg"
+        return _serve_asset state rel "image/svg+xml"
+      elif rel.ends_with ".png"
+        return _serve_asset state rel "image/png"
+
+  ## Serve external Leptos WASM index.html only if static_dir explicitly holds imperial_web.js
+  if fs.path_exists "${state.static_dir}/imperial_web.js" and fs.path_exists "${state.static_dir}/index.html"
+    if let Ok(html) = fs.read_to_string "${state.static_dir}/index.html"
+      return http.http_html 200 html
+
+  http.http_html 200 (web_spa.build_spa_html ())
+
+pub def serve_http bind_addr:String port:i64 state:AppState self_test:bool=false -> i64
+  lfd = (net.net_listen bind_addr port) ?? -1
+  if lfd < 0
+    log.error "Failed to bind TCP listener on ${bind_addr}:${port}"
+    return 1
+  actual_port = bound_port lfd
+  log.info "Infinity Ultra Imperial Controller listening on http://${bind_addr}:${actual_port}"
+  if self_test
+    _ = spawn fn ()
+      while true
+        cfd = (net.net_accept lfd) ?? -1
+        if cfd < 0
+          break
+        st = state
+        _ = spawn fn ()
+          if let Some(req) = _read_http_request cfd
+            if req.path == "/ws"
+              _serve_ws cfd req st
+            else
+              resp = handle_http_request req st
+              _send_http_resp cfd resp
+          net.net_close cfd
+    ok = _self_test_client actual_port
+    net.net_close lfd
+    return (if ok then 0 else 1)
+
+  while true
+    cfd = (net.net_accept lfd) ?? -1
+    if cfd < 0
+      sync.sleep_ms 50
+      continue
+    st = state
+    _ = spawn fn ()
+      if let Some(req) = _read_http_request cfd
+        if req.path == "/ws"
+          _serve_ws cfd req st
+        else
+          resp = handle_http_request req st
+          _send_http_resp cfd resp
+      net.net_close cfd
+  0
+
+def _self_test_client port:i64 -> bool
+  sync.sleep_ms 100
+  base = "http://127.0.0.1:${port}"
+  r_me = http_client.get "${base}/api/auth/me" [] 3000
+  if r_me.status != 200 or not (r_me.body.contains "auth_enabled")
+    print "FAIL: /api/auth/me status=${r_me.status}"
+    return false
+  r_snap = http_client.get "${base}/api/snapshot" [] 3000
+  if r_snap.status != 200 or not (r_snap.body.contains "demo_mode")
+    print "FAIL: /api/snapshot status=${r_snap.status}"
+    return false
+  r_css = http_client.get "${base}/style.css" [] 3000
+  if r_css.status != 200 or not (r_css.body.contains ".hero-card")
+    print "FAIL: /style.css status=${r_css.status}"
+    return false
+  r_html = http_client.get "${base}/" [] 3000
+  if r_html.status != 200 or not (r_html.body.contains "Ultra Imperial")
+    print "FAIL: / status=${r_html.status}"
+    return false
+  print "server_test: ok (/api/auth/me, /api/snapshot, /style.css, /)"
+  true
+
+test "http_routes_auth_action_and_assets"
+  dir = path.Path "/tmp/imperial-routes-test"
+  _ = fs.remove_tree (dir.display)
+  storage.init_data_dir (Some dir)
+  routines = storage.load_routines ()
+  ctrl = ChairController.new true true routines []
+  seq = RoutineSequencer.new ctrl
+  cap = CaptureEngine.new ctrl seq
+  amgr = AuthManager.new "admin" (Some "admin")
+  st = AppState { ctrl: ctrl, seq: seq, cap: cap, auth: amgr, static_dir: "crates/web" }
+
+  ## 1. Unauthenticated /api/snapshot must return 401
+  r_unauth = handle_http_request (http.parse_request "GET /api/snapshot HTTP/1.1\r\nHost: localhost\r\n\r\n") st
+  assert_eq r_unauth.status 401
+
+  ## 2. /api/auth/me reports auth_enabled=true, authenticated=false
+  r_me0 = handle_http_request (http.parse_request "GET /api/auth/me HTTP/1.1\r\nHost: localhost\r\n\r\n") st
+  assert_eq r_me0.status 200
+  assert (r_me0.body.contains "\"auth_enabled\":true")
+  assert (r_me0.body.contains "\"authenticated\":false")
+
+  ## 3. Login sets imperial_session cookie
+  login_req = http.parse_request "POST /api/auth/login HTTP/1.1\r\nContent-Length: 39\r\n\r\n{\"username\":\"admin\",\"password\":\"admin\"}"
+  r_login = handle_http_request login_req st
+  assert_eq r_login.status 200
+  ck_opt = http.header_get r_login.headers "set-cookie"
+  assert ck_opt.is_some
+  tok_semi = ck_opt.unwrap
+  semi_i = tok_semi.index_of ";"
+  cookie_pair = tok_semi[0:semi_i]
+
+  ## 4. Authenticated /api/action unlock + power on succeeds
+  r_snap = handle_http_request (http.parse_request "GET /api/snapshot HTTP/1.1\r\nCookie: ${cookie_pair}\r\n\r\n") st
+  assert_eq r_snap.status 200
+  act1 = "{\"action\":\"set_read_only\",\"read_only\":false}"
+  r_a1 = handle_http_request (http.parse_request "POST /api/action HTTP/1.1\r\nCookie: ${cookie_pair}\r\nContent-Length: ${act1.length}\r\n\r\n${act1}") st
+  assert_eq r_a1.status 200
+  act2 = "{\"action\":\"send_command\",\"command\":{\"type\":\"power\",\"on\":true}}"
+  r_a2 = handle_http_request (http.parse_request "POST /api/action HTTP/1.1\r\nCookie: ${cookie_pair}\r\nContent-Length: ${act2.length}\r\n\r\n${act2}") st
+  assert_eq r_a2.status 200
+  assert ctrl.get_snapshot.status.powered_on
+
+  ## 5. HTML & CSS & SVG assets serve with Cache-Control
+  r_html = handle_http_request (http.parse_request "GET / HTTP/1.1\r\n\r\n") st
+  assert_eq r_html.status 200
+  assert (r_html.body.contains "Ultra Imperial")
+  r_css = handle_http_request (http.parse_request "GET /style.css HTTP/1.1\r\n\r\n") st
+  assert_eq r_css.status 200
+  assert (r_css.body.contains ".hero-card")
+  r_svg = handle_http_request (http.parse_request "GET /imperial.svg HTTP/1.1\r\n\r\n") st
+  assert_eq r_svg.status 200
+  _ = fs.remove_tree (dir.display)
