@@ -118,44 +118,36 @@ pub def recline inout s:Session -> Res[Array[Reached]]
   mut last: Option[u32] = None
   mut t_stage = s.now
   mut t0 = s.now
-  mut _lres1: Option[Res[()]] = None
+  mut match_result: Option[Res[()]] = None
   while true
     if (s.now - t0) >= (((trunc_i64 routine.total_secs) as f64) + 60.0)
-      _lres1 = Some (Ok ())
+      match_result = Some (Ok ())
       break
-    _mv3 = do
-      _m2 = s.c.snapshot
-      match _m2
-        Ok(snap) ->
-          mut snap = snap
-          snap
-        Err(stop) ->
-          mut stop = stop
-          _lres1 = Some (Err stop)
-          break
-    mut snap = _mv3
+    mut snap = match s.c.snapshot
+      Ok(mut snap) ->
+        snap
+      Err(mut stop) ->
+        match_result = Some (Err stop)
+        break
     mut (run, m) = (snap.routine_run, snap.status.mechs)
     mut here = (m.backrest, m.legrest)
     if snap.status.pinch.any_triggered
-      _lres1 = Some (hands_off "a pinch sensor triggered")
+      match_result = Some (hands_off "a pinch sensor triggered")
       break
     if not run.active
       if last.is_some
-        _lres1 = Some (Ok ())
+        match_result = Some (Ok ())
         break
     elif last != (Some run.step_index)
       last = Some run.step_index
       t_stage = s.now
-      _le4 = routine.steps.get (trunc_i64 run.step_index)
-      if _le4.is_none
-        _lres1 = Some (abort "the server reports stage ${run.step_index + 1} of a ${routine.steps.length}-stage routine")
+      let Some(mut step) = routine.steps.get (trunc_i64 run.step_index) else
+        match_result = Some (abort "the server reports stage ${run.step_index + 1} of a ${routine.steps.length}-stage routine")
         break
-      mut step = (_le4.unwrap)
       mut want = (step.recline.map (fn (p) = (p.backrest, p.legrest))) ?? here
       results.push (Reached { stage: step.title, want: want, start: here, arrived_s: None, r_end: here })
-      if let Err(_ifb5) = s.mark "C stage ${run.step_index + 1}: ${run.step_title}"
-        mut stop = _ifb5
-        _lres1 = Some (Err stop)
+      if let Err(mut stop) = s.mark "C stage ${run.step_index + 1}: ${run.step_title}"
+        match_result = Some (Err stop)
         break
     if not results.is_empty
       last_idx = results.length - 1
@@ -165,11 +157,10 @@ pub def recline inout s:Session -> Res[Array[Reached]]
         r.arrived_s = Some ((math_round ((s.now - t_stage) * 10.0)) / 10.0)
       r.r_end = here
       results[last_idx] = r
-    if let Err(_ifb7) = s.sleep 0.4
-      mut stop = _ifb7
-      _lres1 = Some (Err stop)
+    if let Err(mut stop) = s.sleep 0.4
+      match_result = Some (Err stop)
       break
-  mut outcome = _lres1.unwrap
+  mut outcome = match_result.unwrap
   if outcome.is_ok
     (s.mark "end")?
   for r in results

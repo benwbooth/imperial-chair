@@ -285,8 +285,8 @@ impl LiveMechs
 
   pub def lower_pct raw:u8 -> u8
     mut span = trunc_u32 LiveMechs.LOWER_TRACK_BOTTOM
-    _mn0 = LiveMechs.LOWER_TRACK_BOTTOM
-    trunc_u8 ((((trunc_u32 (if (raw < _mn0) == true then raw else _mn0)) * 100) + (span / 2)) / span)
+    min_val = LiveMechs.LOWER_TRACK_BOTTOM
+    trunc_u8 ((((trunc_u32 (if (raw < min_val) == true then raw else min_val)) * 100) + (span / 2)) / span)
 
 
 ## Turns successive statuses into "is it moving right now" flags: a kneading motor counts as
@@ -311,82 +311,35 @@ impl MechMotionTracker
 
   pub def update inout self t_ms:u64 inout status:ChairStatus -> ()
     mut cur = status.mechs
-    if let Some(_ifb1) = self.prev
-      mut prev = _ifb1
+    if let Some(mut prev) = self.prev
       mut changed = [cur.upper_knead_angle != prev.upper_knead_angle, cur.lower_knead_angle != prev.lower_knead_angle, cur.upper_track != prev.upper_track, cur.lower_track != prev.lower_track]
       mut li: i64 = 0
       while li < 4
         if changed[li]
           self.last_change[li] = Some t_ms
         li += 1
-    _tmp7 = fn (r_from:u8, to:u8)
-      _mv6 = do
-        _ms3 = LiveMechs.knead_step r_from to
-        mut _mf4 = false
-        mut _mres5: Option[i64] = None
-        if not _mf4
-          mut d = _ms3
-          if ((if (d < 0) == true then -d else d) > LiveMechs.KNEAD_DIR_MAX_STEP)
-            _mf4 = true
-            _mres5 = Some (0)
-        if not _mf4
-          mut d = _ms3
-          _mf4 = true
-          _mres5 = Some (_signum d)
-        _mres5.unwrap
-      _mv6
+    helper = fn (r_from:u8, to:u8)
+      match LiveMechs.knead_step r_from to
+        mut d if (if (d < 0) == true then -d else d) > LiveMechs.KNEAD_DIR_MAX_STEP -> 0
+        mut d -> _signum d
     mut close = self.prev_t_ms.is_some_and (fn (p:u64) = (if (t_ms > p) == true then (t_ms - p) else 0) <= LiveMechs.KNEAD_DIR_MAX_GAP_MS)
-    _mv21 = do
-      _ms8 = self.prev
-      mut _mf9 = false
-      mut _mres10: Option[(i64, i64)] = None
-      if not _mf9
-        if (_ms8.is_some)
-          mut p = (_ms8.unwrap)
-          if (close)
-            _mf9 = true
-            _ca15 = do
-              mut r_from: u8 = p.upper_knead_angle
-              mut to: u8 = cur.upper_knead_angle
-              _mv14 = do
-                _ms11 = LiveMechs.knead_step r_from to
-                mut _mf12 = false
-                mut _mres13: Option[i64] = None
-                if not _mf12
-                  mut d = _ms11
-                  if ((if (d < 0) == true then -d else d) > LiveMechs.KNEAD_DIR_MAX_STEP)
-                    _mf12 = true
-                    _mres13 = Some (0)
-                if not _mf12
-                  mut d = _ms11
-                  _mf12 = true
-                  _mres13 = Some (_signum d)
-                _mres13.unwrap
-              _mv14
-            _ca20 = do
-              mut r_from: u8 = p.lower_knead_angle
-              mut to: u8 = cur.lower_knead_angle
-              _mv19 = do
-                _ms16 = LiveMechs.knead_step r_from to
-                mut _mf17 = false
-                mut _mres18: Option[i64] = None
-                if not _mf17
-                  mut d = _ms16
-                  if ((if (d < 0) == true then -d else d) > LiveMechs.KNEAD_DIR_MAX_STEP)
-                    _mf17 = true
-                    _mres18 = Some (0)
-                if not _mf17
-                  mut d = _ms16
-                  _mf17 = true
-                  _mres18 = Some (_signum d)
-                _mres18.unwrap
-              _mv19
-            _mres10 = Some ((_ca15, _ca20))
-      if not _mf9
-        _mf9 = true
-        _mres10 = Some ((0, 0))
-      _mres10.unwrap
-    mut (upper_dir, lower_dir) = _mv21
+    match_val = match self.prev
+      Some(mut p) if close ->
+        arg_val = do
+          mut r_from: u8 = p.upper_knead_angle
+          mut to: u8 = cur.upper_knead_angle
+          match LiveMechs.knead_step r_from to
+            mut d if (if (d < 0) == true then -d else d) > LiveMechs.KNEAD_DIR_MAX_STEP -> 0
+            mut d -> _signum d
+        arg_val_2 = do
+          mut r_from: u8 = p.lower_knead_angle
+          mut to: u8 = cur.lower_knead_angle
+          match LiveMechs.knead_step r_from to
+            mut d if (if (d < 0) == true then -d else d) > LiveMechs.KNEAD_DIR_MAX_STEP -> 0
+            mut d -> _signum d
+        (arg_val, arg_val_2)
+      _ -> (0, 0)
+    mut (upper_dir, lower_dir) = match_val
     status.mechs.upper_knead_dir = upper_dir
     status.mechs.lower_knead_dir = lower_dir
     self.prev_t_ms = Some t_ms
@@ -400,24 +353,24 @@ impl MechMotionTracker
     status.mechs.legrest_rest = rest.1
     mut lower_moved = (self.prev.map (fn (p:LiveMechs) = (cur.lower_knead_angle != p.lower_knead_angle, cur.lower_track != p.lower_track))) ?? (false, false)
     self.prev = Some cur
-    _tmp22 = fn (slot:Option[u64])
+    helper_2 = fn (slot:Option[u64])
       (slot.map (fn (t:u64) = (if (t_ms > t) == true then (t_ms - t) else 0) <= self.hold_ms)) ?? false
-    _ca23 = do
+    arg_val_3 = do
       mut slot: Option[u64] = self.last_change[0]
       (slot.map (fn (t:u64) = (if (t_ms > t) == true then (t_ms - t) else 0) <= self.hold_ms)) ?? false
-    status.mechs.upper_kneading = _ca23
-    _ca24 = do
+    status.mechs.upper_kneading = arg_val_3
+    arg_val_4 = do
       mut slot: Option[u64] = self.last_change[1]
       (slot.map (fn (t:u64) = (if (t_ms > t) == true then (t_ms - t) else 0) <= self.hold_ms)) ?? false
-    status.mechs.lower_kneading = _ca24
-    _ca25 = do
+    status.mechs.lower_kneading = arg_val_4
+    arg_val_5 = do
       mut slot: Option[u64] = self.last_change[2]
       (slot.map (fn (t:u64) = (if (t_ms > t) == true then (t_ms - t) else 0) <= self.hold_ms)) ?? false
-    status.mechs.upper_travelling = _ca25
-    _ca26 = do
+    status.mechs.upper_travelling = arg_val_5
+    arg_val_6 = do
       mut slot: Option[u64] = self.last_change[3]
       (slot.map (fn (t:u64) = (if (t_ms > t) == true then (t_ms - t) else 0) <= self.hold_ms)) ?? false
-    status.mechs.lower_travelling = _ca26
+    status.mechs.lower_travelling = arg_val_6
     mut in_builtin = ((((status.running_state == 3) and (not status.paused)) and ((status.auto_program_id >= 1) and (status.auto_program_id <= 199))) and (status.shoulder_scanning == 0)) and (status.shoulder_adjust_countdown == 0)
     if in_builtin and cur.lower_flags_all_active
       if self.lower_flags_since.is_none
@@ -428,14 +381,13 @@ impl MechMotionTracker
       self.lower_flags_since = None
       status.mechs.lower_percussing = false
     if (in_builtin and true)
-      _ifv27 = do
+      mut lower = do
         if status.mechs.lower_percussing
           (false, false)
         elif cur.lower_flags_all_active
           self.prev_lower
         else
           (((cur.mech_busy & LiveMechs.LOWER_KNEAD_FLAG) != 0) or lower_moved.0, ((cur.mech_busy & LiveMechs.LOWER_TRAVEL_FLAG) != 0) or lower_moved.1)
-      mut lower = _ifv27
       status.mechs.lower_kneading = lower.0
       status.mechs.lower_travelling = lower.1
       self.prev_lower = lower
@@ -609,14 +561,13 @@ impl ChairStatus
     mut timer_setting_code = data[109] & 0x0F
     mut foot_rl_level = (data[114] >> 5) & 0x07
     mut ste_leg_knd_level = (data[115] >> 3) & 0x07
-    _ifv28 = do
+    mut calf_roller_speed = do
       if not wheel_mode
         leg_knd_raw
       elif (leg_knd_sta and true)
         ste_leg_knd_level
       else
         0
-    mut calf_roller_speed = _ifv28
     mut air_shoulder_level = (data[116] >> 3) & 0x07
     mut air_arm_level = (trunc_u8 ((((trunc_u16 data[117]) << 8) | (trunc_u16 data[116])) >> 6)) & 0x07
     mut air_back_level = (data[117] >> 1) & 0x07
@@ -624,18 +575,17 @@ impl ChairStatus
     mut air_leg_level = (trunc_u8 ((((trunc_u16 data[118]) << 8) | (trunc_u16 data[117])) >> 7)) & 0x07
     mut air_foot_level = (data[118] >> 2) & 0x07
     mut led_on = ((data[119] >> 3) & 1) != 0
-    _ifv29 = do
+    branch_val = do
       if foot_roller_speed > 0
         foot_roller_speed
       elif (foot_roller_on and true)
         foot_rl_level
       else
         0
-    Some (ChairStatus { running_state: running_state, powered_on: powered_on, paused: paused, remain_seconds: remain_seconds, elapsed_seconds: elapsed_seconds, shoulder_adjust_countdown: shoulder_adjust_countdown, walk_percent: walk_percent, auto_program_id: auto_program_id, upper_manual_mode: upper_manual_mode, lower_manual_mode: lower_manual_mode, upper_focus_zone: upper_focus_zone, lower_focus_zone: lower_focus_zone, width_level: width_level, upper_speed: upper_speed, upper_perc_speed: upper_perc_speed, lower_speed: lower_speed, strength_4d: strength_4d, strength_3d: strength_3d, zero_gravity: zero_gravity, rocking_chair: rocking_chair, foot_roller_on: foot_roller_on or (foot_roller_speed > 0), foot_roller_speed: _ifv29, calf_roller_speed: calf_roller_speed, heat_all: heat_all, heat_back: heat_back, heat_calf: heat_calf, heat_foot: heat_foot, heat_core: heat_core, air_all_level: air_all_level, air_shoulder_level: air_shoulder_level, air_arm_level: air_arm_level, air_back_level: air_back_level, air_hip_level: air_hip_level, air_leg_level: air_leg_level, air_foot_level: air_foot_level, air_mode_bits: air_mode_bits, led_on: led_on, sleep_mode: sleep_mode, child_lock: child_lock_a or child_lock_b, voice_control: voice_control, voice_speech: voice_speech, music_ble_on: music_ble_on, volume: volume, timer_setting_code: timer_setting_code, shoulder_scanning: shoulder_scanning, pinch: pinch, air_live: LiveAirbags.decode data, mechs: LiveMechs.decode data })
+    Some (ChairStatus { running_state: running_state, powered_on: powered_on, paused: paused, remain_seconds: remain_seconds, elapsed_seconds: elapsed_seconds, shoulder_adjust_countdown: shoulder_adjust_countdown, walk_percent: walk_percent, auto_program_id: auto_program_id, upper_manual_mode: upper_manual_mode, lower_manual_mode: lower_manual_mode, upper_focus_zone: upper_focus_zone, lower_focus_zone: lower_focus_zone, width_level: width_level, upper_speed: upper_speed, upper_perc_speed: upper_perc_speed, lower_speed: lower_speed, strength_4d: strength_4d, strength_3d: strength_3d, zero_gravity: zero_gravity, rocking_chair: rocking_chair, foot_roller_on: foot_roller_on or (foot_roller_speed > 0), foot_roller_speed: branch_val, calf_roller_speed: calf_roller_speed, heat_all: heat_all, heat_back: heat_back, heat_calf: heat_calf, heat_foot: heat_foot, heat_core: heat_core, air_all_level: air_all_level, air_shoulder_level: air_shoulder_level, air_arm_level: air_arm_level, air_back_level: air_back_level, air_hip_level: air_hip_level, air_leg_level: air_leg_level, air_foot_level: air_foot_level, air_mode_bits: air_mode_bits, led_on: led_on, sleep_mode: sleep_mode, child_lock: child_lock_a or child_lock_b, voice_control: voice_control, voice_speech: voice_speech, music_ble_on: music_ble_on, volume: volume, timer_setting_code: timer_setting_code, shoulder_scanning: shoulder_scanning, pinch: pinch, air_live: LiveAirbags.decode data, mechs: LiveMechs.decode data })
 
   pub def timer_minutes self -> u8
-    _m30 = self.timer_setting_code
-    match _m30
+    match self.timer_setting_code
       1 ->
         10
       2 ->
@@ -760,13 +710,13 @@ impl BoardFirmwareInfo
 impl BoardFirmwareInfo
   ## The vendor app's "check code": the app-end address bytes as sent on the wire.
   pub def check_code self -> String
-    _leb31 = self.app_end
-    ([trunc_u8 (_leb31 & 255), trunc_u8 ((_leb31 >> 8) & 255), trunc_u8 ((_leb31 >> 16) & 255), trunc_u8 ((_leb31 >> 24) & 255)].map (fn (b) = "${_ben_fmt_hex (b as i64) 2 false}"))
+    leb_val = self.app_end
+    ([trunc_u8 (leb_val & 255), trunc_u8 ((leb_val >> 8) & 255), trunc_u8 ((leb_val >> 16) & 255), trunc_u8 ((leb_val >> 24) & 255)].map (fn (b) = "${_ben_fmt_hex (b as i64) 2 false}"))
 
   pub def app_size_kb self -> u32
-    _ss32 = self.app_end
-    _ss33 = self.app_start
-    ((if (_ss32 > _ss33) == true then (_ss32 - _ss33) else 0) + 1) / 1024
+    lhs_val = self.app_end
+    lhs_val_2 = self.app_start
+    ((if (lhs_val > lhs_val_2) == true then (lhs_val - lhs_val_2) else 0) + 1) / 1024
 
 
 ## Decode the full `0x5106` reply (see `StandardBleUpgrade.receive0x5106` in the vendor app).
@@ -775,37 +725,37 @@ pub def decode_board_firmware_info payload:Array[u8] -> Option[BoardFirmwareInfo
     return None
   mut base = (decode_base_info payload)?
   mut addr = payload[35]
-  _ca34 = do
+  arg_val = do
     mut i: i64 = 40
     u32.from_le_bytes [payload[i], payload[i + 1], payload[i + 2], payload[i + 3]]
-  _ca35 = do
+  arg_val_2 = do
     mut i: i64 = 44
     u32.from_le_bytes [payload[i], payload[i + 1], payload[i + 2], payload[i + 3]]
-  _ca36 = do
+  arg_val_3 = do
     mut i: i64 = 48
     u32.from_le_bytes [payload[i], payload[i + 1], payload[i + 2], payload[i + 3]]
-  _ca37 = do
+  arg_val_4 = do
     mut i: i64 = 52
     u32.from_le_bytes [payload[i], payload[i + 1], payload[i + 2], payload[i + 3]]
-  Some (BoardFirmwareInfo { addr: addr, name: board_name_by_addr addr, model: base.model, sub_model: base.sub_model, region: base.region, version: "${payload[32]}.${_ben_fmt_dec (payload[33] as i64) 2}", device_id: u16.from_le_bytes [payload[36], payload[37]], boot_start: _ca34, boot_end: _ca35, app_start: _ca36, app_end: _ca37, raw_hex: (payload.map (fn (b:u8) = "${_ben_fmt_hex (b as i64) 2 false}")).string.join "" })
+  Some (BoardFirmwareInfo { addr: addr, name: board_name_by_addr addr, model: base.model, sub_model: base.sub_model, region: base.region, version: "${payload[32]}.${_ben_fmt_dec (payload[33] as i64) 2}", device_id: u16.from_le_bytes [payload[36], payload[37]], boot_start: arg_val, boot_end: arg_val_2, app_start: arg_val_3, app_end: arg_val_4, raw_hex: (payload.map (fn (b:u8) = "${_ben_fmt_hex (b as i64) 2 false}")).string.join "" })
 
 ## Decode `0x5106` (`0xD106`) base hardware info payload.
 pub def decode_base_info payload:Array[u8] -> Option[ChairHardwareInfo]
   if payload.length < 32
     return None
-  _ca39 = do
+  arg_val = do
     mut slice: Array[u8] = payload[0:16]
     mut r_end = (slice.position (fn (b) = b == 0)) ?? slice.length
     (libc.bytes_to_string slice[:r_end]).trim
-  _ca40 = do
+  arg_val_2 = do
     mut slice: Array[u8] = payload[16:24]
     mut r_end = (slice.position (fn (b) = b == 0)) ?? slice.length
     (libc.bytes_to_string slice[:r_end]).trim
-  _ca41 = do
+  arg_val_3 = do
     mut slice: Array[u8] = payload[24:32]
     mut r_end = (slice.position (fn (b) = b == 0)) ?? slice.length
     (libc.bytes_to_string slice[:r_end]).trim
-  Some (ChairHardwareInfo { model: _ca39, sub_model: _ca40, region: _ca41 })
+  Some (ChairHardwareInfo { model: arg_val, sub_model: arg_val_2, region: arg_val_3 })
 
 @test
 def test_decodes_live_rt8801a_packets -> ()
@@ -868,9 +818,7 @@ def test_decodes_positions_and_tracks_which_mech_is_kneading -> ()
   assert_eq (LiveMechs.lower_pct 119) 100
   mut tracker = MechMotionTracker.new 1500
   mut flags: Array[LiveMechs] = []
-  for _for42 in [26, 30, 34, 38, 42].enumerate
-    mut i = _for42.0
-    mut angle = _for42.1
+  for (mut i, mut angle) in [26, 30, 34, 38, 42].enumerate
     mut st = status (169 - (trunc_u8 i)) 40 angle 38
     tracker.update ((trunc_u64 i) * 180) st
     flags.push st.mechs
@@ -896,10 +844,10 @@ def test_reads_the_two_upper_speed_fields_and_the_kneading_direction -> ()
   assert_eq (LiveMechs.knead_step 2 78) -5
   mut tracker = MechMotionTracker.new 1500
   mut dirs: Array[(i8, i8)] = []
-  for _for43 in [(70, 10), (74, 6), (78, 2), (1, 79), (5, 75)].enumerate
-    mut i = _for43.0
-    mut upper = (_for43.1).0
-    mut lower = (_for43.1).1
+  for entry in [(70, 10), (74, 6), (78, 2), (1, 79), (5, 75)].enumerate
+    mut i = entry.0
+    mut upper = (entry.1).0
+    mut lower = (entry.1).1
     mut st = status 120 40 upper lower
     tracker.update ((trunc_u64 i) * 165) st
     dirs.push (st.mechs.upper_knead_dir, st.mechs.lower_knead_dir)
@@ -936,16 +884,12 @@ def test_lower_percussion_needs_all_three_flags_held_in_a_builtin -> ()
     seen.push st.mechs.lower_percussing
   assert_eq seen [false, false, false, false, true, true]
   mut tracker = MechMotionTracker.new 1500
-  for _for44 in [0xFF, 0x1F, 0xFF, 0xFF, 0x1F, 0xFF].enumerate
-    mut i = _for44.0
-    mut flags = _for44.1
+  for (mut i, mut flags) in [0xFF, 0x1F, 0xFF, 0xFF, 0x1F, 0xFF].enumerate
     mut st = builtin flags 3
     tracker.update ((trunc_u64 i) * 160) st
     assert (not st.mechs.lower_percussing)
   mut tracker = MechMotionTracker.new 1500
-  for _for45 in [0xBF, 0xBF, 0xBF, 0xBF, 0xDF, 0xDF, 0xDF, 0xDF].enumerate
-    mut i = _for45.0
-    mut flags = _for45.1
+  for (mut i, mut flags) in [0xBF, 0xBF, 0xBF, 0xBF, 0xDF, 0xDF, 0xDF, 0xDF].enumerate
     mut st = builtin flags 3
     tracker.update ((trunc_u64 i) * 600) st
     assert (not st.mechs.lower_percussing)
@@ -956,9 +900,7 @@ def test_lower_percussion_needs_all_three_flags_held_in_a_builtin -> ()
     assert (not manual.mechs.lower_percussing)
   mut tracker = MechMotionTracker.new 6500
   mut seen: Array[(bool, bool)] = []
-  for _for46 in [0xBF, 0xBF, 0x1F, 0xBF, 0xDF, 0xDF, 0xFF, 0xFF].enumerate
-    mut i = _for46.0
-    mut flags = _for46.1
+  for (mut i, mut flags) in [0xBF, 0xBF, 0x1F, 0xBF, 0xDF, 0xDF, 0xFF, 0xFF].enumerate
     mut st = builtin flags 3
     tracker.update ((trunc_u64 i) * 600) st
     seen.push (st.mechs.lower_kneading, st.mechs.lower_travelling)
@@ -976,47 +918,47 @@ test "lower_percussion_needs_all_three_flags_held_in_a_builtin"
 @test
 def test_decodes_the_main_boards_own_reply -> ()
   mut p: Array[u8] = [0; 60]
-  _s0 = [82, 84, 56, 56, 48, 49, 65]
+  s_val = [82, 84, 56, 56, 48, 49, 65]
   mut si: i64 = 0
-  while si < _s0.length
-    p[si] = _s0[si]
+  while si < s_val.length
+    p[si] = s_val[si]
     si += 1
-  _s1 = [78, 79, 78, 69]
+  s_val_2 = [78, 79, 78, 69]
   si = 0
-  while si < _s1.length
-    p[16 + si] = _s1[si]
+  while si < s_val_2.length
+    p[16 + si] = s_val_2[si]
     si += 1
-  _s2 = [85, 83, 48, 52, 55]
+  s_val_3 = [85, 83, 48, 52, 55]
   si = 0
-  while si < _s2.length
-    p[24 + si] = _s2[si]
+  while si < s_val_3.length
+    p[24 + si] = s_val_3[si]
     si += 1
   p[32] = 1
   p[33] = 1
   p[35] = 0x01
-  _leb47 = 318
-  p[36] = trunc_u8 (_leb47 & 255)
-  p[37] = trunc_u8 ((_leb47 >> 8) & 255)
-  _leb48 = 0x08000000
-  p[40] = trunc_u8 (_leb48 & 255)
-  p[41] = trunc_u8 ((_leb48 >> 8) & 255)
-  p[42] = trunc_u8 ((_leb48 >> 16) & 255)
-  p[43] = trunc_u8 ((_leb48 >> 24) & 255)
-  _leb49 = 0x08007fff
-  p[44] = trunc_u8 (_leb49 & 255)
-  p[45] = trunc_u8 ((_leb49 >> 8) & 255)
-  p[46] = trunc_u8 ((_leb49 >> 16) & 255)
-  p[47] = trunc_u8 ((_leb49 >> 24) & 255)
-  _leb50 = 0x08008000
-  p[48] = trunc_u8 (_leb50 & 255)
-  p[49] = trunc_u8 ((_leb50 >> 8) & 255)
-  p[50] = trunc_u8 ((_leb50 >> 16) & 255)
-  p[51] = trunc_u8 ((_leb50 >> 24) & 255)
-  _leb51 = 0x0803ffff
-  p[52] = trunc_u8 (_leb51 & 255)
-  p[53] = trunc_u8 ((_leb51 >> 8) & 255)
-  p[54] = trunc_u8 ((_leb51 >> 16) & 255)
-  p[55] = trunc_u8 ((_leb51 >> 24) & 255)
+  leb_val = 318
+  p[36] = trunc_u8 (leb_val & 255)
+  p[37] = trunc_u8 ((leb_val >> 8) & 255)
+  leb_val_2 = 0x08000000
+  p[40] = trunc_u8 (leb_val_2 & 255)
+  p[41] = trunc_u8 ((leb_val_2 >> 8) & 255)
+  p[42] = trunc_u8 ((leb_val_2 >> 16) & 255)
+  p[43] = trunc_u8 ((leb_val_2 >> 24) & 255)
+  leb_val_3 = 0x08007fff
+  p[44] = trunc_u8 (leb_val_3 & 255)
+  p[45] = trunc_u8 ((leb_val_3 >> 8) & 255)
+  p[46] = trunc_u8 ((leb_val_3 >> 16) & 255)
+  p[47] = trunc_u8 ((leb_val_3 >> 24) & 255)
+  leb_val_4 = 0x08008000
+  p[48] = trunc_u8 (leb_val_4 & 255)
+  p[49] = trunc_u8 ((leb_val_4 >> 8) & 255)
+  p[50] = trunc_u8 ((leb_val_4 >> 16) & 255)
+  p[51] = trunc_u8 ((leb_val_4 >> 24) & 255)
+  leb_val_5 = 0x0803ffff
+  p[52] = trunc_u8 (leb_val_5 & 255)
+  p[53] = trunc_u8 ((leb_val_5 >> 8) & 255)
+  p[54] = trunc_u8 ((leb_val_5 >> 16) & 255)
+  p[55] = trunc_u8 ((leb_val_5 >> 24) & 255)
   mut info = (decode_board_firmware_info p).unwrap
   assert_eq (info.addr, info.model, info.region) (1, "RT8801A", "US047")
   assert_eq info.version "1.01"

@@ -143,9 +143,9 @@ def files dir:Path suffix:String -> Array[Path]
 
 def name_without path:Path suffix:String -> String
   mut name = (path.file_name.map (fn (n) = n)) ?? ""
-  _ss2 = name
-  _sfx3 = suffix
-  "${(if (_ss2.ends_with _sfx3) == true then Some _ss2[0:(_ss2.length - _sfx3.length)] else None) ?? name}"
+  lhs_val = name
+  suffix_str = suffix
+  "${(if (lhs_val.ends_with suffix_str) == true then Some lhs_val[0:(lhs_val.length - suffix_str.length)] else None) ?? name}"
 
 ## Every recorded frame under `root`, recording by recording, in time order within each.
 ## 
@@ -166,16 +166,13 @@ def _push_row inout out:Array[Row] first_of_source:i64 keep_copies:bool row:Row 
 pub def load_all root:Path keep_copies:bool -> Array[Row]
   mut out: Array[Row] = []
   for path in files (root.join "captures") ".json"
-    _le7 = read_json path
-    if _le7.is_none
+    let Some(mut c) = read_json path else
       continue
-    mut c = (_le7.unwrap)
     mut source = name_without path ".json"
     mut t0 = c["started_at_ms"].as_u64 ?? 0
     mut first = out.length
     mut raw = c["raw_frames"].as_array.filter (fn (a:Array[json.Json]) = not a.is_empty)
-    if let Some(_ifb8) = raw
-      mut raw = _ifb8
+    if let Some(mut raw) = raw
       mut segments: Array[(u64, u64, String)] = []
       if let Some(seg_arr) = c["segments"].as_array
         for s in seg_arr
@@ -184,42 +181,30 @@ pub def load_all root:Path keep_copies:bool -> Array[Row]
               if let Some(lbl) = s["label"].as_str
                 segments.push (st, en, lbl)
       for f in raw
-        _le10 = (f[0].as_u64, f[1].as_str.and_then unhex)
-        if not (((_le10.0.is_some) and (_le10.1.is_some)))
+        let (Some(mut t), Some(mut b)) = (f[0].as_u64, f[1].as_str.and_then unhex) else
           continue
-        mut t = (_le10.0.unwrap)
-        mut b = (_le10.1.unwrap)
-        _opt11 = (segments.find (fn (_cp0) = (_cp0.0 <= t) and (t < _cp0.1))).map (fn (s:(u64, u64, String)) = s.2)
-        mut label = _opt11 ?? "-"
+        mut label = ((segments.find (fn ((a, b)) = (a <= t) and (t < b))).map (fn (s:(u64, u64, String)) = s.2)) ?? "-"
         _push_row out first keep_copies (Row { source: source, label: label, t_ms: t0 + t, b: b })
     else
-      _fmt12 = c["program_name"].as_str ?? "None"
-      mut label = "builtin $_fmt12"
+      formatted = c["program_name"].as_str ?? "None"
+      mut label = "builtin $formatted"
       for f in (c["frames"].as_array.map (fn (_v) = _v)) ?? []
-        _call13 = f["raw_hex"].as_str.and_then fn (h_in:String)
+        call_res = f["raw_hex"].as_str.and_then fn (h_in:String)
           mut h = h_in
           unhex (h.replace " " "")
-        _le14 = (f["t_ms"].as_u64, _call13)
-        if not (((_le14.0.is_some) and (_le14.1.is_some)))
+        let (Some(mut t), Some(mut b)) = (f["t_ms"].as_u64, call_res) else
           continue
-        mut t = (_le14.0.unwrap)
-        mut b = (_le14.1.unwrap)
         _push_row out first keep_copies (Row { source: source, label: label, t_ms: t0 + t, b: b })
   for path in files (root.join "probes") ".capture.json"
-    _le15 = read_json path
-    if _le15.is_none
+    let Some(mut c) = read_json path else
       continue
-    mut c = (_le15.unwrap)
     mut source = name_without path ".capture.json"
     mut t0 = c["started_at_ms"].as_u64 ?? 0
     mut marks = read_marks (path.with_file_name "$source.marks.jsonl")
     mut first = out.length
     for f in (c["raw_frames"].as_array.map (fn (_v) = _v)) ?? []
-      _le16 = (f[0].as_u64, f[1].as_str.and_then unhex)
-      if not (((_le16.0.is_some) and (_le16.1.is_some)))
+      let (Some(mut t), Some(mut b)) = (f[0].as_u64, f[1].as_str.and_then unhex) else
         continue
-      mut t = (_le16.0.unwrap)
-      mut b = (_le16.1.unwrap)
       mut label = "-"
       for m in marks
         if m.0 <= (t0 + t)

@@ -47,9 +47,7 @@ pub def run inout s:Session program_id:u8 -> Res[()]
   (s.sleep 8.0)?
   (snap_line s "built-in running, 8 s later")?
   mut flipped = false
-  for _for0 in [("focus zone upper whole", MechSelector.Upper), ("focus zone lower whole", MechSelector.Lower)]
-    mut label = _for0.0
-    mut mech = _for0.1
+  for (mut label, mut mech) in [("focus zone upper whole", MechSelector.Upper), ("focus zone lower whole", MechSelector.Lower)]
     flipped = (try_key s label (ChairCommand.FocusZone { mech: mech, zone: FocusZone.Whole }) program_id)?
     if (flipped and true)
       break

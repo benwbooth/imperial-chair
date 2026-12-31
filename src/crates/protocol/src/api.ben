@@ -66,7 +66,7 @@ impl BleLinkQuality
       self.bars = 0
       self.label = "Offline"
       return ()
-    _ifv0 = do
+    mut live_bars = do
       if self.rx_frames == 0
         3
       else
@@ -79,35 +79,27 @@ impl BleLinkQuality
           2
         else
           1
-    mut live_bars = _ifv0
-    _mv4 = do
-      _m1 = self.rssi_dbm
-      match _m1
-        Some(rssi) ->
-          mut rssi = rssi
-          _ifv2 = do
-            if rssi >= -65
-              4
-            elif rssi >= -75
-              3
-            elif rssi >= -85
-              2
-            else
-              1
-          mut rssi_bars = _ifv2
-          _tv3 = if (rssi_bars < live_bars) == true then rssi_bars else live_bars
-          _tv3
-        None -> live_bars
-    mut bars = _mv4
+    mut bars = match self.rssi_dbm
+      Some(mut rssi) ->
+        mut rssi_bars = do
+          if rssi >= -65
+            4
+          elif rssi >= -75
+            3
+          elif rssi >= -85
+            2
+          else
+            1
+        if (rssi_bars < live_bars) == true then rssi_bars else live_bars
+      None -> live_bars
     self.bars = bars
-    _mv5 = do
-      match bars
-        4 -> "Excellent"
-        3 -> "Good"
-        2 -> "Fair"
-        1 -> "Weak"
-        _ -> "Offline"
-    self.label = _mv5
+    match_val = match bars
+      4 -> "Excellent"
+      3 -> "Good"
+      2 -> "Fair"
+      1 -> "Weak"
+      _ -> "Offline"
+    self.label = match_val
 
 
 @derive(Debug, Default, Eq, Json, FromJson)

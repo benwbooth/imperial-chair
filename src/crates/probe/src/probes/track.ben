@@ -46,9 +46,7 @@ def settings_steps inout s:Session -> Res[()]
     (s.hold "S upper speed $level" 5.0)?
   (s.ensure Mech.Upper 3)?
   (s.hold "S upper tap (baseline)" 6.0)?
-  for _for0 in [(MassageWidth.Narrow, "narrow"), (MassageWidth.Medium, "medium"), (MassageWidth.Wide, "wide"), (MassageWidth.Medium, "medium")]
-    mut width = _for0.0
-    mut name = _for0.1
+  for (mut width, mut name) in [(MassageWidth.Narrow, "narrow"), (MassageWidth.Medium, "medium"), (MassageWidth.Wide, "wide"), (MassageWidth.Medium, "medium")]
     (s.cmd (ChairCommand.Width { width: width }))?
     (s.hold "S upper tap width $name" 6.0)?
   (s.ensure Mech.Upper 0)?

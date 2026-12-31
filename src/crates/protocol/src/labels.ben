@@ -21,65 +21,40 @@ def _ben_fmt_dec val:i64 width:i64 -> String
     return "-$s"
   s
 pub def technique_label t:MassageTechnique -> String
-  _mv0 = do
-    match t
-      MassageTechnique.Knead -> "Knead"
-      MassageTechnique.Tap -> "Tap"
-      MassageTechnique.Knock -> "Knock"
-      MassageTechnique.Shiatsu -> "Shiatsu"
-      MassageTechnique.Sync -> "Sync (Knead + Tap)"
-      MassageTechnique.Shiatsu4D -> "4D Shiatsu"
-      MassageTechnique.KneadReverse -> "Reverse Knead"
-      MassageTechnique.KneadRub -> "Knead & Rub"
-      MassageTechnique.TappingRhythm -> "Rhythm Tap"
-      MassageTechnique.TappingVariable -> "Variable Tap"
-      MassageTechnique.Tuina -> "Tuina"
-      MassageTechnique.BoneRelax -> "Bone Relax"
-  _mv0
+  match t
+    MassageTechnique.Knead -> "Knead"
+    MassageTechnique.Tap -> "Tap"
+    MassageTechnique.Knock -> "Knock"
+    MassageTechnique.Shiatsu -> "Shiatsu"
+    MassageTechnique.Sync -> "Sync (Knead + Tap)"
+    MassageTechnique.Shiatsu4D -> "4D Shiatsu"
+    MassageTechnique.KneadReverse -> "Reverse Knead"
+    MassageTechnique.KneadRub -> "Knead & Rub"
+    MassageTechnique.TappingRhythm -> "Rhythm Tap"
+    MassageTechnique.TappingVariable -> "Variable Tap"
+    MassageTechnique.Tuina -> "Tuina"
+    MassageTechnique.BoneRelax -> "Bone Relax"
 
 pub def lower_technique_label t:Option[LowerMechTechnique] -> String
-  _mv4 = do
-    _ms1 = t
-    mut _mf2 = false
-    mut _mres3: Option[String] = None
-    if not _mf2
-      if ((_ms1.is_some) and ((_ms1.unwrap) == LowerMechTechnique.Knead))
-        _mf2 = true
-        _mres3 = Some ("Knead")
-    if not _mf2
-      if ((_ms1.is_some) and ((_ms1.unwrap) == LowerMechTechnique.Tap))
-        _mf2 = true
-        _mres3 = Some ("Tap")
-    if not _mf2
-      if ((_ms1.is_some) and ((_ms1.unwrap) == LowerMechTechnique.Knock))
-        _mf2 = true
-        _mres3 = Some ("Knock")
-    if not _mf2
-      if ((_ms1.is_some) and ((_ms1.unwrap) == LowerMechTechnique.Sync))
-        _mf2 = true
-        _mres3 = Some ("Sync")
-    if not _mf2
-      if (_ms1.is_none)
-        _mf2 = true
-        _mres3 = Some ("Off")
-    _mres3.unwrap
-  _mv4
+  match t
+    Some(LowerMechTechnique.Knead) -> "Knead"
+    Some(LowerMechTechnique.Tap) -> "Tap"
+    Some(LowerMechTechnique.Knock) -> "Knock"
+    Some(LowerMechTechnique.Sync) -> "Sync"
+    None -> "Off"
+    _ -> panic "non-exhaustive match"
 
 pub def focus_zone_label z:FocusZone -> String
-  _mv5 = do
-    match z
-      FocusZone.Whole -> "Whole Track"
-      FocusZone.Partial -> "Partial Zone"
-      FocusZone.Point -> "Point Focus"
-  _mv5
+  match z
+    FocusZone.Whole -> "Whole Track"
+    FocusZone.Partial -> "Partial Zone"
+    FocusZone.Point -> "Point Focus"
 
 pub def width_label w:MassageWidth -> String
-  _mv6 = do
-    match w
-      MassageWidth.Narrow -> "Narrow"
-      MassageWidth.Medium -> "Medium"
-      MassageWidth.Wide -> "Wide"
-  _mv6
+  match w
+    MassageWidth.Narrow -> "Narrow"
+    MassageWidth.Medium -> "Medium"
+    MassageWidth.Wide -> "Wide"
 
 ## The chair's built-in program's name ("Morning"), "Auto Program" if unknown.
 pub def auto_program_name id:u8 -> String

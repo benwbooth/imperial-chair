@@ -207,21 +207,20 @@ impl CaptureRecord
 
 
 pub def auto_program_display_name program_id:u8 -> String
-  _tmp0 = fn ()
+  helper = fn ()
     if program_id == 0
       "Manual / Live Session"
     else
       "Auto Program #$program_id"
-  _opt1 = (ULTRA_IMPERIAL_AUTO_PROGRAMS.find (fn (p) = p.id == program_id)).map (fn (p) = "${p.name}")
-  _opt1 ?? (if (program_id == 0) == true then "Manual / Live Session" else "Auto Program #$program_id")
+  ((ULTRA_IMPERIAL_AUTO_PROGRAMS.find (fn (p) = p.id == program_id)).map (fn (p) = "${p.name}")) ?? (if (program_id == 0) == true then "Manual / Live Session" else "Auto Program #$program_id")
 
 ## Computes which unmapped byte offsets in the 128-byte payload changed across captured payloads.
 pub def compute_unmapped_byte_deltas payloads:Array[Array[u8]] -> Array[UnmappedByteDelta]
   if payloads.length < 2
     return []
-  _mn2 = (payloads.map (fn (p:Array[u8]) = p.length)).min ?? 0
-  _mn3 = 128
-  mut max_len = if (_mn2 < _mn3) == true then _mn2 else _mn3
+  min_val = (payloads.map (fn (p:Array[u8]) = p.length)).min ?? 0
+  min_val_2 = 128
+  mut max_len = if (min_val < min_val_2) == true then min_val else min_val_2
   mut out: Array[UnmappedByteDelta] = []
   for offset in 0..max_len
     if MAPPED_OFFSETS.contains offset
@@ -272,33 +271,12 @@ pub def decode_upper_mode code:u8 -> Option[MassageTechnique]
 pub def command_already_active status:ChairStatus cmd:ChairCommand -> bool
   if not status.powered_on
     return false
-  _mv7 = do
-    _ms4 = cmd
-    mut _mf5 = false
-    mut _mres6: Option[bool] = None
-    if not _mf5
-      match _ms4
-        ChairCommand.UpperTechnique(technique) ->
-          _mf5 = true
-          _mres6 = Some ((decode_upper_mode status.upper_manual_mode) == (Some technique))
-        _ -> ()
-    if not _mf5
-      match _ms4
-        ChairCommand.LowerTechnique(technique) ->
-          _mf5 = true
-          _mres6 = Some ((decode_lower_mode status.lower_manual_mode) == (Some technique))
-        _ -> ()
-    if not _mf5
-      match _ms4
-        ChairCommand.AutoProgram(program_id) ->
-          _mf5 = true
-          _mres6 = Some (((status.auto_program_id == program_id) and (status.running_state >= 2)) and (not status.paused))
-        _ -> ()
-    if not _mf5
-      _mf5 = true
-      _mres6 = Some (false)
-    _mres6.unwrap
-  _mv7
+  match cmd
+    ChairCommand.UpperTechnique(technique) -> (decode_upper_mode status.upper_manual_mode) == (Some technique)
+    ChairCommand.LowerTechnique(technique) -> (decode_lower_mode status.lower_manual_mode) == (Some technique)
+    ChairCommand.AutoProgram(program_id) ->
+      ((status.auto_program_id == program_id) and (status.running_state >= 2)) and (not status.paused)
+    _ -> false
 
 pub def decode_lower_mode code:u8 -> Option[LowerMechTechnique]
   match code
@@ -332,10 +310,9 @@ def decode_width code:u8 -> MassageWidth
       MassageWidth.Medium
 
 def effective_air_level st:ChairStatus -> u8
-  _mn8 = st.air_all_level
-  _mn9 = 5
-  _tv10 = if (_mn8 < _mn9) == true then _mn8 else _mn9
-  _tv10
+  min_val = st.air_all_level
+  min_val_2 = 5
+  if (min_val < min_val_2) == true then min_val else min_val_2
 
 ## Measured lower-mech activity (built-in programs never report the lower technique).
 pub const LOWER_IDLE: u8 = 0
@@ -408,7 +385,7 @@ pub struct PhaseSignature
 
 impl PhaseSignature
   pub def from_status st:ChairStatus -> PhaseSignature
-    _ifv11 = do
+    mut lower_activity = do
       if st.mechs.lower_percussing
         LOWER_PERCUSSING
       elif st.mechs.lower_kneading
@@ -417,20 +394,19 @@ impl PhaseSignature
         LOWER_TRAVELLING
       else
         LOWER_IDLE
-    mut lower_activity = _ifv11
-    _mn12 = st.zero_gravity
-    _mn13 = 2
-    _mx14 = st.heat_back
-    _mx15 = st.heat_all
-    _mn16 = if (_mx14 > _mx15) == true then _mx14 else _mx15
-    _mn17 = 3
-    _mn18 = st.heat_foot
-    _mn19 = 3
-    _mn20 = st.foot_roller_speed
-    _mn21 = 3
-    _mn22 = st.calf_roller_speed
-    _mn23 = 3
-    PhaseSignature { upper_mode: st.upper_manual_mode, lower_mode: st.lower_manual_mode, lower_activity: lower_activity, focus_zone: st.upper_focus_zone, speed: if (st.upper_speed > 0) == true then st.upper_speed else st.upper_perc_speed, zero_gravity: if (_mn12 < _mn13) == true then _mn12 else _mn13, heat_back: if (_mn16 < _mn17) == true then _mn16 else _mn17, heat_foot: if (_mn18 < _mn19) == true then _mn18 else _mn19, air_all: effective_air_level st, foot_rollers: if (_mn20 < _mn21) == true then _mn20 else _mn21, calf_rollers: if (_mn22 < _mn23) == true then _mn22 else _mn23, recline: (pose_step st.mechs.backrest_rest, pose_step st.mechs.legrest_rest) }
+    min_val = st.zero_gravity
+    min_val_2 = 2
+    max_val = st.heat_back
+    max_val_2 = st.heat_all
+    min_val_3 = if (max_val > max_val_2) == true then max_val else max_val_2
+    min_val_4 = 3
+    min_val_5 = st.heat_foot
+    min_val_6 = 3
+    min_val_7 = st.foot_roller_speed
+    min_val_8 = 3
+    min_val_9 = st.calf_roller_speed
+    min_val_10 = 3
+    PhaseSignature { upper_mode: st.upper_manual_mode, lower_mode: st.lower_manual_mode, lower_activity: lower_activity, focus_zone: st.upper_focus_zone, speed: if (st.upper_speed > 0) == true then st.upper_speed else st.upper_perc_speed, zero_gravity: if (min_val < min_val_2) == true then min_val else min_val_2, heat_back: if (min_val_3 < min_val_4) == true then min_val_3 else min_val_4, heat_foot: if (min_val_5 < min_val_6) == true then min_val_5 else min_val_6, air_all: effective_air_level st, foot_rollers: if (min_val_7 < min_val_8) == true then min_val_7 else min_val_8, calf_rollers: if (min_val_9 < min_val_10) == true then min_val_9 else min_val_10, recline: (pose_step st.mechs.backrest_rest, pose_step st.mechs.legrest_rest) }
 
 
 def pose_step raw:u8 -> u8
@@ -460,12 +436,10 @@ def track_motion inout samples:Array[Sample] hold_ms:u64 -> ()
 ## Deduplicated frames as samples, re-decoded from their stored payload so fields added since
 ## the recording (live airbags, mech positions, the corrected 4D level) are filled in.
 def frame_samples frames:Array[CapturedFrame] -> Array[Sample]
-  _call25 = frames.map fn (f:CapturedFrame)
+  mut out: Array[Sample] = frames.map fn (f:CapturedFrame)
     mut bytes: Array[u8] = f.raw_hex.split_whitespace.filter_map (fn (h) = (_ben_from_str_radix_u8 h (16 as i64)).ok)
-    _opt24 = ChairStatus.decode_standard_payload bytes
-    mut st = _opt24 ?? f.status
+    mut st = (ChairStatus.decode_standard_payload bytes) ?? f.status
     Sample { t_ms: f.t_ms, st: st }
-  mut out: Array[Sample] = _call25
   track_motion out SPARSE_HOLD_MS
   out
 
@@ -473,9 +447,8 @@ def frame_samples frames:Array[CapturedFrame] -> Array[Sample]
 def capture_samples rec:CaptureRecord -> Array[Sample]
   if rec.raw_frames.is_empty
     return frame_samples rec.frames
-  _call26 = rec.raw_frames.filter_map fn (f:RawFrame)
+  mut out: Array[Sample] = rec.raw_frames.filter_map fn (f:RawFrame)
     (ChairStatus.decode_standard_payload f.bytes).map (fn (st) = Sample { t_ms: f.t_ms, st: st })
-  mut out: Array[Sample] = _call26
   track_motion out DENSE_HOLD_MS
   out
 
@@ -565,9 +538,9 @@ impl RawPhase
       while i_lgh < self.legs_hist.length and i_lgh < other.legs_hist.length
         self.legs_hist[i_lgh] += other.legs_hist[i_lgh]
         i_lgh += 1
-    _mx34 = self.depth_max
-    _mx35 = other.depth_max
-    self.depth_max = if (_mx34 > _mx35) == true then _mx34 else _mx35
+    max_val = self.depth_max
+    max_val_2 = other.depth_max
+    self.depth_max = if (max_val > max_val_2) == true then max_val else max_val_2
     for w in 0..4
       self.width_ms[w] += other.width_ms[w]
     for z in 0..5
@@ -578,78 +551,72 @@ impl RawPhase
   def airbags self -> Option[AirbagLevels]
     if self.air_n == 0
       return None
-    _tmp39 = fn (z:i64)
+    helper = fn (z:i64)
       if (self.air_on[z] * 10) >= self.air_n
         if self.air_levels[z] == 0
           3
         else
-          _mn36 = self.air_levels[z]
-          _mn37 = 5
-          _tv38 = if (_mn36 < _mn37) == true then _mn36 else _mn37
-          _tv38
+          min_val = self.air_levels[z]
+          min_val_2 = 5
+          if (min_val < min_val_2) == true then min_val else min_val_2
       else
         0
-    _ca43 = do
+    arg_val = do
       mut z: i64 = 0
       if (self.air_on[z] * 10) >= self.air_n
         if self.air_levels[z] == 0
           3
         else
-          _mn40 = self.air_levels[z]
-          _mn41 = 5
-          _tv42 = if (_mn40 < _mn41) == true then _mn40 else _mn41
-          _tv42
+          min_val_3 = self.air_levels[z]
+          min_val_4 = 5
+          if (min_val_3 < min_val_4) == true then min_val_3 else min_val_4
       else
         0
-    _ca47 = do
+    arg_val_2 = do
       mut z: i64 = 1
       if (self.air_on[z] * 10) >= self.air_n
         if self.air_levels[z] == 0
           3
         else
-          _mn44 = self.air_levels[z]
-          _mn45 = 5
-          _tv46 = if (_mn44 < _mn45) == true then _mn44 else _mn45
-          _tv46
+          min_val_5 = self.air_levels[z]
+          min_val_6 = 5
+          if (min_val_5 < min_val_6) == true then min_val_5 else min_val_6
       else
         0
-    _ca51 = do
+    arg_val_3 = do
       mut z: i64 = 2
       if (self.air_on[z] * 10) >= self.air_n
         if self.air_levels[z] == 0
           3
         else
-          _mn48 = self.air_levels[z]
-          _mn49 = 5
-          _tv50 = if (_mn48 < _mn49) == true then _mn48 else _mn49
-          _tv50
+          min_val_7 = self.air_levels[z]
+          min_val_8 = 5
+          if (min_val_7 < min_val_8) == true then min_val_7 else min_val_8
       else
         0
-    _ca55 = do
+    arg_val_4 = do
       mut z: i64 = 3
       if (self.air_on[z] * 10) >= self.air_n
         if self.air_levels[z] == 0
           3
         else
-          _mn52 = self.air_levels[z]
-          _mn53 = 5
-          _tv54 = if (_mn52 < _mn53) == true then _mn52 else _mn53
-          _tv54
+          min_val_9 = self.air_levels[z]
+          min_val_10 = 5
+          if (min_val_9 < min_val_10) == true then min_val_9 else min_val_10
       else
         0
-    _ca59 = do
+    arg_val_5 = do
       mut z: i64 = 4
       if (self.air_on[z] * 10) >= self.air_n
         if self.air_levels[z] == 0
           3
         else
-          _mn56 = self.air_levels[z]
-          _mn57 = 5
-          _tv58 = if (_mn56 < _mn57) == true then _mn56 else _mn57
-          _tv58
+          min_val_11 = self.air_levels[z]
+          min_val_12 = 5
+          if (min_val_11 < min_val_12) == true then min_val_11 else min_val_12
       else
         0
-    Some (AirbagLevels { shoulder: _ca43, back: _ca47, hips: _ca51, calf_leg: _ca55, foot: _ca59 })
+    Some (AirbagLevels { shoulder: arg_val, back: arg_val_2, hips: arg_val_3, calf_leg: arg_val_4, foot: arg_val_5 })
 
   ## The lower technique for this phase, and where it comes from. The chair's own report
   ## wins (manual sessions). Otherwise it is measured: a turning kneading motor is Knead;
@@ -657,12 +624,11 @@ impl RawPhase
   ## knock; the owner described what he felt there as tapping); travel with the kneading
   ## motor parked is reported as Tap but flagged as a guess.
   def lower_technique self -> (Option[LowerMechTechnique], LowerSource)
-    if let Some(_ifb60) = decode_lower_mode self.sig.lower_mode
-      mut t = _ifb60
+    if let Some(mut t) = decode_lower_mode self.sig.lower_mode
       return (Some t, LowerSource.Reported)
-    _mx61 = self.duration_ms
-    _mx62 = 1
-    mut d = if (_mx61 > _mx62) == true then _mx61 else _mx62
+    max_val = self.duration_ms
+    max_val_2 = 1
+    mut d = if (max_val > max_val_2) == true then max_val else max_val_2
     if ((self.lower_percuss_ms * 4) >= d) and (self.lower_percuss_ms >= self.lower_knead_ms)
       (Some LowerMechTechnique.Tap, LowerSource.InPlace)
     elif (self.lower_knead_ms * 4) >= d
@@ -693,57 +659,57 @@ impl RawPhase
     mut label = (decode_upper_mode self.sig.upper_mode)?
     if not builtin
       return Some label
-    _mn63 = trunc_i64 self.sig.upper_mode
-    _mn64 = 31
-    mut code = if (_mn63 < _mn64) == true then _mn63 else _mn64
-    _mx65 = self.upper_ms[code]
-    _mx66 = 1
-    mut total = if (_mx65 > _mx66) == true then _mx65 else _mx66
+    min_val = trunc_i64 self.sig.upper_mode
+    min_val_2 = 31
+    mut code = if (min_val < min_val_2) == true then min_val else min_val_2
+    max_val = self.upper_ms[code]
+    max_val_2 = 1
+    mut total = if (max_val > max_val_2) == true then max_val else max_val_2
     mut m = self.upper_motors[code]
     mut reversed = (m.reverse_ms > m.forward_ms) and ((m.reverse_ms * 5) >= ((m.forward_ms + m.reverse_ms) * 3))
     mut kneading = if (reversed) == true then MassageTechnique.KneadReverse else MassageTechnique.Knead
-    _mv73 = do
-      _ms67 = label
-      mut _mf68 = false
-      mut _mres69: Option[MassageTechnique] = None
-      if not _mf68
-        if (_ms67 == MassageTechnique.Knead)
-          _mf68 = true
-          _mres69 = Some (kneading)
-      if not _mf68
-        if (_ms67 == MassageTechnique.KneadReverse)
-          _mf68 = true
-          _mres69 = Some (kneading)
-      if not _mf68
-        if (_ms67 == MassageTechnique.Knock)
-          _ca70 = do
+    match_val = do
+      scrutinee = label
+      mut matched = false
+      mut match_result: Option[MassageTechnique] = None
+      if not matched
+        if (scrutinee == MassageTechnique.Knead)
+          matched = true
+          match_result = Some (kneading)
+      if not matched
+        if (scrutinee == MassageTechnique.KneadReverse)
+          matched = true
+          match_result = Some (kneading)
+      if not matched
+        if (scrutinee == MassageTechnique.Knock)
+          arg_val = do
             mut ms: u64 = m.knead_ms
             (ms * 2) >= total
-          if (_ca70)
-            _mf68 = true
-            _mres69 = Some (MassageTechnique.Sync)
-      if not _mf68
-        if (_ms67 == MassageTechnique.Sync)
-          _ca71 = do
+          if (arg_val)
+            matched = true
+            match_result = Some (MassageTechnique.Sync)
+      if not matched
+        if (scrutinee == MassageTechnique.Sync)
+          arg_val_2 = do
             mut ms: u64 = m.perc_ms
             (ms * 4) < total
-          if (_ca71)
-            _mf68 = true
-            _mres69 = Some (kneading)
-      if not _mf68
-        if (_ms67 == MassageTechnique.Sync)
-          _ca72 = do
+          if (arg_val_2)
+            matched = true
+            match_result = Some (kneading)
+      if not matched
+        if (scrutinee == MassageTechnique.Sync)
+          arg_val_3 = do
             mut ms: u64 = m.knead_ms
             (ms * 4) < total
-          if (_ca72)
-            _mf68 = true
-            _mres69 = Some (MassageTechnique.Knock)
-      if not _mf68
-        mut other = _ms67
-        _mf68 = true
-        _mres69 = Some (other)
-      _mres69.unwrap
-    Some _mv73
+          if (arg_val_3)
+            matched = true
+            match_result = Some (MassageTechnique.Knock)
+      if not matched
+        mut other = scrutinee
+        matched = true
+        match_result = Some (other)
+      match_result.unwrap
+    Some match_val
 
   ## The lower mech's speed level in this stage, when it can be told. A manual session
   ## reports it. A built-in does not (the field reads 2 throughout), but the kneading motor's
@@ -765,10 +731,10 @@ impl RawPhase
       return None
     mut rate = (((trunc_i64 self.lower_turn_units) as f32) * 1000.0) / ((trunc_i64 self.lower_turn_ms) as f32)
     mut best_i: i64 = 0
-    mut best_diff: f32 = 1.0e9
+    mut best_diff: f64 = 1.0e9
     mut ri: i64 = 0
     while ri < LOWER_KNEAD_RATES.length
-      d = math_fabs (LOWER_KNEAD_RATES[ri] - rate)
+      d = math_fabs ((LOWER_KNEAD_RATES[ri] - rate) as f64)
       if ri == 0 or d < best_diff
         best_diff = d
         best_i = ri
@@ -815,21 +781,19 @@ def hist_range hist:Array[u32] -> Option[TrackRange]
   mut total: u64 = (hist.map (fn (v:u32) = trunc_u64 v)).sum
   if total == 0
     return None
-  _tmp79 = fn (q:u64)
+  helper = fn (q:u64)
     mut need = (total * q) / 100
     mut acc = 0
-    for _for76 in hist.enumerate
-      mut pos = _for76.0
-      mut v = _for76.1
+    for (mut pos, mut v) in hist.enumerate
       acc += trunc_u64 v
-      mut _sc78 = (v > 0)
-      if _sc78
-        _mx77 = 1
-        _sc78 = (acc >= (if (need > _mx77) == true then need else _mx77))
-      if (_sc78 and true)
+      mut cond = (v > 0)
+      if cond
+        max_val = 1
+        cond = (acc >= (if (need > max_val) == true then need else max_val))
+      if (cond and true)
         return trunc_u8 pos
     255
-  mut at = _tmp79
+  mut at = helper
   Some (TrackRange.new (at 8) (at 92))
 
 def build_raw_phases samples:Array[Sample] -> Array[RawPhase]
@@ -843,80 +807,67 @@ def build_raw_phases samples:Array[Sample] -> Array[RawPhase]
     if ((st.running_state < 2) or (st.shoulder_scanning > 0)) or (st.shoulder_adjust_countdown > 0)
       continue
     mut sig = PhaseSignature.from_status st
-    _ifv89 = do
+    mut dt = do
       if (i + 1) < samples.length
-        _ss84 = samples[i + 1].t_ms
-        _ss85 = samples[i].t_ms
-        _mn86 = if (_ss84 > _ss85) == true then (_ss84 - _ss85) else 0
-        _mn87 = 15000
-        _tv88 = if (_mn86 < _mn87) == true then _mn86 else _mn87
-        _tv88
+        lhs_val = samples[i + 1].t_ms
+        lhs_val_2 = samples[i].t_ms
+        min_val = if (lhs_val > lhs_val_2) == true then (lhs_val - lhs_val_2) else 0
+        min_val_2 = 15000
+        if (min_val < min_val_2) == true then min_val else min_val_2
       else
         600
-    mut dt = _ifv89
     mut width_ms = [0; 4]
     if (not st.mechs.upper_kneading) and ((st.width_level >= 1) and (st.width_level <= 3))
       width_ms[trunc_i64 st.width_level] = dt
     mut air = st.air_live.as_array
-    _mn90 = trunc_u64 4294967295
-    mut weight = trunc_u32 (if (dt < _mn90) == true then dt else _mn90)
+    min_val_3 = trunc_u64 4294967295
+    mut weight = trunc_u32 (if (dt < min_val_3) == true then dt else min_val_3)
     mut upper_hist = [0; 256]
     if st.walk_percent > 0
       upper_hist[trunc_i64 st.walk_percent] = weight
     mut percussing = st.mechs.lower_percussing
-    _mv96 = do
-      _ms91 = (i.checked_sub 1).map (fn (j) = samples[j])
-      mut _mf92 = false
-      mut _mres93: Option[(u64, u64)] = None
-      if not _mf92
-        if (_ms91.is_some)
-          mut prev = (_ms91.unwrap)
-          if (st.mechs.lower_kneading)
-            _mf92 = true
-            _ss94 = samples[i].t_ms
-            _ss95 = prev.t_ms
-            mut gap = if (_ss94 > _ss95) == true then (_ss94 - _ss95) else 0
-            _ks_raw = LiveMechs.knead_step prev.st.mechs.lower_knead_angle st.mechs.lower_knead_angle
-            mut step = trunc_u64 (if _ks_raw < 0 then -_ks_raw else _ks_raw)
-            _mres93 = Some (if (((gap >= 100) and (gap <= LOWER_RATE_MAX_GAP_MS)) and (step <= (trunc_u64 LiveMechs.KNEAD_DIR_MAX_STEP))) == true then (step, gap) else (0, 0))
-      if not _mf92
-        _mf92 = true
-        _mres93 = Some ((0, 0))
-      _mres93.unwrap
-    mut lower_turn = _mv96
+    mut lower_turn = match (i.checked_sub 1).map (fn (j) = samples[j])
+      Some(mut prev) if st.mechs.lower_kneading ->
+        lhs_val_3 = samples[i].t_ms
+        lhs_val_4 = prev.t_ms
+        mut gap = if (lhs_val_3 > lhs_val_4) == true then (lhs_val_3 - lhs_val_4) else 0
+        _ks_raw = LiveMechs.knead_step prev.st.mechs.lower_knead_angle st.mechs.lower_knead_angle
+        mut step = trunc_u64 (if _ks_raw < 0 then -_ks_raw else _ks_raw)
+        if (((gap >= 100) and (gap <= LOWER_RATE_MAX_GAP_MS)) and (step <= (trunc_u64 LiveMechs.KNEAD_DIR_MAX_STEP))) == true then (step, gap) else (0, 0)
+      _ -> (0, 0)
     mut lower_hist = [0; 256]
     if (st.mechs.lower_kneading or st.mechs.lower_travelling) or percussing
       lower_hist[trunc_i64 st.mechs.lower_track] = weight
-    _blk97 = do
+    block_val = do
       mut h = [0; 256]
       h[trunc_i64 st.mechs.backrest_rest] = weight
       h
-    _blk98 = do
+    block_val_2 = do
       mut h = [0; 256]
       h[trunc_i64 st.mechs.legrest_rest] = weight
       h
-    _blk101 = do
+    block_val_3 = do
       mut m = [0; 32]
-      _mn99 = trunc_i64 st.upper_manual_mode
-      _mn100 = 31
-      m[if (_mn99 < _mn100) == true then _mn99 else _mn100] = dt
+      min_val_4 = trunc_i64 st.upper_manual_mode
+      min_val_5 = 31
+      m[if (min_val_4 < min_val_5) == true then min_val_4 else min_val_5] = dt
       m
-    _blk104 = do
+    block_val_4 = do
       mut m = [0; 8]
       if st.lower_manual_mode > 0
-        _mn102 = trunc_i64 st.lower_speed
-        _mn103 = 7
-        m[if (_mn102 < _mn103) == true then _mn102 else _mn103] = dt
+        min_val_6 = trunc_i64 st.lower_speed
+        min_val_7 = 7
+        m[if (min_val_6 < min_val_7) == true then min_val_6 else min_val_7] = dt
       m
-    _blk107 = do
+    block_val_5 = do
       mut m = [UpperMotors.default_val; 32]
-      _mn105 = trunc_i64 st.upper_manual_mode
-      _mn106 = 31
-      m[if (_mn105 < _mn106) == true then _mn105 else _mn106] = UpperMotors { knead_ms: if (st.upper_speed > 0) == true then dt else 0, perc_ms: if (st.upper_perc_speed > 0) == true then dt else 0, forward_ms: if (st.mechs.upper_knead_dir > 0) == true then dt else 0, reverse_ms: if (st.mechs.upper_knead_dir < 0) == true then dt else 0 }
+      min_val_8 = trunc_i64 st.upper_manual_mode
+      min_val_9 = 31
+      m[if (min_val_8 < min_val_9) == true then min_val_8 else min_val_9] = UpperMotors { knead_ms: if (st.upper_speed > 0) == true then dt else 0, perc_ms: if (st.upper_perc_speed > 0) == true then dt else 0, forward_ms: if (st.mechs.upper_knead_dir > 0) == true then dt else 0, reverse_ms: if (st.mechs.upper_knead_dir < 0) == true then dt else 0 }
       m
-    _mn108 = st.strength_4d
-    _mn109 = 5
-    mut span = RawPhase { sig: sig, duration_ms: dt, upper_hist: upper_hist, lower_hist: lower_hist, lower_knead_ms: if (st.mechs.lower_kneading and (not percussing)) == true then dt else 0, lower_travel_ms: if ((st.mechs.lower_travelling and (not st.mechs.lower_kneading)) and (not percussing)) == true then dt else 0, lower_percuss_ms: if (percussing) == true then dt else 0, back_hist: _blk97, legs_hist: _blk98, upper_ms: _blk101, lower_turn_units: lower_turn.0, lower_turn_ms: lower_turn.1, lower_speed_ms: _blk104, upper_motors: _blk107, depth_max: if (_mn108 < _mn109) == true then _mn108 else _mn109, width_ms: width_ms, air_on: [trunc_u32 air[0], trunc_u32 air[1], trunc_u32 air[2], trunc_u32 air[3], trunc_u32 air[4]], air_n: 1, air_levels: [st.air_shoulder_level, st.air_back_level, st.air_hip_level, st.air_leg_level, st.air_foot_level] }
+    min_val_10 = st.strength_4d
+    min_val_11 = 5
+    mut span = RawPhase { sig: sig, duration_ms: dt, upper_hist: upper_hist, lower_hist: lower_hist, lower_knead_ms: if (st.mechs.lower_kneading and (not percussing)) == true then dt else 0, lower_travel_ms: if ((st.mechs.lower_travelling and (not st.mechs.lower_kneading)) and (not percussing)) == true then dt else 0, lower_percuss_ms: if (percussing) == true then dt else 0, back_hist: block_val, legs_hist: block_val_2, upper_ms: block_val_3, lower_turn_units: lower_turn.0, lower_turn_ms: lower_turn.1, lower_speed_ms: block_val_4, upper_motors: block_val_5, depth_max: if (min_val_10 < min_val_11) == true then min_val_10 else min_val_11, width_ms: width_ms, air_on: [trunc_u32 air[0], trunc_u32 air[1], trunc_u32 air[2], trunc_u32 air[3], trunc_u32 air[4]], air_n: 1, air_levels: [st.air_shoulder_level, st.air_back_level, st.air_hip_level, st.air_leg_level, st.air_foot_level] }
     if not spans.is_empty
       mut last = spans[-1]
       if last.sig == sig
@@ -1028,113 +979,61 @@ pub def capture_to_routine rec:CaptureRecord -> Routine
     mut upper_off = p.sig.upper_mode == 0
     mut upper = if (upper_off) == true then (Some MassageTechnique.Knead) else (p.upper_technique builtin)
     mut lower_speed: Option[u8] = None
-    _ifv134 = do
-      if let Some(_ifb116) = upper
-        mut upper_tech = _ifb116
+    branch_val = do
+      if let Some(mut upper_tech) = upper
         mut (lower_tech, lower_source) = p.lower_technique
-        _mv120 = do
-          _ms117 = (lower_tech, lower_source)
-          mut _mf118 = false
-          mut _mres119: Option[Option[String]] = None
-          if not _mf118
-            if ((_ms117.0.is_some) and (_ms117.1 == LowerSource.TravelGuess))
-              mut l = (_ms117.0.unwrap)
-              _mf118 = true
-              _mres119 = Some (Some "Lower ${lower_short_name l}?")
-          if not _mf118
-            if ((_ms117.0.is_some) and (_ms117.1 == LowerSource.InPlace))
-              mut l = (_ms117.0.unwrap)
-              _mf118 = true
-              _mres119 = Some (Some "Lower ${lower_short_name l} in place")
-          if not _mf118
-            if ((_ms117.0.is_some))
-              mut l = (_ms117.0.unwrap)
-              _mf118 = true
-              _mres119 = Some (Some "Lower ${lower_short_name l}")
-          if not _mf118
-            if ((_ms117.0.is_none))
-              _mf118 = true
-              _mres119 = Some (None)
-          _mres119.unwrap
-        mut lower_name = _mv120
-        _mv124 = do
-          _ms121 = (upper_off, lower_name)
-          mut _mf122 = false
-          mut _mres123: Option[String] = None
-          if not _mf122
-            if ((_ms121.0 == false) and (_ms121.1.is_some))
-              mut l = (_ms121.1.unwrap)
-              _mf122 = true
-              _mres123 = Some ("${tech_short_name upper_tech} + $l")
-          if not _mf122
-            if ((_ms121.0 == false) and (_ms121.1.is_none))
-              _mf122 = true
-              _mres123 = Some (tech_short_name upper_tech)
-          if not _mf122
-            if ((_ms121.0 == true) and (_ms121.1.is_some))
-              mut l = (_ms121.1.unwrap)
-              _mf122 = true
-              _mres123 = Some (l)
-          if not _mf122
-            if ((_ms121.0 == true) and (_ms121.1.is_none))
-              _mf122 = true
-              _mres123 = Some ("Rest")
-          _mres123.unwrap
-        mut head = _mv124
-        _cl125 = p.sig.speed
-        mut speed = if (_cl125 < 1) == true then 1 else (if (_cl125 > 5) == true then 5 else _cl125)
+        mut lower_name = match (lower_tech, lower_source)
+          (Some(mut l), LowerSource.TravelGuess) -> Some "Lower ${lower_short_name l}?"
+          (Some(mut l), LowerSource.InPlace) -> Some "Lower ${lower_short_name l} in place"
+          (Some(mut l), _) -> Some "Lower ${lower_short_name l}"
+          (None, _) -> None
+          _ -> panic "non-exhaustive match"
+        mut head = match (upper_off, lower_name)
+          (false, Some(mut l)) -> "${tech_short_name upper_tech} + $l"
+          (false, None) -> tech_short_name upper_tech
+          (true, Some(mut l)) -> l
+          (true, None) -> "Rest"
+          _ -> panic "non-exhaustive match"
+        clamped_in = p.sig.speed
+        mut speed = if (clamped_in < 1) == true then 1 else (if (clamped_in > 5) == true then 5 else clamped_in)
         lower_speed = if lower_tech.is_some then p.lower_speed else None
         mut upper_range = p.upper_range.filter (fn (_) = not upper_off)
         mut lower_range = if lower_tech.is_some then p.lower_range else None
-        _mn126 = p.depth_max
-        _mn127 = 5
-        mut details = "4D ${if (_mn126 < _mn127) == true then _mn126 else _mn127}"
-        if let Some(_ifb128) = upper_range
-          mut r = _ifb128
+        min_val = p.depth_max
+        min_val_2 = 5
+        mut details = "4D ${if (min_val < min_val_2) == true then min_val else min_val_2}"
+        if let Some(mut r) = upper_range
           mut (a, b) = r.upper_pct
           details += " · Upper $a–$b%"
-        if let Some(_ifb129) = lower_range
-          mut r = _ifb129
+        if let Some(mut r) = lower_range
           mut (a, b) = r.lower_pct
           details += " · Lower $a–$b%"
-        if let Some(_ifb130) = lower_speed.filter (fn (l) = (l != speed) or upper_off)
-          mut l = _ifb130
+        if let Some(mut l) = lower_speed.filter (fn (l) = (l != speed) or upper_off)
           details += " · Lower speed $l"
-        if let Some(_ifb131) = p.recline.filter (fn (_) = reclined)
-          mut pose = _ifb131
+        if let Some(mut pose) = p.recline.filter (fn (_) = reclined)
           mut (back, legs) = pose.pct
           details += " · Back $back% · Legs $legs%"
         ranges = (upper_range, lower_range)
-        _mn132 = p.depth_max
-        _mn133 = 5
-        (StepMode.Manual upper_tech lower_tech (decode_focus_zone p.sig.focus_zone) p.width speed (if (_mn132 < _mn133) == true then _mn132 else _mn133), "$head ($details)")
+        min_val_3 = p.depth_max
+        min_val_4 = 5
+        (StepMode.Manual upper_tech lower_tech (decode_focus_zone p.sig.focus_zone) p.width speed (if (min_val_3 < min_val_4) == true then min_val_3 else min_val_4), "$head ($details)")
       else
         continue
         ()
-    mut (mode, title) = _ifv134
+    mut (mode, title) = branch_val
     steps.push (RoutineStep { title: title, duration_secs: duration_secs, mode: mode, zero_gravity: p.sig.zero_gravity, heat_back: p.sig.heat_back, heat_foot: p.sig.heat_foot, air_all: p.sig.air_all, foot_rollers: p.sig.foot_rollers, calf_rollers: p.sig.calf_rollers, airbags: p.airbags, upper_range: ranges.0, lower_range: ranges.1, recline: p.recline.filter (fn (_) = reclined), lower_speed: lower_speed, upper_off: upper_off })
-  _call140 = steps.all fn (s:RoutineStep)
-    mut _sc139 = s.upper_off
-    if _sc139
-      _ms135 = s.mode
-      mut _mr136: Option[bool] = Some false
-      mut _mm137 = false
-      if not _mm137
-        match _ms135
-          StepMode.Manual(_, _vf138, _, _, _, _) ->
-            if (_vf138.is_none)
-              _mm137 = true
-              _mr136 = Some (true)
-          _ -> ()
-      _sc139 = (_mr136 ?? false)
-    _sc139
-  if (_call140 and true)
+  call_res = steps.all fn (s:RoutineStep)
+    mut cond = s.upper_off
+    if cond
+      cond = (s.mode is StepMode.Manual(_, None, _, _, _, _))
+    cond
+  if (call_res and true)
     steps.clear
   if (not phases.is_empty) and (phases.any (fn (p:RawPhase) = (p.sig.upper_mode != 0) and (decode_upper_mode p.sig.upper_mode).is_none))
     steps.clear
     if rec.program_id > 0
-      _mx141 = 1
-      steps.push (RoutineStep { title: "${rec.program_name} — native program (unmapped telemetry)", duration_secs: trunc_u32 (if (elapsed_secs > _mx141) == true then elapsed_secs else _mx141), mode: StepMode.Auto rec.program_id, zero_gravity: phases[0].sig.zero_gravity, heat_back: phases[0].sig.heat_back, heat_foot: phases[0].sig.heat_foot, air_all: phases[0].sig.air_all, foot_rollers: phases[0].sig.foot_rollers, calf_rollers: phases[0].sig.calf_rollers, airbags: None, upper_range: None, lower_range: None, recline: None, lower_speed: None, upper_off: false })
+      max_val = 1
+      steps.push (RoutineStep { title: "${rec.program_name} — native program (unmapped telemetry)", duration_secs: trunc_u32 (if (elapsed_secs > max_val) == true then elapsed_secs else max_val), mode: StepMode.Auto rec.program_id, zero_gravity: phases[0].sig.zero_gravity, heat_back: phases[0].sig.heat_back, heat_foot: phases[0].sig.heat_foot, air_all: phases[0].sig.air_all, foot_rollers: phases[0].sig.foot_rollers, calf_rollers: phases[0].sig.calf_rollers, airbags: None, upper_range: None, lower_range: None, recline: None, lower_speed: None, upper_off: false })
   mut detail = if (rec.raw_frames.is_empty) == true then "an older recording that kept a frame only every few seconds, so short changes are missed" else "a full-rate recording"
   mut desc = "Editable approximation from ${rec.program_name} (${rec.sample_count} samples, $detail). Anything shorter than 8 s is folded into the stage before it; there is no limit on the number of stages. The upper technique is the manual one closest to what the built-in did: its kneading that turned in reverse is 'Rev Knead', and its 'Knock', which kneads as well, is 'Sync'. A built-in 'Sync' kneads in reverse while it knocks, which no manual technique does; it is replayed as Sync, kneading forward. The lower mech is measured, not guessed: 'Lower Knead' means its kneading motor was turning; 'Lower Tap in place' means the built-in held it in its percussion state on one spot (the chair does not say whether that is tap or knock, and real passages come in bursts); 'Lower Tap?' means it travelled its track without kneading, where percussion is likely but not shown. 4D is the highest level the stage reached. Airbag zones are those that inflated during the stage. Upper/Lower percentages are where each mech spent the stage (0% = top of its travel); when the routine runs, each mech is steered to that range. Back/Legs percentages are the recline pose the chair rested in (Back 0% = upright, 100% = flat; Legs 0% = down, 100% = raised); the backrest and legrest are steered there, backrest first."
   Routine { id: routine_id, name: "Telemetry: ${rec.program_name}", description: desc, power_off_at_end: false, steps: steps }
@@ -1151,12 +1050,10 @@ pub def finalize_unmapped_map map:Dict[i64, Array[u8]] -> Array[UnmappedByteDelt
   out
 
 pub def record_unmapped_bytes inout map:Dict[i64, Array[u8]] payload:Array[u8] -> ()
-  _mn142 = payload.length
-  _mn143 = 128
-  mut limit = if (_mn142 < _mn143) == true then _mn142 else _mn143
-  for _for144 in (payload.take limit).enumerate
-    mut offset = _for144.0
-    mut byte = _for144.1
+  min_val = payload.length
+  min_val_2 = 128
+  mut limit = if (min_val < min_val_2) == true then min_val else min_val_2
+  for (mut offset, mut byte) in (payload.take limit).enumerate
     if MAPPED_OFFSETS.contains offset
       continue
     mut entry: Array[u8] = map.get offset ?? []
@@ -1198,17 +1095,7 @@ def test_dense_samples_do_not_inflate_time_and_empty_scans_do_not_invent_a_massa
   mut routine = capture_to_routine rec
   assert_eq routine.total_secs 61
   assert_eq routine.steps[0].duration_secs 23
-  _ms145 = routine.steps[0].mode
-  mut _mr146: Option[bool] = Some false
-  mut _mm147 = false
-  if not _mm147
-    match _ms145
-      StepMode.Manual(_vf148, _, _, _, _, _) ->
-        if (_vf148 == MassageTechnique.Shiatsu)
-          _mm147 = true
-          _mr146 = Some (true)
-      _ -> ()
-  assert (_mr146 ?? false)
+  assert (routine.steps[0].mode is StepMode.Manual(MassageTechnique.Shiatsu, _, _, _, _, _))
   mut fi: i64 = 0
   while fi < rec.frames.length
     mut frame = rec.frames[fi]
@@ -1227,17 +1114,7 @@ def test_unknown_skill_uses_one_native_program_and_recordings_have_distinct_ids 
   mut routine = capture_to_routine rec
   assert_eq routine.steps.length 1
   assert_eq routine.total_secs 60
-  _ms149 = routine.steps[0].mode
-  mut _mr150: Option[bool] = Some false
-  mut _mm151 = false
-  if not _mm151
-    match _ms149
-      StepMode.Auto(_vf152) ->
-        if (_vf152 == 3)
-          _mm151 = true
-          _mr150 = Some (true)
-      _ -> ()
-  assert (_mr150 ?? false)
+  assert (routine.steps[0].mode is StepMode.Auto(3))
   rec.id = "another-recording"
   assert_ne routine.id (capture_to_routine rec).id
   rec.program_id = 0
@@ -1263,11 +1140,11 @@ test "telemetry_skill_codes_round_trip_to_runtime_commands"
 
 @test
 def test_independent_fields_do_not_raise_upper_pressure_or_global_air -> ()
-  mut _su153 = ChairStatus.default
-  _su153.upper_speed = 1
-  _su153.lower_speed = 5
-  _su153.air_shoulder_level = 5
-  mut st = _su153
+  mut updated = ChairStatus.default
+  updated.upper_speed = 1
+  updated.lower_speed = 5
+  updated.air_shoulder_level = 5
+  mut st = updated
   mut sig = PhaseSignature.from_status st
   assert_eq sig.speed 1
   assert_eq sig.air_all 0
@@ -1277,22 +1154,22 @@ test "independent_fields_do_not_raise_upper_pressure_or_global_air"
   test_independent_fields_do_not_raise_upper_pressure_or_global_air
 
 def mk_status mode:u8 zg:u8 air:u8 walk:u8 -> ChairStatus
-  mut _su154 = ChairStatus.default
-  _su154.running_state = 2
-  _su154.powered_on = true
-  _su154.paused = false
-  _su154.auto_program_id = 3
-  _su154.upper_manual_mode = mode
-  _su154.lower_manual_mode = if (mode > 0) == true then 1 else 0
-  _su154.upper_focus_zone = 2
-  _su154.width_level = 1
-  _su154.upper_speed = 4
-  _su154.strength_4d = 5
-  _su154.zero_gravity = zg
-  _su154.heat_back = 3
-  _su154.air_all_level = air
-  _su154.walk_percent = walk
-  _su154
+  mut updated = ChairStatus.default
+  updated.running_state = 2
+  updated.powered_on = true
+  updated.paused = false
+  updated.auto_program_id = 3
+  updated.upper_manual_mode = mode
+  updated.lower_manual_mode = if (mode > 0) == true then 1 else 0
+  updated.upper_focus_zone = 2
+  updated.width_level = 1
+  updated.upper_speed = 4
+  updated.strength_4d = 5
+  updated.zero_gravity = zg
+  updated.heat_back = 3
+  updated.air_all_level = air
+  updated.walk_percent = walk
+  updated
 
 @test
 def test_transforms_multi_phase_capture_and_debounces_glitches -> ()
@@ -1309,29 +1186,8 @@ def test_transforms_multi_phase_capture_and_debounces_glitches -> ()
   assert_eq routine.steps.length 2
   assert_eq routine.steps[0].duration_secs 183
   assert_eq routine.steps[1].duration_secs (4 * 60)
-  _ms155 = routine.steps[0].mode
-  mut _mr156: Option[bool] = Some false
-  mut _mm157 = false
-  if not _mm157
-    match _ms155
-      StepMode.Manual(_vf158, _, _, _, _, _) ->
-        if (_vf158 == MassageTechnique.Knead)
-          _mm157 = true
-          _mr156 = Some (true)
-      _ -> ()
-  assert (_mr156 ?? false)
-  _ms159 = routine.steps[1].mode
-  mut _mr160: Option[bool] = Some false
-  mut _mm161 = false
-  if not _mm161
-    match _ms159
-      StepMode.Manual(_vf162, _, _, _, _, _vf163) ->
-        if (_vf162 == MassageTechnique.Shiatsu4D)
-          if (_vf163 == 5)
-            _mm161 = true
-            _mr160 = Some (true)
-      _ -> ()
-  assert (_mr160 ?? false)
+  assert (routine.steps[0].mode is StepMode.Manual(MassageTechnique.Knead, _, _, _, _, _))
+  assert (routine.steps[1].mode is StepMode.Manual(MassageTechnique.Shiatsu4D, _, _, _, _, 5))
 
 test "transforms_multi_phase_capture_and_debounces_glitches"
   test_transforms_multi_phase_capture_and_debounces_glitches
@@ -1379,18 +1235,15 @@ test "skips_auto_adjust_and_shoulder_scan_frames_when_extracting_routine"
 ## `IMPERIAL_CAPTURE=/path/auto-3-....json cargo test -p imperial-protocol -- --ignored --nocapture`
 @test
 def test_print_routine_for_real_capture -> ()
-  _le164 = env.var "IMPERIAL_CAPTURE"
-  if _le164.is_err
+  let Ok(mut path) = env.var "IMPERIAL_CAPTURE" else
     return ()
-  mut path = (_le164.unwrap)
   for p in path.split ":"
     if let Ok(txt) = fs.read_text p
       if let Ok(rec) = CaptureRecord.from_json txt
         mut r = capture_to_routine rec
         print "== ${rec.program_name} (${r.steps.length} steps)"
         for s in r.steps
-          _opt165 = (StageSteering.for_step s).map (fn (p) = "${p.upper_plan} / ${p.lower_plan}")
-          mut plan = _opt165 ?? "focus zone"
+          mut plan = ((StageSteering.for_step s).map (fn (p) = "${p.upper_plan} / ${p.lower_plan}")) ?? "focus zone"
           print "  ${s.duration_secs}s ${s.title} steer: $plan"
 
 test "print_routine_for_real_capture"
@@ -1398,12 +1251,12 @@ test "print_routine_for_real_capture"
 
 @test
 def test_running_technique_is_not_resent -> ()
-  mut _su166 = ChairStatus.default
-  _su166.powered_on = true
-  _su166.running_state = 3
-  _su166.upper_manual_mode = 1
-  _su166.lower_manual_mode = 3
-  mut st = _su166
+  mut updated = ChairStatus.default
+  updated.powered_on = true
+  updated.running_state = 3
+  updated.upper_manual_mode = 1
+  updated.lower_manual_mode = 3
+  mut st = updated
   assert (command_already_active st (ChairCommand.UpperTechnique MassageTechnique.Knead))
   assert (not (command_already_active st (ChairCommand.UpperTechnique MassageTechnique.Tap)))
   assert (command_already_active st (ChairCommand.LowerTechnique LowerMechTechnique.Tap))
@@ -1438,64 +1291,25 @@ def test_lower_mech_is_measured_from_its_motor_and_track -> ()
     mut t = i * 200
     mut turn = trunc_u8 ((i * 4) % 81)
     mut walk = trunc_u8 (i % 60)
-    _mv170 = do
-      _ms167 = i
-      mut _mf168 = false
-      mut _mres169: Option[Array[u8]] = None
-      if not _mf168
-        if ((_ms167 >= 0) and (_ms167 <= 299))
-          _mf168 = true
-          _mres169 = Some (payload 1 (100 + walk) 40 turn 38)
-      if not _mf168
-        if ((_ms167 >= 300) and (_ms167 <= 599))
-          _mf168 = true
-          _mres169 = Some (payload 1 (100 + walk) walk turn turn)
-      if not _mf168
-        _mf168 = true
-        _mres169 = Some (payload 1 (100 + walk) walk turn 0)
-      _mres169.unwrap
-    mut p = _mv170
+    mut p = match i
+      0..=299 -> payload 1 (100 + walk) 40 turn 38
+      300..=599 -> payload 1 (100 + walk) walk turn turn
+      _ -> payload 1 (100 + walk) walk turn 0
     raw.push (RawFrame.new t p)
   mut rec = CaptureRecord { id: "measured", program_id: 3, program_name: "Neck & Shoulder", started_at_ms: 0, duration_secs: 180, sample_count: trunc_u32 raw.length, exposed_manual_telemetry: true, min_walk_pct: 0, max_walk_pct: 0, unmapped_byte_changes: [], frames: [], generated_routine_id: None, poll_interval_ms: 150, raw_frames: raw, segments: [] }
   mut routine = capture_to_routine rec
-  _call175 = routine.steps.map fn (s)
-    _mv174 = do
-      _ms171 = s.mode
-      mut _mf172 = false
-      mut _mres173: Option[Option[LowerMechTechnique]] = None
-      if not _mf172
-        match _ms171
-          StepMode.Manual(_, lower_technique, _, _, _, _) ->
-            _mf172 = true
-            _mres173 = Some (lower_technique)
-          _ -> ()
-      if not _mf172
-        match _ms171
-          StepMode.Auto(_) ->
-            _mf172 = true
-            _mres173 = Some (None)
-          _ -> ()
-      _mres173.unwrap
-    _mv174
-  mut lowers: Array[Option[LowerMechTechnique]] = _call175
+  mut lowers: Array[Option[LowerMechTechnique]] = routine.steps.map fn (s)
+    match s.mode
+      StepMode.Manual(_, lower_technique, _, _, _, _) -> lower_technique
+      StepMode.Auto(_) -> None
+      _ -> panic "non-exhaustive match"
   assert_eq lowers [None, Some LowerMechTechnique.Knead, Some LowerMechTechnique.Tap]
   assert (routine.steps[1].title.contains "+ Lower Knead (")
   assert (routine.steps[2].title.contains "+ Lower Tap? (")
   assert_eq routine.total_secs 180
   for step in routine.steps
     assert ((step.duration_secs >= 55) and (step.duration_secs <= 65))
-    _ms176 = step.mode
-    mut _mr177: Option[bool] = Some false
-    mut _mm178 = false
-    if not _mm178
-      match _ms176
-        StepMode.Manual(_, _, _, _, _vf179, _vf180) ->
-          if (_vf179 == 2)
-            if (_vf180 == 3)
-              _mm178 = true
-              _mr177 = Some (true)
-        _ -> ()
-    assert (_mr177 ?? false)
+    assert (step.mode is StepMode.Manual(_, _, _, _, 2, 3))
 
 test "lower_mech_is_measured_from_its_motor_and_track"
   test_lower_mech_is_measured_from_its_motor_and_track
@@ -1507,12 +1321,12 @@ def record_raw raw:Array[RawFrame] secs:u32 -> CaptureRecord
 def upper_stretches program_id:u8 stretches:Array[(u8, u8, u8, i32)] -> Routine
   mut raw: Array[RawFrame] = []
   mut angle = 40
-  for _for181 in stretches.enumerate
-    mut n = _for181.0
-    mut label = (_for181.1).0
-    mut knead = (_for181.1).1
-    mut perc = (_for181.1).2
-    mut step = (_for181.1).3
+  for entry in stretches.enumerate
+    mut n = entry.0
+    mut label = (entry.1).0
+    mut knead = (entry.1).1
+    mut perc = (entry.1).2
+    mut step = (entry.1).3
     for i in 0..300
       angle = (((angle + step) % 81) + 81) % 81
       mut p = payload label 120 40 (trunc_u8 angle) 38
@@ -1555,9 +1369,7 @@ def lower_kneading program_id:u8 gap_ms:u64 stretches:Array[i32] -> Routine
   mut raw: Array[RawFrame] = []
   mut angle = 0
   mut t = 0
-  for _for187 in stretches.enumerate
-    mut n = _for187.0
-    mut step = _for187.1
+  for (mut n, mut step) in stretches.enumerate
     mut frames = 60000 / gap_ms
     for _ in 0..frames
       angle = (((angle + step) % 81) + 81) % 81
@@ -1582,19 +1394,9 @@ def test_a_builtins_lower_speed_comes_from_how_fast_its_kneading_motor_turns -> 
   assert (cmds.contains (ChairCommand.Speed MechSelector.Lower 3))
   mut coarse = lower_kneading 3 600 [12, 18]
   assert (coarse.steps.all (fn (s) = s.lower_speed.is_none))
-  _call192 = coarse.steps.all fn (s)
-    _ms188 = s.mode
-    mut _mr189: Option[bool] = Some false
-    mut _mm190 = false
-    if not _mm190
-      match _ms188
-        StepMode.Manual(_, _vf191, _, _, _, _) ->
-          if ((_vf191.is_some) and ((_vf191.unwrap) == LowerMechTechnique.Knead))
-            _mm190 = true
-            _mr189 = Some (true)
-        _ -> ()
-    _mr189 ?? false
-  assert _call192
+  call_res = coarse.steps.all fn (s)
+    (s.mode is StepMode.Manual(_, Some(LowerMechTechnique.Knead), _, _, _, _))
+  assert call_res
 
 test "a_builtins_lower_speed_comes_from_how_fast_its_kneading_motor_turns"
   test_a_builtins_lower_speed_comes_from_how_fast_its_kneading_motor_turns
@@ -1620,11 +1422,11 @@ def test_a_resting_upper_mech_gives_a_lower_only_stage -> ()
   assert (lower_only.title.starts_with "Lower Tap (")
   assert_eq lower_only.lower_speed (Some 4)
   assert lower_only.upper_range.is_none
-  _call195 = lower_only.to_commands.any fn (c)
+  call_res = lower_only.to_commands.any fn (c)
     match c
       ChairCommand.UpperTechnique(_) -> true
       _ -> false
-  assert (not _call195)
+  assert (not call_res)
   assert (routine.steps[1].upper_off and (routine.steps[1].title.starts_with "Rest ("))
   mut raw: Array[RawFrame] = []
   for i in 0..300
@@ -1647,24 +1449,13 @@ def test_each_recline_pose_is_a_stage_and_the_travel_belongs_to_the_one_before -
     mut walk = trunc_u8 (i % 40)
     mut turn = trunc_u8 ((i * 4) % 81)
     mut p = payload 1 (120 + walk) 40 turn 38
-    _mv199 = do
-      _ms196 = i
-      mut _mf197 = false
-      mut _mres198: Option[(u8, u8, bool)] = None
-      if not _mf197
-        if ((_ms196 >= 0) and (_ms196 <= 299))
-          _mf197 = true
-          _mres198 = Some ((70, 200, false))
-      if not _mf197
-        if ((_ms196 >= 300) and (_ms196 <= 399))
-          _mf197 = true
-          mut f = ((trunc_i64 (i - 300)) as f32) / 100.0
-          _mres198 = Some ((trunc_u8 (70.0 + (130.0 * f)), trunc_u8 (200.0 - (195.0 * f)), true))
-      if not _mf197
-        _mf197 = true
-        _mres198 = Some ((200, 5, false))
-      _mres198.unwrap
-    mut (back, legs, moving) = _mv199
+    match_val = match i
+      0..=299 -> (70, 200, false)
+      300..=399 ->
+        mut f = ((trunc_i64 (i - 300)) as f32) / 100.0
+        (trunc_u8 (70.0 + (130.0 * f)), trunc_u8 (200.0 - (195.0 * f)), true)
+      _ -> (200, 5, false)
+    mut (back, legs, moving) = match_val
     p[10] = back
     p[11] = legs
     if (moving and true)
@@ -1676,11 +1467,11 @@ def test_each_recline_pose_is_a_stage_and_the_travel_belongs_to_the_one_before -
   assert_eq got exp_got
   assert (routine.steps[0].title.ends_with "· Back 35% · Legs 100%)")
   assert (routine.steps[1].title.ends_with "· Back 100% · Legs 3%)")
-  _call202 = routine.steps[0].to_commands.any fn (c)
+  call_res = routine.steps[0].to_commands.any fn (c)
     match c
       ChairCommand.ZeroGravity(_) -> true
       _ -> false
-  assert (not _call202)
+  assert (not call_res)
 
 test "each_recline_pose_is_a_stage_and_the_travel_belongs_to_the_one_before"
   test_each_recline_pose_is_a_stage_and_the_travel_belongs_to_the_one_before
@@ -1692,23 +1483,11 @@ def test_builtin_percussion_state_becomes_a_lower_tap_stage_on_its_spot -> ()
     mut t = i * 200
     mut walk = trunc_u8 (i % 40)
     mut turn = trunc_u8 ((i * 4) % 81)
-    _mv206 = do
-      _ms203 = i
-      mut _mf204 = false
-      mut _mres205: Option[i64] = None
-      if not _mf204
-        if ((_ms203 >= 0) and (_ms203 <= 64))
-          _mf204 = true
-          _mres205 = Some (1)
-      if not _mf204
-        if ((_ms203 >= 65) and (_ms203 <= 399))
-          _mf204 = true
-          _mres205 = Some (if (((i - 65) % 70) < 50) == true then 4 else 1)
-      if not _mf204
-        _mf204 = true
-        _mres205 = Some (10)
-      _mres205.unwrap
-    mut upper = _mv206
+    mut upper = match i
+      0..=64 -> 1
+      65..=399 ->
+        if (((i - 65) % 70) < 50) == true then 4 else 1
+      _ -> 10
     mut p = payload upper (120 + walk) 2 turn 38
     if upper == 4
       p[23] = (p[23] | (2 << 2))
@@ -1718,26 +1497,11 @@ def test_builtin_percussion_state_becomes_a_lower_tap_stage_on_its_spot -> ()
       p[72] = 0x1F
     raw.push (RawFrame.new t p)
   mut routine = capture_to_routine (record_raw raw 160)
-  _call211 = routine.steps.map fn (s)
-    _mv210 = do
-      _ms207 = s.mode
-      mut _mf208 = false
-      mut _mres209: Option[(String, u32, Option[LowerMechTechnique], Option[TrackRange])] = None
-      if not _mf208
-        match _ms207
-          StepMode.Manual(_, lower_technique, _, _, _, _) ->
-            _mf208 = true
-            _mres209 = Some ((s.title, s.duration_secs, lower_technique, s.lower_range))
-          _ -> ()
-      if not _mf208
-        match _ms207
-          StepMode.Auto(_) ->
-            _mf208 = true
-            _mres209 = Some ((s.title, s.duration_secs, None, None))
-          _ -> ()
-      _mres209.unwrap
-    _mv210
-  mut got: Array[(String, u32, Option[LowerMechTechnique], Option[TrackRange])] = _call211
+  mut got: Array[(String, u32, Option[LowerMechTechnique], Option[TrackRange])] = routine.steps.map fn (s)
+    match s.mode
+      StepMode.Manual(_, lower_technique, _, _, _, _) -> (s.title, s.duration_secs, lower_technique, s.lower_range)
+      StepMode.Auto(_) -> (s.title, s.duration_secs, None, None)
+      _ -> panic "non-exhaustive match"
   assert_eq got.length 3
   assert (got[0].0.starts_with "Knead + Lower Tap in place (")
   assert (got[1].0.starts_with "Sync + Lower Tap in place (")

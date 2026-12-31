@@ -47,8 +47,7 @@ struct Args
   no_auth: bool
 
 def main -> ()
-  _opt0 = log.EnvFilter.try_from_default_env
-  (log.fmt.with_env_filter (_opt0 ?? "imperial_server=info,tower_http=info")).init
+  (log.fmt.with_env_filter ((log.EnvFilter.try_from_default_env) ?? "imperial_server=info,tower_http=info")).init
   mut args = Args.parse
   mut read_only = if (args.control) == true then false else args.read_only
   storage.init_data_dir args.data_dir
@@ -58,34 +57,29 @@ def main -> ()
   ctrl.spawn_link_supervisor
   mut seq = RoutineSequencer.new ctrl
   mut cap = CaptureEngine.new ctrl seq
-  if let Some(_ifb1) = args.mac
-    mut mac = _ifb1
+  if let Some(mut mac) = args.mac
     mut mac = mac.trim
     if not mac.is_empty
       mut ctrl_bg = ctrl
-      _sp3 = fn ()
-        if let Err(_ifb2) = ctrl_bg.connect mac
-          mut e = _ifb2
+      task = fn ()
+        if let Err(mut e) = ctrl_bg.connect mac
           log.warn "Auto-connect to $mac failed: $e"
           ()
         else
           ()
-      spawn _sp3
+      spawn task
   mut auth = AuthManager.new args.username (if (args.no_auth) == true then None else (Some args.password))
   mut state = AppState { ctrl: ctrl, seq: seq, cap: cap, auth: auth }
   mut app = build_router state args.static_dir
-  _prs4 = "${args.bind}:${args.port}".parse[SocketAddr]
-  mut addr: SocketAddr = (if (_prs4.is_some) == true then Ok (_prs4.unwrap) else Err "parse error").expect "Invalid bind address/port"
+  parsed = "${args.bind}:${args.port}".parse[SocketAddr]
+  mut addr: SocketAddr = (if (parsed.is_some) == true then Ok (parsed.unwrap) else Err "parse error").expect "Invalid bind address/port"
   log.info "Infinity Ultra Imperial Controller starting on http://$addr"
-  _mv6 = do
-    _m5 = auth.configured_username
-    match _m5
-      Some(u) ->
-        mut u = u
-        "ENABLED (user '$u')"
-      None -> "DISABLED"
-  _fmt7 = if (read_only) == true then "READ-ONLY (unlock in UI to send commands)" else "CONTROL ENABLED"
-  log.info "Auth: $_mv6 | Safety mode: $_fmt7 | Demo: ${args.demo} | Static dir: ${args.static_dir.display} | Data file: ${storage.routines_file_path.display}"
+  match_val = match auth.configured_username
+    Some(mut u) ->
+      "ENABLED (user '$u')"
+    None -> "DISABLED"
+  formatted = if (read_only) == true then "READ-ONLY (unlock in UI to send commands)" else "CONTROL ENABLED"
+  log.info "Auth: $match_val | Safety mode: $formatted | Demo: ${args.demo} | Static dir: ${args.static_dir.display} | Data file: ${storage.routines_file_path.display}"
   mut listener = (net.TcpListener.bind addr).expect "Failed to bind TCP listener"
   (axum.serve listener app).expect "Server error"
 

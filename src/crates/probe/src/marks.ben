@@ -89,10 +89,10 @@ type Frames = Array[(u64, Array[u8])]
 type Marks = Array[(u64, String)]
 ## The recording's frames (epoch ms, bytes) and the marks, or what is wrong with the files.
 pub def load capture:Path marks:Path -> Result[(Frames, Marks), String]
-  _opt0 = read_json capture
-  mut c = (if (_opt0.is_some) == true then Ok (_opt0.unwrap) else Err "cannot read ${capture.display}")?
+  let Some(mut c) = read_json capture else
+    return Err "cannot read ${capture.display}"
   mut t0 = c["started_at_ms"].as_u64 ?? 0
-  mut frames: Frames = (((c["raw_frames"].as_array.map (fn (_v) = _v)) ?? []).filter_map (fn (f) = Some (t0 + (f[0].as_u64?), (unhex (f[1].as_str?))?))).filter (fn (_cp0) = _cp0.1.length == 128)
+  mut frames: Frames = (((c["raw_frames"].as_array.map (fn (_v) = _v)) ?? []).filter_map (fn (f) = Some (t0 + (f[0].as_u64?), (unhex (f[1].as_str?))?))).filter (fn (pair) = pair.1.length == 128)
   if frames.is_empty
     return Err "${capture.display} holds no full-rate frames"
   mut marks = read_marks marks
@@ -103,62 +103,48 @@ pub def load capture:Path marks:Path -> Result[(Frames, Marks), String]
 ## Each mark with the time its step ends (the next mark, or just after the last frame).
 def steps frames:Frames marks:Marks -> Array[(u64, String, u64)]
   mut last = frames[frames.length - 1].0 + 1
-  _call1 = marks.enumerate.map fn (_cp0)
-    mut i = _cp0.0
-    mut t = (_cp0.1).0
-    mut label = (_cp0.1).1
+  marks.enumerate.map fn (pair)
+    mut i = pair.0
+    mut t = (pair.1).0
+    mut label = (pair.1).1
     (t, label, ((marks.get (i + 1)).map (fn (m) = m.0)) ?? last)
-  _call1
 
 ## One line per marked step.
 pub def summary frames:Frames marks:Marks -> String
   mut out = ""
-  _call3 = OFFSETS.map fn (o)
-    _fmt2 = _ben_fmt_pad "$o" 2 " " -1
-    "b$_fmt2 range  chg"
-  mut heads: Array[String] = _call3
-  _fmt4 = "step"
-  _fmt5 = heads.join " | "
-  out += "$_fmt4   n | b27 b6 | $_fmt5 | up lo zone" + "\n"
-  for _for6 in steps frames marks
-    mut start = _for6.0
-    mut label = _for6.1
-    mut r_end = _for6.2
-    mut fs: Array[Array[u8]] = (frames.filter (fn (_cp0) = (start <= _cp0.0) and (_cp0.0 < r_end))).map (fn (f) = f.1)
-    _le7 = fs.last
-    if _le7.is_none
+  mut heads: Array[String] = OFFSETS.map fn (o)
+    formatted = _ben_fmt_pad "$o" 2 " " -1
+    "b$formatted range  chg"
+  formatted_2 = "step"
+  formatted_3 = heads.join " | "
+  out += "$formatted_2   n | b27 b6 | $formatted_3 | up lo zone" + "\n"
+  for (mut start, mut label, mut r_end) in steps frames marks
+    mut fs: Array[Array[u8]] = (frames.filter (fn (pair) = (start <= pair.0) and (pair.0 < r_end))).map (fn (f) = f.1)
+    let Some(mut last) = fs.last else
       out += "${_ben_fmt_pad (head label 44) 44 " " -1}   0" + "\n"
       continue
-    mut last = (_le7.unwrap)
-    _call8 = OFFSETS.map fn (o)
+    mut cols: Array[String] = OFFSETS.map fn (o)
       mut v: Array[u8] = fs.map (fn (b:Array[u8]) = b[o])
       "${_ben_fmt_pad "${v.min.unwrap}" 3 " " 1}-${_ben_fmt_pad "${v.max.unwrap}" 3 " " 1} ${_ben_fmt_pad "${changes v}" 4 " " 1}"
-    mut cols: Array[String] = _call8
-    _fmt9 = cols.join " | "
-    out += "${_ben_fmt_pad (head label 44) 44 " " -1} ${_ben_fmt_pad "${fs.length}" 3 " " 1} | ${_ben_fmt_hex (last[27] as i64) 2 false} ${_ben_fmt_pad "${last[6]}" 3 " " 1} | $_fmt9 | ${_ben_fmt_pad "${last[18]}" 2 " " 1} ${_ben_fmt_pad "${last[19]}" 2 " " 1} ${_ben_fmt_hex (last[20] as i64) 2 false}" + "\n"
+    formatted_4 = cols.join " | "
+    out += "${_ben_fmt_pad (head label 44) 44 " " -1} ${_ben_fmt_pad "${fs.length}" 3 " " 1} | ${_ben_fmt_hex (last[27] as i64) 2 false} ${_ben_fmt_pad "${last[6]}" 3 " " 1} | $formatted_4 | ${_ben_fmt_pad "${last[18]}" 2 " " 1} ${_ben_fmt_pad "${last[19]}" 2 " " 1} ${_ben_fmt_hex (last[20] as i64) 2 false}" + "\n"
   out
 
 ## Every `step`th frame of the steps whose label contains `want`, from one second before
 ## the mark.
 pub def dump frames:Frames marks:Marks want:String step:i64 -> String
   mut out = ""
-  for _for10 in steps frames marks
-    mut start = _for10.0
-    mut label = _for10.1
-    mut r_end = _for10.2
+  for (mut start, mut label, mut r_end) in steps frames marks
     if not (label.contains want)
       continue
-    _call12 = frames.filter fn (_cp0)
-      mut t = _cp0.0
-      _ss11 = 1000
-      ((if (start > _ss11) == true then (start - _ss11) else 0) <= t) and (t < r_end)
-    mut fs: Array[(u64, Array[u8])] = _call12
+    mut fs: Array[(u64, Array[u8])] = frames.filter fn (pair)
+      mut t = pair.0
+      lhs_val = 1000
+      ((if (start > lhs_val) == true then (start - lhs_val) else 0) <= t) and (t < r_end)
     out += "== $label frames ${fs.length}" + "\n"
     out += "   t(s) | b6 b27 b24 |  b8  b9 b10 b11 | b28 b29 | b18 b19 b20 | b21 b22 b23 | b44 b48 b49 b50 b51" + "\n"
-    _mx13 = 1
-    for _for14 in fs.step_by (if (step > _mx13) == true then step else _mx13)
-      mut t = _for14.0
-      mut b = _for14.1
+    max_val = 1
+    for (mut t, mut b) in fs.step_by (if (step > max_val) == true then step else max_val)
       ts = _ben_fmt_pad (_ben_fmt_float ((((trunc_i64 t) as f64) - ((trunc_i64 start) as f64)) / 1000.0) 1) 8 " " 1
       out += "$ts | ${_ben_fmt_pad "${b[6]}" 2 " " 1} ${_ben_fmt_hex (b[27] as i64) 2 false} ${_ben_fmt_hex (b[24] as i64) 2 false} | ${_ben_fmt_pad "${b[8]}" 3 " " 1} ${_ben_fmt_pad "${b[9]}" 3 " " 1} ${_ben_fmt_pad "${b[10]}" 3 " " 1} ${_ben_fmt_pad "${b[11]}" 3 " " 1} | ${_ben_fmt_pad "${b[28]}" 3 " " 1} ${_ben_fmt_pad "${b[29]}" 3 " " 1} | ${_ben_fmt_pad "${b[18]}" 3 " " 1} ${_ben_fmt_pad "${b[19]}" 3 " " 1} ${_ben_fmt_hex (b[20] as i64) 2 false} | ${_ben_fmt_hex (b[21] as i64) 2 false} ${_ben_fmt_hex (b[22] as i64) 2 false} ${_ben_fmt_hex (b[23] as i64) 2 false} | ${_ben_fmt_hex (b[44] as i64) 2 false} ${_ben_fmt_hex (b[48] as i64) 2 false} ${_ben_fmt_hex (b[49] as i64) 2 false} ${_ben_fmt_hex (b[50] as i64) 2 false} ${_ben_fmt_hex (b[51] as i64) 2 false}" + "\n"
   out
@@ -168,13 +154,12 @@ def _lines text:String -> Array[String]
   str_lines trimmed
 
 def rig -> (Frames, Marks)
-  _call15 = (0..10).map fn (i)
+  mut frames: Frames = (0..10).map fn (i)
     mut b = [0; 128]
     b[8] = 100 + (trunc_u8 i)
     b[18] = 1
     b[27] = 8
     (10000 + (i * 200), b)
-  mut frames: Frames = _call15
   (frames, [(10000, "first"), (11000, "second"), (20000, "after the end")])
 
 @test

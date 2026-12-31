@@ -124,16 +124,7 @@ impl UpperDriver
   ## Partial travel. Returned once, after the seek. The caller decides when, because the
   ## lower mech has to be pinned first (it is caught while the upper mech sits on Point).
   pub def handover inout self -> Option[ChairCommand]
-    _ms15 = self.plan
-    mut _mr16: Option[bool] = Some false
-    mut _mm17 = false
-    if not _mm17
-      match _ms15
-        UpperPlan.Partial(_) ->
-          _mm17 = true
-          _mr16 = Some (true)
-        _ -> ()
-    if ((_mr16 ?? false) and (self.phase == UpperPhase.Done)) and (not self.handed_over)
+    if ((self.plan is UpperPlan.Partial(_)) and (self.phase == UpperPhase.Done)) and (not self.handed_over)
       self.handed_over = true
       Some (upper_zone FocusZone.Partial)
     else
@@ -141,8 +132,7 @@ impl UpperDriver
 
   ## Commands to send once, before feeding positions.
   pub def start_commands self -> Array[ChairCommand]
-    _m18 = self.plan
-    match _m18
+    match self.plan
       UpperPlan.Whole ->
         [upper_zone FocusZone.Whole]
       _ ->
@@ -169,38 +159,37 @@ impl UpperDriver
       return ()
     self.moving = want
     self.last_change_t = t_ms
-    _mv19 = do
-      match want
-        1 -> mech_down
-        -1 -> mech_up
-        _ -> mech_stop
-    out.push _mv19
+    match_val = match want
+      1 -> mech_down
+      -1 -> mech_up
+      _ -> mech_stop
+    out.push match_val
 
   pub def update inout self t_ms:u64 pos:u8 -> Array[ChairCommand]
     mut out = []
     if self.last_pos != (Some pos)
       self.last_pos = Some pos
       self.last_change_t = t_ms
-    mut _sc21 = (self.moving != 0)
-    if _sc21
-      _ss20 = self.last_change_t
-      _sc21 = ((if (t_ms > _ss20) == true then (t_ms - _ss20) else 0) >= STALL_MS)
-    mut stalled = _sc21
-    _m22 = (self.plan, self.phase)
-    mut _mf23 = false
-    if not _mf23
-      if ((_m22.1 == UpperPhase.Done))
-        _mf23 = true
+    mut cond = (self.moving != 0)
+    if cond
+      lhs_val = self.last_change_t
+      cond = ((if (t_ms > lhs_val) == true then (t_ms - lhs_val) else 0) >= STALL_MS)
+    mut stalled = cond
+    scrutinee = (self.plan, self.phase)
+    mut matched = false
+    if not matched
+      if ((scrutinee.1 == UpperPhase.Done))
+        matched = true
         ()
-    if not _mf23
-      if ((_m22.0 == UpperPlan.Whole))
-        _mf23 = true
+    if not matched
+      if ((scrutinee.0 == UpperPlan.Whole))
+        matched = true
         self.phase = UpperPhase.Done
-    if not _mf23
-      match _m22.0
+    if not matched
+      match scrutinee.0
         UpperPlan.Point(c) ->
-          _mf23 = true
-          _ifv24 = do
+          matched = true
+          mut want = do
             if (stalled and true)
               0
             elif (pos + 1) < c
@@ -209,16 +198,15 @@ impl UpperDriver
               -1
             else
               0
-          mut want = _ifv24
           self.drive t_ms want out
           if want == 0
             self.phase = UpperPhase.Done
         _ -> ()
-    if not _mf23
-      match _m22.0
+    if not matched
+      match scrutinee.0
         UpperPlan.Partial(c) ->
-          _mf23 = true
-          _ifv25 = do
+          matched = true
+          mut want = do
             if (stalled and true)
               0
             elif (pos + 1) < c
@@ -227,16 +215,15 @@ impl UpperDriver
               -1
             else
               0
-          mut want = _ifv25
           self.drive t_ms want out
           if want == 0
             self.phase = UpperPhase.Done
         _ -> ()
-    if not _mf23
-      match _m22.0
+    if not matched
+      match scrutinee.0
         UpperPlan.Sweep(min, max) ->
-          if _m22.1 == UpperPhase.Seeking
-            _mf23 = true
+          if scrutinee.1 == UpperPhase.Seeking
+            matched = true
             if stalled or ((pos >= min) and (pos <= max))
               self.phase = UpperPhase.Sweeping
               self.dir = if ((max - (if (pos < max) == true then pos else max)) >= ((if (pos > min) == true then pos else min) - min)) == true then 1 else -1
@@ -245,8 +232,8 @@ impl UpperDriver
               self.drive t_ms 0 out
             else
               self.drive t_ms (if (pos < min) == true then 1 else -1) out
-          elif _m22.1 == UpperPhase.Sweeping
-            _mf23 = true
+          elif scrutinee.1 == UpperPhase.Sweeping
+            matched = true
             mut at_bound = if (self.dir > 0) == true then (pos >= max) else (pos <= min)
             if at_bound or stalled
               self.dir = -self.dir
@@ -254,10 +241,10 @@ impl UpperDriver
               self.anchor_pos = (trunc_i64 pos) as f32
               self.drive t_ms 0 out
             else
-              _ss26 = self.anchor_t
-              mut elapsed = ((trunc_i64 (if (t_ms > _ss26) == true then (t_ms - _ss26) else 0)) as f32) / 1000.0
-              _cl27 = self.anchor_pos + ((((trunc_i64 self.dir) as f32) * SWEEP_UNITS_PER_SEC) * elapsed)
-              mut ideal = if (_cl27 < ((trunc_i64 min) as f32)) == true then ((trunc_i64 min) as f32) else (if (_cl27 > ((trunc_i64 max) as f32)) == true then ((trunc_i64 max) as f32) else _cl27)
+              lhs_val_2 = self.anchor_t
+              mut elapsed = ((trunc_i64 (if (t_ms > lhs_val_2) == true then (t_ms - lhs_val_2) else 0)) as f32) / 1000.0
+              clamped_in = self.anchor_pos + ((((trunc_i64 self.dir) as f32) * SWEEP_UNITS_PER_SEC) * elapsed)
+              mut ideal = if (clamped_in < ((trunc_i64 min) as f32)) == true then ((trunc_i64 min) as f32) else (if (clamped_in > ((trunc_i64 max) as f32)) == true then ((trunc_i64 max) as f32) else clamped_in)
               mut behind = (ideal - ((trunc_i64 pos) as f32)) * ((trunc_i64 self.dir) as f32)
               if behind >= SWEEP_START_GAP
                 self.drive t_ms self.dir out
@@ -295,15 +282,13 @@ impl LowerCatcher
   pub def update inout self t_ms:u64 pos:u8 -> Array[ChairCommand]
     if self.done
       return []
-    _old28 = self.prev
+    prev_val = self.prev
     self.prev = Some pos
-    mut prev = _old28
+    mut prev = prev_val
     if t_ms < self.armed_at_ms
       return []
-    _le29 = prev
-    if _le29.is_none
+    let Some(mut prev) = prev else
       return []
-    mut prev = (_le29.unwrap)
     if prev == pos
       return []
     mut crossed = ((if (prev < pos) == true then prev else pos) <= self.target) and (self.target <= (if (prev > pos) == true then prev else pos))
@@ -334,41 +319,22 @@ const LOWER_REASSERT_MS: u64 = 6000
 impl StageSteering
   ## `None` when the stage has no position targets (it then runs on its focus zone).
   pub def for_step step:RoutineStep -> Option[StageSteering]
-    _ms30 = step.mode
-    mut _mr31: Option[bool] = Some false
-    mut _mm32 = false
-    if not _mm32
-      match _ms30
-        StepMode.Manual(_, _vf33, _, _, _, _) ->
-          if (_vf33.is_some)
-            _mm32 = true
-            _mr31 = Some (true)
-        _ -> ()
-    mut lower_active = _mr31 ?? false
-    _ms34 = step.mode
-    mut _mr35: Option[bool] = Some false
-    mut _mm36 = false
-    if not _mm36
-      match _ms34
-        StepMode.Manual(_, _, _, _, _, _) ->
-          _mm36 = true
-          _mr35 = Some (true)
-        _ -> ()
-    if not (_mr35 ?? false)
+    mut lower_active = step.mode is StepMode.Manual(_, Some(_), _, _, _, _)
+    if not (step.mode is StepMode.Manual(_, _, _, _, _, _))
       return None
     mut lower = (step.lower_range.filter (fn (_) = lower_active)).map lower_plan
-    mut _mr37: Option[bool] = Some false
-    mut _mm38 = false
-    if not _mm38
+    mut match_result: Option[bool] = Some false
+    mut matched = false
+    if not matched
       match lower
-        Some(_vp39) ->
-          match _vp39
+        Some(inner) ->
+          match inner
             LowerPlan.Point(_) ->
-              _mm38 = true
-              _mr37 = Some (true)
+              matched = true
+              match_result = Some (true)
             _ -> ()
         _ -> ()
-    mut pinned = _mr37 ?? false
+    mut pinned = match_result ?? false
     mut upper = (step.upper_range.filter (fn (_) = not step.upper_off)).map (fn (r) = UpperDriver.new (upper_plan r pinned))
     if upper.is_none and lower.is_none
       return None
@@ -387,8 +353,8 @@ impl StageSteering
   ## Release any latched key. Call when the stage ends, pauses or is stopped.
   pub def halt inout self -> Array[ChairCommand]
     mut out: Array[ChairCommand] = []
-    if let Some(_d0) = self.upper
-      mut d = _d0
+    if let Some(d_val) = self.upper
+      mut d = d_val
       if let Some(cmd) = d.halt
         out.push cmd
       self.upper = Some d
@@ -404,99 +370,67 @@ impl StageSteering
     if not self.started
       self.started = true
       mut upper_uses_keys = (self.upper.map (fn (d:UpperDriver) = not d.settled)) ?? false
-      _m40 = self.lower
-      mut _mf41 = false
-      if not _mf41
-        match _m40
-          Some(_vp42) ->
-            match _vp42
-              LowerPlan.Point(target) ->
-                if ((((not upper_uses_keys) and (status.lower_focus_zone == 3)) and (not status.mechs.lower_travelling)) and ((_abs_diff lower_pos target) <= LOWER_KEEP_TOLERANCE))
-                  _mf41 = true
-                  self.lower_done = true
-              _ -> ()
-          _ -> ()
-      if not _mf41
-        if (_m40.is_some)
-          _mf41 = true
+      match self.lower
+        Some(LowerPlan.Point(target)) if ((not upper_uses_keys) and (status.lower_focus_zone == 3)) and (not status.mechs.lower_travelling) and (_abs_diff lower_pos target) <= LOWER_KEEP_TOLERANCE -> self.lower_done = true
+        Some(_) ->
           out.push (lower_zone FocusZone.Whole)
           self.last_lower_whole_ms = t_ms
-      if not _mf41
-        if (_m40.is_none)
-          _mf41 = true
-          ()
-      if let Some(_ifb43) = self.upper
-        mut driver = _ifb43
+        None -> ()
+      if let Some(mut driver) = self.upper
         out.extend driver.start_commands
       return out
-    if let Some(_ifb44) = self.upper
-      mut driver = _ifb44
+    if let Some(mut driver) = self.upper
       out.extend (driver.update t_ms upper_pos)
       self.upper = Some driver
     mut upper_settled = (self.upper.map (fn (d:UpperDriver) = d.settled)) ?? true
-    _ms45 = self.lower
-    mut _mr46: Option[bool] = Some false
-    mut _mm47 = false
-    if not _mm47
-      match _ms45
-        Some(_vp48) ->
-          match _vp48
-            LowerPlan.Point(_) ->
-              _mm47 = true
-              _mr46 = Some (true)
-            _ -> ()
-        _ -> ()
-    mut lower_needs_catch = (_mr46 ?? false) and (not self.lower_done)
+    mut lower_needs_catch = (self.lower is Some(LowerPlan.Point(_))) and (not self.lower_done)
     if upper_settled and (not lower_needs_catch)
-      if let Some(_ifb49) = self.upper
-        mut driver = _ifb49
+      if let Some(mut driver) = self.upper
         if let Some(cmd) = driver.handover
           out.push cmd
         self.upper = Some driver
-    _m50 = self.lower
-    mut _mf51 = false
-    if not _mf51
-      match _m50
-        Some(_vp52) ->
-          match _vp52
+    scrutinee = self.lower
+    mut matched = false
+    if not matched
+      match scrutinee
+        Some(inner) ->
+          match inner
             LowerPlan.Point(target) ->
               if (upper_settled and (not self.lower_done))
-                _mf51 = true
-                _m53 = self.catcher
-                match _m53
+                matched = true
+                match self.catcher
                   None ->
                     mut catcher = LowerCatcher.new target t_ms
                     out.extend catcher.start_commands
                     self.last_lower_whole_ms = t_ms
                     self.catcher = Some catcher
-                  Some(catcher) ->
-                    mut catcher = catcher
+                  Some(mut catcher) ->
                     out.extend (catcher.update t_ms lower_pos)
                     if catcher.done
                       self.lower_done = true
                     else
-                      mut _sc55 = (not status.mechs.lower_travelling)
-                      if _sc55
-                        _ss54 = self.last_lower_whole_ms
-                        _sc55 = ((if (t_ms > _ss54) == true then (t_ms - _ss54) else 0) >= LOWER_REASSERT_MS)
-                      if (_sc55 and true)
+                      mut cond = (not status.mechs.lower_travelling)
+                      if cond
+                        lhs_val = self.last_lower_whole_ms
+                        cond = ((if (t_ms > lhs_val) == true then (t_ms - lhs_val) else 0) >= LOWER_REASSERT_MS)
+                      if (cond and true)
                         out.push (lower_zone FocusZone.Whole)
                         self.last_lower_whole_ms = t_ms
                     self.catcher = Some catcher
             _ -> ()
         _ -> ()
-    if not _mf51
-      if ((_m50.is_some) and ((_m50.unwrap) == LowerPlan.Whole))
-        mut _sc57 = ((not status.mechs.lower_travelling) and (status.lower_focus_zone != 1))
-        if _sc57
-          _ss56 = self.last_lower_whole_ms
-          _sc57 = ((if (t_ms > _ss56) == true then (t_ms - _ss56) else 0) >= LOWER_REASSERT_MS)
-        if (_sc57)
-          _mf51 = true
+    if not matched
+      if ((scrutinee.is_some) and ((scrutinee.unwrap) == LowerPlan.Whole))
+        mut cond_2 = ((not status.mechs.lower_travelling) and (status.lower_focus_zone != 1))
+        if cond_2
+          lhs_val_2 = self.last_lower_whole_ms
+          cond_2 = ((if (t_ms > lhs_val_2) == true then (t_ms - lhs_val_2) else 0) >= LOWER_REASSERT_MS)
+        if (cond_2)
+          matched = true
           out.push (lower_zone FocusZone.Whole)
           self.last_lower_whole_ms = t_ms
-    if not _mf51
-      _mf51 = true
+    if not matched
+      matched = true
       ()
     out
 
@@ -505,10 +439,10 @@ def step upper:Option[TrackRange] lower:Option[TrackRange] lower_on:bool -> Rout
   RoutineStep { title: "t", duration_secs: 60, mode: StepMode.Manual MassageTechnique.Knead (if (lower_on) == true then Some LowerMechTechnique.Knead else None) FocusZone.Whole MassageWidth.Medium 2 2, zero_gravity: 0, heat_back: 0, heat_foot: 0, air_all: 0, foot_rollers: 0, calf_rollers: 0, airbags: None, upper_range: upper, lower_range: lower, recline: None, lower_speed: None, upper_off: false }
 
 def status upper:u8 lower:u8 lower_travelling:bool -> ChairStatus
-  mut _su58 = ChairStatus.default
-  _su58.powered_on = true
-  _su58.running_state = 3
-  mut st = _su58
+  mut updated = ChairStatus.default
+  updated.powered_on = true
+  updated.running_state = 3
+  mut st = updated
   st.mechs.upper_track = upper
   st.mechs.lower_track = lower
   st.mechs.lower_travelling = lower_travelling
@@ -561,8 +495,8 @@ def test_upper_is_placed_before_the_lower_is_pinned -> ()
       lo += (lo_dir * 7.0) * 0.15
       if (lo <= 0.0) or (lo >= 80.0)
         lo_dir = -lo_dir
-  _abs59 = (trunc_i32 (math_round up)) - 150
-  assert ((if (_abs59 < 0) == true then -_abs59 else _abs59) <= 2)
+  abs_val = (trunc_i32 (math_round up)) - 150
+  assert ((if (abs_val < 0) == true then -abs_val else abs_val) <= 2)
   mut (pinned_ms, pinned_pos) = lower_pinned_at.expect "lower was pinned"
   assert ((_abs_diff pinned_pos 40) <= 2)
   assert (pinned_ms > upper_arrived_ms.unwrap)
@@ -620,8 +554,8 @@ impl FakeUpper
         self.keys += 1
 
   def step inout self dt_ms:u64 -> ()
-    _cl60 = self.pos + (((((trunc_i64 self.moving) as f32) * self.speed) * ((trunc_i64 dt_ms) as f32)) / 1000.0)
-    self.pos = if (_cl60 < 65.0) == true then 65.0 else (if (_cl60 > 250.0) == true then 250.0 else _cl60)
+    clamped_in = self.pos + (((((trunc_i64 self.moving) as f32) * self.speed) * ((trunc_i64 dt_ms) as f32)) / 1000.0)
+    self.pos = if (clamped_in < 65.0) == true then 65.0 else (if (clamped_in > 250.0) == true then 250.0 else clamped_in)
 
 
 def run plan:UpperPlan start:f32 secs:u64 -> (FakeUpper, UpperDriver, Array[u8], Array[ChairCommand])
@@ -633,17 +567,17 @@ def run plan:UpperPlan start:f32 secs:u64 -> (FakeUpper, UpperDriver, Array[u8],
   while t < (secs * 1000)
     mut cmds = driver.update t (trunc_u8 (math_round mech.pos))
     mech.apply cmds
-    _call63 = cmds.filter fn (c)
-      mut _mr61: Option[bool] = Some false
-      mut _mm62 = false
-      if not _mm62
+    call_res = cmds.filter fn (c)
+      mut match_result: Option[bool] = Some false
+      mut matched = false
+      if not matched
         match c
           ChairCommand.FocusZone(_, _) ->
-            _mm62 = true
-            _mr61 = Some (true)
+            matched = true
+            match_result = Some (true)
           _ -> ()
-      _mr61 ?? false
-    zones.extend _call63
+      match_result ?? false
+    zones.extend call_res
     mech.step 150
     trace.push (trunc_u8 (math_round mech.pos))
     t += 150
@@ -668,8 +602,8 @@ test "plans_follow_the_range_width"
 def test_point_seeks_then_holds_without_more_keys -> ()
   mut (mech, driver, trace, zones) = run (UpperPlan.Point 150) 200.0 30
   assert driver.settled
-  _abs64 = (trunc_i32 trace.last.unwrap) - 150
-  assert ((if (_abs64 < 0) == true then -_abs64 else _abs64) <= 2)
+  abs_val = (trunc_i32 trace.last.unwrap) - 150
+  assert ((if (abs_val < 0) == true then -abs_val else abs_val) <= 2)
   assert_eq mech.moving 0
   assert_eq mech.keys 2
   assert_eq zones [upper_zone FocusZone.Point]
@@ -682,8 +616,8 @@ test "point_seeks_then_holds_without_more_keys"
 def test_partial_seeks_then_hands_over_only_when_asked -> ()
   mut (mech, driver, trace, zones) = run (UpperPlan.Partial 120) 90.0 30
   assert driver.settled
-  _abs65 = (trunc_i32 trace.last.unwrap) - 120
-  assert ((if (_abs65 < 0) == true then -_abs65 else _abs65) <= 2)
+  abs_val = (trunc_i32 trace.last.unwrap) - 120
+  assert ((if (abs_val < 0) == true then -abs_val else abs_val) <= 2)
   assert_eq mech.moving 0
   assert_eq zones [upper_zone FocusZone.Point]
   assert_eq driver.handover (Some (upper_zone FocusZone.Partial))
@@ -703,9 +637,8 @@ def test_idle_time_before_a_key_press_is_not_a_stall -> ()
   mut (pressed_at, key) = cmds[0]
   assert_eq key mech_down
   assert ((pressed_at >= 1500) and (pressed_at <= 2100))
-  _call66 = ((4650..=5400).step_by 150).flat_map fn (t)
+  mut later: Array[(u64, ChairCommand)] = ((4650..=5400).step_by 150).flat_map fn (t)
     (d.update t 120).map (fn (c) = (t, c))
-  mut later: Array[(u64, ChairCommand)] = _call66
   assert_eq later.length 1
   assert_eq later[0].1 mech_stop
   assert (later[0].0 >= (pressed_at + 3000))

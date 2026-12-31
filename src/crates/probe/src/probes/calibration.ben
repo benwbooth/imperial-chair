@@ -45,8 +45,8 @@ pub def run inout s:Session -> Res[()]
   (s.cmd (ChairCommand.CalfRollers { speed: 0 }))?
   (s.sleep 2.0)?
   mut st = s.status?
-  _fmt0 = ("0x" + (_ben_fmt_hex (st.air_mode_bits as i64) 4 false))
-  s.say "   airbag fields now: all ${st.air_all_level} shoulder ${st.air_shoulder_level} arm ${st.air_arm_level} back ${st.air_back_level} hip ${st.air_hip_level} leg ${st.air_leg_level} foot ${st.air_foot_level} mode bits $_fmt0"
+  formatted = ("0x" + (_ben_fmt_hex (st.air_mode_bits as i64) 4 false))
+  s.say "   airbag fields now: all ${st.air_all_level} shoulder ${st.air_shoulder_level} arm ${st.air_arm_level} back ${st.air_back_level} hip ${st.air_hip_level} leg ${st.air_leg_level} foot ${st.air_foot_level} mode bits $formatted"
   (s.cmd (ChairCommand.FocusZone { mech: MechSelector.Upper, zone: FocusZone.Point }))?
   (s.ensure Mech.Lower 1)?
   (s.cmd (ChairCommand.FocusZone { mech: MechSelector.Lower, zone: FocusZone.Point }))?
@@ -68,9 +68,7 @@ pub def run inout s:Session -> Res[()]
   (s.hold "T lower sync" 8.0)?
   (s.ensure Mech.Lower 0)?
   (s.hold "X rest before the leg extension keys" 4.0)?
-  for _for1 in [(ActuatorDirection.UpOrExtend, "X after extend"), (ActuatorDirection.DownOrRetract, "X after retract")]
-    mut direction = _for1.0
-    mut after = _for1.1
+  for (mut direction, mut after) in [(ActuatorDirection.UpOrExtend, "X after extend"), (ActuatorDirection.DownOrRetract, "X after retract")]
     (s.mark "X leg extension ${wire_name direction}")?
     (s.cmd_gap (ChairCommand.Actuator { axis: ActuatorAxis.LegExtension, direction: direction }) 0.15)?
     (s.sleep 4.0)?

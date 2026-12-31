@@ -83,9 +83,7 @@ impl Watch
 def press inout s:Session label:String keys:Array[(ActuatorAxis, ActuatorDirection)] watch:Watch -> Res[(Pose, Pose)]
   (s.mark "$label start")?
   mut start = (pose s)?
-  for _for0 in keys
-    mut axis = _for0.0
-    mut direction = _for0.1
+  for (mut axis, mut direction) in keys
     (key s axis direction)?
   mut t0 = s.now
   mut (last_change, last, shown) = (t0, start, -1)
@@ -126,17 +124,17 @@ def key_tests inout s:Session p:String short:bool -> Res[()]
     (press s "${p}5 both: backrest recline + legrest lower 5 s" [(BACK, RECLINE), (LEGS, LOWER)] (Watch.secs 5.0))?
     (press s "${p}6 both: backrest upright + legrest raise 5 s" [(BACK, UPRIGHT), (LEGS, RAISE)] (Watch.secs 5.0))?
     return Ok ()
-  _base1 = Watch.secs 90.0
-  (press s "${p}1 recline key from upright, held to the limit" [(BACK, RECLINE)] (Watch { max_s: _base1.max_s, done: fn (b, _) = b >= 197, quiet_s: _base1.quiet_s, send_stop: _base1.send_stop }))?
-  _base2 = Watch.secs 90.0
-  (press s "${p}2 upright key, held to the limit" [(BACK, UPRIGHT)] (Watch { max_s: _base2.max_s, done: fn (b, _) = b <= 2, quiet_s: _base2.quiet_s, send_stop: _base2.send_stop }))?
-  _base3 = Watch.secs 30.0
-  (press s "${p}3 legrest raise with no stop sent" [(LEGS, RAISE)] (Watch { max_s: _base3.max_s, done: _base3.done, quiet_s: 4.0, send_stop: false }))?
+  base_val = Watch.secs 90.0
+  (press s "${p}1 recline key from upright, held to the limit" [(BACK, RECLINE)] (Watch { max_s: base_val.max_s, done: fn (b, _) = b >= 197, quiet_s: base_val.quiet_s, send_stop: base_val.send_stop }))?
+  base_val_2 = Watch.secs 90.0
+  (press s "${p}2 upright key, held to the limit" [(BACK, UPRIGHT)] (Watch { max_s: base_val_2.max_s, done: fn (b, _) = b <= 2, quiet_s: base_val_2.quiet_s, send_stop: base_val_2.send_stop }))?
+  base_val_3 = Watch.secs 30.0
+  (press s "${p}3 legrest raise with no stop sent" [(LEGS, RAISE)] (Watch { max_s: base_val_3.max_s, done: base_val_3.done, quiet_s: 4.0, send_stop: false }))?
   mut flag = ((pose s)?).legs_dir
   s.say "   ${p}3: direction flag after it came to rest: $flag (0 = the chair stopped the motor itself)"
   (stop_all s)?
-  _base4 = Watch.secs 30.0
-  (press s "${p}4a backrest recline alone 8 s (to get off the upright stop)" [(BACK, RECLINE)] (Watch { max_s: _base4.max_s, done: fn (b, _) = b >= 60, quiet_s: _base4.quiet_s, send_stop: _base4.send_stop }))?
+  base_val_4 = Watch.secs 30.0
+  (press s "${p}4a backrest recline alone 8 s (to get off the upright stop)" [(BACK, RECLINE)] (Watch { max_s: base_val_4.max_s, done: fn (b, _) = b >= 60, quiet_s: base_val_4.quiet_s, send_stop: base_val_4.send_stop }))?
   (press s "${p}4 both: backrest recline + legrest lower 6 s" [(BACK, RECLINE), (LEGS, LOWER)] (Watch.secs 6.0))?
   (press s "${p}5 both: backrest upright + legrest raise 6 s" [(BACK, UPRIGHT), (LEGS, RAISE)] (Watch.secs 6.0))?
   Ok ()
@@ -148,10 +146,10 @@ pub def keys inout s:Session skip_session:bool -> Res[()]
   (s.sleep 6.0)?
   s.say "== idle, no session"
   (key_tests s "P" false)?
-  _base5 = Watch.secs 60.0
-  (press s "P6 back to upright" [(BACK, UPRIGHT)] (Watch { max_s: _base5.max_s, done: fn (b, _) = b <= 2, quiet_s: _base5.quiet_s, send_stop: _base5.send_stop }))?
-  _base6 = Watch.secs 30.0
-  (press s "P7 legrest down" [(LEGS, LOWER)] (Watch { max_s: _base6.max_s, done: fn (_, l) = l <= 2, quiet_s: _base6.quiet_s, send_stop: _base6.send_stop }))?
+  base_val = Watch.secs 60.0
+  (press s "P6 back to upright" [(BACK, UPRIGHT)] (Watch { max_s: base_val.max_s, done: fn (b, _) = b <= 2, quiet_s: base_val.quiet_s, send_stop: base_val.send_stop }))?
+  base_val_2 = Watch.secs 30.0
+  (press s "P7 legrest down" [(LEGS, LOWER)] (Watch { max_s: base_val_2.max_s, done: fn (_, l) = l <= 2, quiet_s: base_val_2.quiet_s, send_stop: base_val_2.send_stop }))?
   if not skip_session
     s.say "== manual session after the body scan"
     (s.mark "S start auto program 1 (scan)")?
@@ -189,10 +187,10 @@ pub def coupling inout s:Session -> Res[()]
   (s.mark "power on")?
   (s.cmd (ChairCommand.Power { on: true }))?
   (s.sleep 6.0)?
-  _base7 = Watch.secs 90.0
-  (press s "F0a recline to 60 (through the lead-in)" [(BACK, RECLINE)] (Watch { max_s: _base7.max_s, done: fn (b, _) = b >= 58, quiet_s: _base7.quiet_s, send_stop: _base7.send_stop }))?
-  _base8 = Watch.secs 30.0
-  (press s "F0b legrest down to 100" [(LEGS, LOWER)] (Watch { max_s: _base8.max_s, done: fn (_, l) = l <= 103, quiet_s: _base8.quiet_s, send_stop: _base8.send_stop }))?
+  base_val = Watch.secs 90.0
+  (press s "F0a recline to 60 (through the lead-in)" [(BACK, RECLINE)] (Watch { max_s: base_val.max_s, done: fn (b, _) = b >= 58, quiet_s: base_val.quiet_s, send_stop: base_val.send_stop }))?
+  base_val_2 = Watch.secs 30.0
+  (press s "F0b legrest down to 100" [(LEGS, LOWER)] (Watch { max_s: base_val_2.max_s, done: fn (_, l) = l <= 103, quiet_s: base_val_2.quiet_s, send_stop: base_val_2.send_stop }))?
   (s.mark "F1 recline key, then legrest stop")?
   (key s BACK RECLINE)?
   (s.sleep 0.3)?
@@ -212,10 +210,10 @@ pub def coupling inout s:Session -> Res[()]
   (key s LEGS ActuatorDirection.Stop)?
   (watch s "F3 legs stopped" 4.0)?
   (settle s "F3")?
-  _base9 = Watch.secs 60.0
-  (press s "F9 back to upright" [(BACK, UPRIGHT)] (Watch { max_s: _base9.max_s, done: fn (b, _) = b <= 2, quiet_s: _base9.quiet_s, send_stop: _base9.send_stop }))?
-  _base10 = Watch.secs 30.0
-  (press s "F9 legrest down" [(LEGS, LOWER)] (Watch { max_s: _base10.max_s, done: fn (_, l) = l <= 2, quiet_s: _base10.quiet_s, send_stop: _base10.send_stop }))?
+  base_val_3 = Watch.secs 60.0
+  (press s "F9 back to upright" [(BACK, UPRIGHT)] (Watch { max_s: base_val_3.max_s, done: fn (b, _) = b <= 2, quiet_s: base_val_3.quiet_s, send_stop: base_val_3.send_stop }))?
+  base_val_4 = Watch.secs 30.0
+  (press s "F9 legrest down" [(LEGS, LOWER)] (Watch { max_s: base_val_4.max_s, done: fn (_, l) = l <= 2, quiet_s: base_val_4.quiet_s, send_stop: base_val_4.send_stop }))?
   (s.mark "end")?
   Ok ()
 

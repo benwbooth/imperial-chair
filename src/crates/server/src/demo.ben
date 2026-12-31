@@ -18,291 +18,177 @@ pub def demo_board_versions -> Array[BoardVersion]
   [BoardVersion { addr: 0x01, name: "Mainboard (RT_Main)", version: "v1.1.14" }, BoardVersion { addr: 0x0F, name: "Tablet UI (RT_UserInterface)", version: "v1.30.8" }, BoardVersion { addr: 0xA4, name: "Upper Syner-D Mech (RT_UpCore)", version: "v2.11.0" }, BoardVersion { addr: 0xA6, name: "Lower Syner-D Mech (RT_DownCore)", version: "v2.11.1" }, BoardVersion { addr: 0xC4, name: "Health / ECG Sensor (RT_ECG)", version: "v1.2.0" }, BoardVersion { addr: 0xA0, name: "Lower Leg Unit (RT_Leg)", version: "v1.8.0" }]
 
 pub def apply_demo_command inout status:ChairStatus cmd:ChairCommand -> ()
-  mut _mf0 = false
-  if not _mf0
-    match cmd
-      ChairCommand.Power(on) ->
-        _mf0 = true
-        status.powered_on = on
-        status.running_state = if (on) == true then 2 else 0
-        if on and (status.remain_seconds == 0)
-          status.remain_seconds = 1200
-        if not on
-          status.paused = false
-          status.auto_program_id = 0
-          status.upper_manual_mode = 0
-          status.lower_manual_mode = 0
-          status.remain_seconds = 0
-      _ -> ()
-  if not _mf0
-    match cmd
-      ChairCommand.Pause(paused) ->
-        _mf0 = true
-        status.paused = paused
-      _ -> ()
-  if not _mf0
-    match cmd
-      ChairCommand.AutoProgram(program_id) ->
-        _mf0 = true
-        status.powered_on = true
-        status.running_state = 2
+  match cmd
+    ChairCommand.Power(on) ->
+      status.powered_on = on
+      status.running_state = if (on) == true then 2 else 0
+      if on and (status.remain_seconds == 0)
+        status.remain_seconds = 1200
+      if not on
         status.paused = false
-        status.auto_program_id = program_id
-        status.upper_manual_mode = 0
-        if status.remain_seconds == 0
-          status.remain_seconds = 1200
-      _ -> ()
-  if not _mf0
-    match cmd
-      ChairCommand.UpperTechnique(technique) ->
-        _mf0 = true
-        status.powered_on = true
-        status.running_state = 2
         status.auto_program_id = 0
-        _mv1 = do
-          match technique
-            MassageTechnique.Knead -> 1
-            MassageTechnique.KneadReverse -> 2
-            MassageTechnique.Tap -> 3
-            MassageTechnique.Knock -> 4
-            MassageTechnique.Sync -> 5
-            MassageTechnique.KneadRub -> 7
-            MassageTechnique.Shiatsu -> 10
-            MassageTechnique.BoneRelax -> 11
-            MassageTechnique.TappingRhythm -> 13
-            MassageTechnique.Tuina -> 14
-            MassageTechnique.TappingVariable -> 25
-            MassageTechnique.Shiatsu4D -> 26
-        status.upper_manual_mode = _mv1
-      _ -> ()
-  if not _mf0
-    match cmd
-      ChairCommand.LowerTechnique(technique) ->
-        _mf0 = true
-        status.powered_on = true
-        status.running_state = 2
-        _mv2 = do
-          match technique
-            LowerMechTechnique.Knead -> 1
-            LowerMechTechnique.Tap -> 3
-            LowerMechTechnique.Knock -> 4
-            LowerMechTechnique.Sync -> 5
-        status.lower_manual_mode = _mv2
-      _ -> ()
-  if not _mf0
-    match cmd
-      ChairCommand.FocusZone(mech, zone) ->
-        _mf0 = true
-        _mv3 = do
-          match zone
-            FocusZone.Whole -> 1
-            FocusZone.Partial -> 2
-            FocusZone.Point -> 3
-        mut v = _mv3
-        match mech
-          MechSelector.Both ->
-            status.upper_focus_zone = v
-            status.lower_focus_zone = v
-          MechSelector.Upper ->
-            status.upper_focus_zone = v
-          MechSelector.Lower ->
-            status.lower_focus_zone = v
-      _ -> ()
-  if not _mf0
-    match cmd
-      ChairCommand.Width(width) ->
-        _mf0 = true
-        _mv4 = do
-          match width
-            MassageWidth.Narrow -> 1
-            MassageWidth.Medium -> 2
-            MassageWidth.Wide -> 3
-        status.width_level = _mv4
-      _ -> ()
-  if not _mf0
-    match cmd
-      ChairCommand.Speed(mech, level) ->
-        _mf0 = true
-        mut l = if (level < 1) == true then 1 else (if (level > 6) == true then 6 else level)
-        match mech
-          MechSelector.Both ->
-            status.upper_speed = l
-            status.lower_speed = l
-          MechSelector.Upper ->
-            status.upper_speed = l
-          MechSelector.Lower ->
-            status.lower_speed = l
-      _ -> ()
-  if not _mf0
-    match cmd
-      ChairCommand.Strength4D(level) ->
-        _mf0 = true
-        _mn5 = 5
-        status.strength_4d = if (level < _mn5) == true then level else _mn5
-        _mn6 = 5
-        status.strength_3d = if (level < _mn6) == true then level else _mn6
-      _ -> ()
-  if not _mf0
-    match cmd
-      ChairCommand.AirbagToggle(zone, on) ->
-        _mf0 = true
-        if not on
-          status.air_all_level = 0
-          status.air_shoulder_level = 0
-          status.air_arm_level = 0
-          status.air_back_level = 0
-          status.air_hip_level = 0
-          status.air_leg_level = 0
-          status.air_foot_level = 0
-        else
-          mut default_lvl = 3
-          match zone
-            AirbagZone.All ->
-              status.air_all_level = default_lvl
-            AirbagZone.Shoulder ->
-              status.air_shoulder_level = default_lvl
-            AirbagZone.Arm ->
-              status.air_arm_level = default_lvl
-            AirbagZone.Back ->
-              status.air_back_level = default_lvl
-            AirbagZone.Hips ->
-              status.air_hip_level = default_lvl
-            AirbagZone.CalfLeg ->
-              status.air_leg_level = default_lvl
-            AirbagZone.Foot ->
-              status.air_foot_level = default_lvl
-      _ -> ()
-  if not _mf0
-    match cmd
-      ChairCommand.AirbagStrength(zone, level) ->
-        _mf0 = true
-        _mn7 = 5
-        mut l = if (level < _mn7) == true then level else _mn7
+        status.upper_manual_mode = 0
+        status.lower_manual_mode = 0
+        status.remain_seconds = 0
+    ChairCommand.Pause(paused) -> status.paused = paused
+    ChairCommand.AutoProgram(program_id) ->
+      status.powered_on = true
+      status.running_state = 2
+      status.paused = false
+      status.auto_program_id = program_id
+      status.upper_manual_mode = 0
+      if status.remain_seconds == 0
+        status.remain_seconds = 1200
+    ChairCommand.UpperTechnique(technique) ->
+      status.powered_on = true
+      status.running_state = 2
+      status.auto_program_id = 0
+      match_val = match technique
+        MassageTechnique.Knead -> 1
+        MassageTechnique.KneadReverse -> 2
+        MassageTechnique.Tap -> 3
+        MassageTechnique.Knock -> 4
+        MassageTechnique.Sync -> 5
+        MassageTechnique.KneadRub -> 7
+        MassageTechnique.Shiatsu -> 10
+        MassageTechnique.BoneRelax -> 11
+        MassageTechnique.TappingRhythm -> 13
+        MassageTechnique.Tuina -> 14
+        MassageTechnique.TappingVariable -> 25
+        MassageTechnique.Shiatsu4D -> 26
+      status.upper_manual_mode = match_val
+    ChairCommand.LowerTechnique(technique) ->
+      status.powered_on = true
+      status.running_state = 2
+      match_val_2 = match technique
+        LowerMechTechnique.Knead -> 1
+        LowerMechTechnique.Tap -> 3
+        LowerMechTechnique.Knock -> 4
+        LowerMechTechnique.Sync -> 5
+      status.lower_manual_mode = match_val_2
+    ChairCommand.FocusZone(mech, zone) ->
+      mut v = match zone
+        FocusZone.Whole -> 1
+        FocusZone.Partial -> 2
+        FocusZone.Point -> 3
+      match mech
+        MechSelector.Both ->
+          status.upper_focus_zone = v
+          status.lower_focus_zone = v
+        MechSelector.Upper ->
+          status.upper_focus_zone = v
+        MechSelector.Lower ->
+          status.lower_focus_zone = v
+    ChairCommand.Width(width) ->
+      match_val_3 = match width
+        MassageWidth.Narrow -> 1
+        MassageWidth.Medium -> 2
+        MassageWidth.Wide -> 3
+      status.width_level = match_val_3
+    ChairCommand.Speed(mech, level) ->
+      mut l = if (level < 1) == true then 1 else (if (level > 6) == true then 6 else level)
+      match mech
+        MechSelector.Both ->
+          status.upper_speed = l
+          status.lower_speed = l
+        MechSelector.Upper ->
+          status.upper_speed = l
+        MechSelector.Lower ->
+          status.lower_speed = l
+    ChairCommand.Strength4D(level) ->
+      min_val = 5
+      status.strength_4d = if (level < min_val) == true then level else min_val
+      min_val_2 = 5
+      status.strength_3d = if (level < min_val_2) == true then level else min_val_2
+    ChairCommand.AirbagToggle(zone, on) ->
+      if not on
+        status.air_all_level = 0
+        status.air_shoulder_level = 0
+        status.air_arm_level = 0
+        status.air_back_level = 0
+        status.air_hip_level = 0
+        status.air_leg_level = 0
+        status.air_foot_level = 0
+      else
+        mut default_lvl = 3
         match zone
           AirbagZone.All ->
-            status.air_all_level = l
+            status.air_all_level = default_lvl
           AirbagZone.Shoulder ->
-            status.air_shoulder_level = l
+            status.air_shoulder_level = default_lvl
           AirbagZone.Arm ->
-            status.air_arm_level = l
+            status.air_arm_level = default_lvl
           AirbagZone.Back ->
-            status.air_back_level = l
+            status.air_back_level = default_lvl
           AirbagZone.Hips ->
-            status.air_hip_level = l
+            status.air_hip_level = default_lvl
           AirbagZone.CalfLeg ->
-            status.air_leg_level = l
+            status.air_leg_level = default_lvl
           AirbagZone.Foot ->
-            status.air_foot_level = l
-      _ -> ()
-  if not _mf0
-    match cmd
-      ChairCommand.Heat(zone, level) ->
-        _mf0 = true
-        _mn8 = 3
-        mut l = if (level < _mn8) == true then level else _mn8
-        match zone
-          HeatZone.All ->
-            status.heat_all = l
-            status.heat_back = l
-            status.heat_foot = l
-          HeatZone.Back ->
-            status.heat_back = l
-          HeatZone.Calf ->
-            status.heat_calf = l
-          HeatZone.Foot ->
-            status.heat_foot = l
-          HeatZone.Core ->
-            status.heat_core = l
-      _ -> ()
-  if not _mf0
-    match cmd
-      ChairCommand.FootRollers(speed) ->
-        _mf0 = true
-        _mn9 = 3
-        status.foot_roller_speed = if (speed < _mn9) == true then speed else _mn9
-        status.foot_roller_on = speed > 0
-      _ -> ()
-  if not _mf0
-    match cmd
-      ChairCommand.CalfRollers(speed) ->
-        _mf0 = true
-        _mn10 = 3
-        status.calf_roller_speed = if (speed < _mn10) == true then speed else _mn10
-      _ -> ()
-  if not _mf0
-    match cmd
-      ChairCommand.ZeroGravity(position) ->
-        _mf0 = true
-        _mn11 = 2
-        status.zero_gravity = if (position < _mn11) == true then position else _mn11
-      _ -> ()
-  if not _mf0
-    match cmd
-      ChairCommand.SessionTimer(minutes) ->
-        _mf0 = true
-        status.remain_seconds = (trunc_u16 minutes) * 60
-        _mv12 = do
-          match minutes
-            10 -> 1
-            20 -> 2
-            30 -> 3
-            _ -> 2
-        status.timer_setting_code = _mv12
-      _ -> ()
-  if not _mf0
-    match cmd
-      ChairCommand.LedLights(on) ->
-        _mf0 = true
-        status.led_on = on
-      _ -> ()
-  if not _mf0
-    match cmd
-      ChairCommand.SleepMode(on) ->
-        _mf0 = true
-        status.sleep_mode = on
-      _ -> ()
-  if not _mf0
-    match cmd
-      ChairCommand.VoiceControl(on) ->
-        _mf0 = true
-        status.voice_control = on
-      _ -> ()
-  if not _mf0
-    match cmd
-      ChairCommand.VoiceSpeech(on) ->
-        _mf0 = true
-        status.voice_speech = on
-      _ -> ()
-  if not _mf0
-    match cmd
-      ChairCommand.ChildLock(on) ->
-        _mf0 = true
-        status.child_lock = on
-      _ -> ()
-  if not _mf0
-    match cmd
-      ChairCommand.RockingChair(on) ->
-        _mf0 = true
-        status.rocking_chair = on
-      _ -> ()
-  if not _mf0
-    match cmd
-      ChairCommand.Volume(level) ->
-        _mf0 = true
-        _mn13 = 9
-        status.volume = if (level < _mn13) == true then level else _mn13
-      _ -> ()
-  if not _mf0
-    match cmd
-      ChairCommand.Actuator(_, _) ->
-        _mf0 = true
-        ()
-      _ -> ()
-  if not _mf0
-    if (cmd == ChairCommand.SkipShoulderAdjust)
-      _mf0 = true
-      ()
-
+            status.air_foot_level = default_lvl
+    ChairCommand.AirbagStrength(zone, level) ->
+      min_val_3 = 5
+      mut l = if (level < min_val_3) == true then level else min_val_3
+      match zone
+        AirbagZone.All ->
+          status.air_all_level = l
+        AirbagZone.Shoulder ->
+          status.air_shoulder_level = l
+        AirbagZone.Arm ->
+          status.air_arm_level = l
+        AirbagZone.Back ->
+          status.air_back_level = l
+        AirbagZone.Hips ->
+          status.air_hip_level = l
+        AirbagZone.CalfLeg ->
+          status.air_leg_level = l
+        AirbagZone.Foot ->
+          status.air_foot_level = l
+    ChairCommand.Heat(zone, level) ->
+      min_val_4 = 3
+      mut l = if (level < min_val_4) == true then level else min_val_4
+      match zone
+        HeatZone.All ->
+          status.heat_all = l
+          status.heat_back = l
+          status.heat_foot = l
+        HeatZone.Back ->
+          status.heat_back = l
+        HeatZone.Calf ->
+          status.heat_calf = l
+        HeatZone.Foot ->
+          status.heat_foot = l
+        HeatZone.Core ->
+          status.heat_core = l
+    ChairCommand.FootRollers(speed) ->
+      min_val_5 = 3
+      status.foot_roller_speed = if (speed < min_val_5) == true then speed else min_val_5
+      status.foot_roller_on = speed > 0
+    ChairCommand.CalfRollers(speed) ->
+      min_val_6 = 3
+      status.calf_roller_speed = if (speed < min_val_6) == true then speed else min_val_6
+    ChairCommand.ZeroGravity(position) ->
+      min_val_7 = 2
+      status.zero_gravity = if (position < min_val_7) == true then position else min_val_7
+    ChairCommand.SessionTimer(minutes) ->
+      status.remain_seconds = (trunc_u16 minutes) * 60
+      match_val_4 = match minutes
+        10 -> 1
+        20 -> 2
+        30 -> 3
+        _ -> 2
+      status.timer_setting_code = match_val_4
+    ChairCommand.LedLights(on) -> status.led_on = on
+    ChairCommand.SleepMode(on) -> status.sleep_mode = on
+    ChairCommand.VoiceControl(on) -> status.voice_control = on
+    ChairCommand.VoiceSpeech(on) -> status.voice_speech = on
+    ChairCommand.ChildLock(on) -> status.child_lock = on
+    ChairCommand.RockingChair(on) -> status.rocking_chair = on
+    ChairCommand.Volume(level) ->
+      min_val_8 = 9
+      status.volume = if (level < min_val_8) == true then level else min_val_8
+    ChairCommand.Actuator(_, _) | ChairCommand.SkipShoulderAdjust -> ()
+    _ -> ()
 test "demo_commands_update_status"
   mut st = ChairStatus.default_val
   apply_demo_command st (ChairCommand.Power true)

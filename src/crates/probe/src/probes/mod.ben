@@ -110,32 +110,32 @@ def test_the_recline_keys_are_held_to_the_limit_and_the_chair_is_left_upright ->
   mut ending = Ending { stop_axes: [ActuatorAxis.Backrest, ActuatorAxis.Footrest], routine_id: None }
   (run_probe c "recline-probe" None Start.Fresh ending (fn (s) = recline.keys s false)).unwrap
   finished_tidily c
-  _tmp0 = fn (needle:String)
+  helper = fn (needle:String)
     c.logs.any (fn (l) = l.contains needle)
-  _ca1 = do
+  arg_val = do
     mut needle: String = "P1 recline key from upright, held to the limit: 0/0 -> 199/0 in 19.8 s (target reached)"
     c.logs.any (fn (l) = l.contains needle)
-  assert _ca1
-  _ca2 = do
+  assert arg_val
+  arg_val_2 = do
     mut needle: String = "P2 upright key, held to the limit: 199/0 -> 2/0"
     c.logs.any (fn (l) = l.contains needle)
-  assert _ca2
-  _ca3 = do
+  assert arg_val_2
+  arg_val_3 = do
     mut needle: String = "P3 legrest raise with no stop sent: 2/0 -> 2/200 in 24.3 s (nothing changed for 4 s)"
     c.logs.any (fn (l) = l.contains needle)
-  assert _ca3
-  _ca4 = do
+  assert arg_val_3
+  arg_val_4 = do
     mut needle: String = "P3: direction flag after it came to rest: 0 "
     c.logs.any (fn (l) = l.contains needle)
-  assert _ca4
-  _ca5 = do
+  assert arg_val_4
+  arg_val_5 = do
     mut needle: String = "P4 both: backrest recline + legrest lower 6 s: 61/200 -> 124/137"
     c.logs.any (fn (l) = l.contains needle)
-  assert _ca5
-  _ca6 = do
+  assert arg_val_5
+  arg_val_6 = do
     mut needle: String = "P7 legrest down: 2/200 -> 2/0"
     c.logs.any (fn (l) = l.contains needle)
-  assert _ca6
+  assert arg_val_6
   assert (c.marks.contains "S6 both: backrest upright + legrest raise 5 s end (time limit)")
 
 test "the_recline_keys_are_held_to_the_limit_and_the_chair_is_left_upright"
@@ -174,13 +174,13 @@ def test_the_recline_check_reports_how_long_each_pose_took -> ()
   mut ending = Ending { stop_axes: [ActuatorAxis.Backrest, ActuatorAxis.Footrest], routine_id: Some checks.RECLINE_ROUTINE }
   empty_reached: Array[checks.Reached] = []
   reached_mu: Mutex[Array[checks.Reached]] = Mutex.new empty_reached
-  _call7 = run_probe c "recline-check" None Start.Fresh ending fn (s)
+  call_res = run_probe c "recline-check" None Start.Fresh ending fn (s)
     match checks.recline s
       Ok(res) ->
         reached_mu.set res
         Ok ()
       Err(e) -> Err e
-  _call7.unwrap
+  call_res.unwrap
   reached = reached_mu.get
   finished_tidily c
   want_got: Array[(u8, u8)] = reached.map (fn (r) = r.want)
@@ -188,8 +188,7 @@ def test_the_recline_check_reports_how_long_each_pose_took -> ()
   assert_eq want_got want_exp
   assert_eq reached[0].start (trunc_u8 0, trunc_u8 0)
   for r in reached
-    _opt9 = r.arrived_s
-    mut took = _opt9 ?? (panic "never arrived: $r")
+    mut took = (r.arrived_s) ?? (panic "never arrived: $r")
     assert ((took >= 5.0) and (took <= 21.0))
     assert (((_abs_diff_u8 r.r_end.0 r.want.0) <= 1) and ((_abs_diff_u8 r.r_end.1 r.want.1) <= 1))
   assert (c.logs.any (fn (l) = l.starts_with "{\"arrived_s\":"))
@@ -202,11 +201,10 @@ def test_a_check_stopped_from_outside_still_stops_and_deletes_its_routine -> ()
   mut c = SimChair.new
   c.outside_at = Some 60.0
   mut ending = Ending { stop_axes: [ActuatorAxis.Backrest, ActuatorAxis.Footrest], routine_id: Some checks.RECLINE_ROUTINE }
-  _call10 = run_probe c "recline-check" None Start.Fresh ending fn (s)
+  mut r = run_probe c "recline-check" None Start.Fresh ending fn (s)
     match checks.recline s
       Ok(_) -> Ok ()
       Err(e) -> Err e
-  mut r = _call10
   assert_eq r (Err Stop.Outside)
   assert_eq (c.keys.last.map (fn (_s:String) = _s)) (Some POWER_OFF)
   assert ((c.saved_routines.is_empty and (not c.snap.routine_run.active)) and c.snap.read_only)

@@ -109,14 +109,10 @@ const LOWER_STEPS: Array[(String, String, String)] = [("lower off, upper knead w
 ## The mask of explained bits per byte; with `audited`, including what the audit attributed.
 pub def known_masks audited:bool -> Array[u8]
   mut m = [0; 128]
-  for _for0 in KNOWN
-    mut i = _for0.0
-    mut mask = _for0.1
+  for (mut i, mut mask) in KNOWN
     m[i] = (m[i] | mask)
   if (audited and true)
-    for _for1 in AUDITED
-      mut i = _for1.0
-      mut mask = _for1.1
+    for (mut i, mut mask) in AUDITED
       m[i] = (m[i] | mask)
   m
 
@@ -124,7 +120,7 @@ def bits mask:u8 -> String
   (((0..8).filter (fn (k) = ((mask >> k) & 1) == 1)).map (fn (k) = "$k")).join ","
 
 def shown counts:Array[(u8, i64)] n:i64 -> String
-  ((counts.take n).map (fn (_cp0) = "${_ben_fmt_hex (_cp0.0 as i64) 2 false}:${_cp0.1}")).join " "
+  ((counts.take n).map (fn ((a, b)) = "${_ben_fmt_hex (a as i64) 2 false}:${b}")).join " "
 
 def _count_ones mask:i64 -> i64
   mut m = mask
@@ -180,12 +176,10 @@ pub def summary rows:Array[Row] known:Array[u8] -> String
     total_unknown += _count_ones (u.1 as i64)
   out += "bits never set: $never   always set: $always   changing and explained: $known_bits   changing and NOT explained: $total_unknown" + "\n"
   out += "\nbyte  unexplained bits   distinct values (all recordings)" + "\n"
-  for _for6 in unknown
-    mut i = _for6.0
-    mut extra = _for6.1
+  for (mut i, mut extra) in unknown
     mut vals = most_common (rows.map (fn (r:Row) = r.b[i] & extra))
-    _fmt7 = if (vals.length > 10) == true then " ..." else ""
-    out += "${_ben_fmt_pad "$i" 4 " " 1}  ${_ben_fmt_pad (bits extra) 16 " " -1}   ${shown vals 10}$_fmt7" + "\n"
+    formatted = if (vals.length > 10) == true then " ..." else ""
+    out += "${_ben_fmt_pad "$i" 4 " " 1}  ${_ben_fmt_pad (bits extra) 16 " " -1}   ${shown vals 10}$formatted" + "\n"
   out
 
 ## What each of the given bytes held in every recording and step.
@@ -209,10 +203,10 @@ pub def detail rows:Array[Row] offsets:Array[i64] known:Array[u8] -> String
         by[found_idx] = (by[found_idx].0, v)
       else
         by.push (key, [r.b[i]])
-    for _for10 in by
-      mut source = (_for10.0).0
-      mut label = (_for10.0).1
-      mut v = _for10.1
+    for entry in by
+      mut source = (entry.0).0
+      mut label = (entry.0).1
+      mut v = entry.1
       mut vals = most_common v
       if (vals.length == 1) and (vals[0].0 == 0)
         continue
@@ -223,29 +217,24 @@ pub def detail rows:Array[Row] offsets:Array[i64] known:Array[u8] -> String
 pub def lower rows:Array[Row] known:Array[u8] -> String
   mut out = ""
   mut groups: Array[(String, Array[Array[u8]])] = []
-  for _for11 in LOWER_STEPS
-    mut name = _for11.0
-    mut source = _for11.1
-    mut label = _for11.2
+  for (mut name, mut source, mut label) in LOWER_STEPS
     mut frames: Array[Array[u8]] = (rows.filter (fn (r:Row) = (r.source == source) and (r.label == label))).map (fn (r:Row) = r.b)
     mut frames: Array[Array[u8]] = frames.skip 8
     out += "$name ${frames.length} frames" + "\n"
     groups.push (name, frames)
   out += "\nPer bit: share of frames with the bit set, and changes per 100 frames, in each step." + "\n"
   out += "Only bits where some pair of steps differs are listed.\n" + "\n"
-  _call13 = groups.map fn (_cp0)
-    mut n = _cp0.0
-    _fmt12 = _ben_fmt_pad "${(((_ben_utf8_chars n).skip 6).take 12).string.join ""}" 12 " " 1
-    "$_fmt12"
-  mut heads: Array[String] = _call13
-  _fmt14 = heads.join "  "
-  out += "byte.bit  $_fmt14" + "\n"
+  mut heads: Array[String] = groups.map fn (pair)
+    mut n = pair.0
+    formatted = _ben_fmt_pad "${(((_ben_utf8_chars n).skip 6).take 12).string.join ""}" 12 " " 1
+    "$formatted"
+  formatted_2 = heads.join "  "
+  out += "byte.bit  $formatted_2" + "\n"
   for i in 0..128
     for k in 0..8
       mut share: Array[f64] = []
       mut rate: Array[f64] = []
-      for _for15 in groups
-        mut frames = _for15.1
+      for (_, mut frames) in groups
         mut v: Array[u8] = frames.map (fn (b:Array[u8]) = (b[i] >> k) & 1)
         if v.is_empty
           share.push 0.0
@@ -253,28 +242,26 @@ pub def lower rows:Array[Row] known:Array[u8] -> String
           continue
         share.push (((trunc_i64 (v.map (fn (x:u8) = trunc_i64 x)).sum) as f64) / ((trunc_i64 v.length) as f64))
         rate.push ((100.0 * ((trunc_i64 (changes v)) as f64)) / ((trunc_i64 v.length) as f64))
-      _ca16 = do
+      arg_val = do
         mut x: Array[f64] = share
         (x.fold -1.7976931348623157e308 f64.max) - (x.fold 1.7976931348623157e308 f64.min)
-      mut _sc18 = (_ca16 < 0.08)
-      if _sc18
-        _ca17 = do
+      mut cond = (arg_val < 0.08)
+      if cond
+        arg_val_2 = do
           mut x: Array[f64] = rate
           (x.fold -1.7976931348623157e308 f64.max) - (x.fold 1.7976931348623157e308 f64.min)
-        _sc18 = (_ca17 < 4.0)
-      if (_sc18 and true)
+        cond = (arg_val_2 < 4.0)
+      if (cond and true)
         continue
       mut tag = if (((known[i] >> k) & 1) == 1) == true then "" else "  <-- not in the byte map"
-      mut cells: Array[String] = (share.zip rate).map (fn (_cp0) = "${_ben_fmt_float _cp0.0 2}/${_ben_fmt_float _cp0.1 1} ")
-      _fmt19 = cells.join "  "
-      out += "$i.$k    $_fmt19$tag" + "\n"
+      mut cells: Array[String] = (share.zip rate).map (fn ((a, b)) = "${_ben_fmt_float a 2}/${_ben_fmt_float b 1} ")
+      formatted_3 = cells.join "  "
+      out += "$i.$k    $formatted_3$tag" + "\n"
   out
 
 def row source:String label:String set:Array[(i64, u8)] -> Row
   mut b = [0; 128]
-  for _for20 in set
-    mut i = _for20.0
-    mut v = _for20.1
+  for (mut i, mut v) in set
     b[i] = v
   Row { source: source, label: label, t_ms: 0, b: b }
 

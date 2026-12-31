@@ -34,31 +34,31 @@ pub struct ReclinePose
 impl ReclinePose
   pub def MAX -> u8 = 200
   pub def new backrest:u8 legrest:u8 -> ReclinePose
-    _mn0 = ReclinePose.MAX
-    _mn1 = ReclinePose.MAX
-    ReclinePose { backrest: if (backrest < _mn0) == true then backrest else _mn0, legrest: if (legrest < _mn1) == true then legrest else _mn1 }
+    min_val = ReclinePose.MAX
+    min_val_2 = ReclinePose.MAX
+    ReclinePose { backrest: if (backrest < min_val) == true then backrest else min_val, legrest: if (legrest < min_val_2) == true then legrest else min_val_2 }
 
   ## (backrest, legrest) as 0..=100: 0 = upright / legs down, 100 = flat / legs raised.
   pub def pct self -> (u8, u8)
     (ReclinePose.to_pct self.backrest, ReclinePose.to_pct self.legrest)
 
   pub def from_pct backrest:u8 legrest:u8 -> ReclinePose
-    _tmp3 = fn (p:u8)
-      _mn2 = 100
-      trunc_u8 (((trunc_u16 (if (p < _mn2) == true then p else _mn2)) * (trunc_u16 ReclinePose.MAX)) / 100)
-    _ca5 = do
+    helper = fn (p:u8)
+      min_val = 100
+      trunc_u8 (((trunc_u16 (if (p < min_val) == true then p else min_val)) * (trunc_u16 ReclinePose.MAX)) / 100)
+    arg_val = do
       mut p: u8 = backrest
-      _mn4 = 100
-      trunc_u8 (((trunc_u16 (if (p < _mn4) == true then p else _mn4)) * (trunc_u16 ReclinePose.MAX)) / 100)
-    _ca7 = do
+      min_val_2 = 100
+      trunc_u8 (((trunc_u16 (if (p < min_val_2) == true then p else min_val_2)) * (trunc_u16 ReclinePose.MAX)) / 100)
+    arg_val_2 = do
       mut p: u8 = legrest
-      _mn6 = 100
-      trunc_u8 (((trunc_u16 (if (p < _mn6) == true then p else _mn6)) * (trunc_u16 ReclinePose.MAX)) / 100)
-    ReclinePose.new _ca5 _ca7
+      min_val_3 = 100
+      trunc_u8 (((trunc_u16 (if (p < min_val_3) == true then p else min_val_3)) * (trunc_u16 ReclinePose.MAX)) / 100)
+    ReclinePose.new arg_val arg_val_2
 
   def to_pct raw:u8 -> u8
-    _mn8 = ReclinePose.MAX
-    trunc_u8 ((((trunc_u16 (if (raw < _mn8) == true then raw else _mn8)) * 100) + ((trunc_u16 ReclinePose.MAX) / 2)) / (trunc_u16 ReclinePose.MAX))
+    min_val = ReclinePose.MAX
+    trunc_u8 ((((trunc_u16 (if (raw < min_val) == true then raw else min_val)) * 100) + ((trunc_u16 ReclinePose.MAX) / 2)) / (trunc_u16 ReclinePose.MAX))
 
 
 ## Within this many units of the target an actuator is left where it is. The built-ins' own
@@ -97,28 +97,11 @@ impl Axis
     Axis { axis: axis, lead: lead, stall_ms: stall_ms, max_ms: max_ms, target: None, held: None, started_ms: 0, last_progress_ms: 0, last_pos: 0, released_ms: None, attempts: 0, settled: false }
 
   def key self dir:Dir -> ChairCommand
-    _mv12 = do
-      _ms9 = (self.axis, dir)
-      mut _mf10 = false
-      mut _mres11: Option[ActuatorDirection] = None
-      if not _mf10
-        if ((_ms9.0 == ActuatorAxis.Backrest) and (_ms9.1 == Dir.Increase))
-          _mf10 = true
-          _mres11 = Some (ActuatorDirection.DownOrRetract)
-      if not _mf10
-        if ((_ms9.0 == ActuatorAxis.Backrest) and (_ms9.1 == Dir.Decrease))
-          _mf10 = true
-          _mres11 = Some (ActuatorDirection.UpOrExtend)
-      if not _mf10
-        if ((_ms9.1 == Dir.Increase))
-          _mf10 = true
-          _mres11 = Some (ActuatorDirection.UpOrExtend)
-      if not _mf10
-        if ((_ms9.1 == Dir.Decrease))
-          _mf10 = true
-          _mres11 = Some (ActuatorDirection.DownOrRetract)
-      _mres11.unwrap
-    mut direction = _mv12
+    mut direction = match (self.axis, dir)
+      (ActuatorAxis.Backrest, Dir.Increase) -> ActuatorDirection.DownOrRetract
+      (ActuatorAxis.Backrest, Dir.Decrease) | (_, Dir.Increase) -> ActuatorDirection.UpOrExtend
+      (_, Dir.Decrease) -> ActuatorDirection.DownOrRetract
+      _ -> panic "non-exhaustive match"
     ChairCommand.Actuator self.axis direction
 
   def stop_cmd self -> ChairCommand
@@ -135,10 +118,8 @@ impl Axis
 
   ## What this actuator is doing right now, as the key that says so.
   def current_cmd self -> ChairCommand
-    _m13 = self.held
-    match _m13
-      Some(dir) ->
-        mut dir = dir
+    match self.held
+      Some(mut dir) ->
         self.key dir
       None ->
         self.stop_cmd
@@ -157,27 +138,21 @@ impl Axis
   ## `activity`: something else shows the chair is still acting on the held key (the
   ## backrest's lead-in), so the lack of movement on this actuator is not a stall yet.
   def update inout self t_ms:u64 pos:u8 activity:bool may_start:bool -> Option[ChairCommand]
-    _le14 = self.target
-    if _le14.is_none
+    let Some(mut target) = self.target else
       return self.release t_ms
-    mut target = (_le14.unwrap)
     mut err = (trunc_i16 target) - (trunc_i16 pos)
-    _m15 = self.held
-    match _m15
-      Some(dir) ->
-        mut dir = dir
+    match self.held
+      Some(mut dir) ->
         if (pos != self.last_pos) or activity
           self.last_pos = pos
           self.last_progress_ms = t_ms
-        _mv16 = do
-          match dir
-            Dir.Increase -> err <= self.lead
-            Dir.Decrease -> err >= (-self.lead)
-        mut reached = _mv16
-        _ss17 = self.last_progress_ms
-        mut stalled = (if (t_ms > _ss17) == true then (t_ms - _ss17) else 0) > self.stall_ms
-        _ss18 = self.started_ms
-        mut overdue = (if (t_ms > _ss18) == true then (t_ms - _ss18) else 0) > self.max_ms
+        mut reached = match dir
+          Dir.Increase -> err <= self.lead
+          Dir.Decrease -> err >= (-self.lead)
+        lhs_val = self.last_progress_ms
+        mut stalled = (if (t_ms > lhs_val) == true then (t_ms - lhs_val) else 0) > self.stall_ms
+        lhs_val_2 = self.started_ms
+        mut overdue = (if (t_ms > lhs_val_2) == true then (t_ms - lhs_val_2) else 0) > self.max_ms
         if (reached or stalled) or overdue
           if not reached
             self.attempts = MAX_ATTEMPTS
@@ -220,16 +195,16 @@ impl ReclineSteering
   ## The pose to hold from now on; `None` lets go of the recline. Returns stop keys when
   ## a move in progress no longer has a target.
   pub def set_target inout self t_ms:u64 pose:Option[ReclinePose] -> Array[ChairCommand]
-    _call21 = pose.map fn (p:ReclinePose)
-      _mn19 = p.backrest
-      _mn20 = ReclinePose.MAX
-      if (_mn19 < _mn20) == true then _mn19 else _mn20
-    self.back.set_target _call21
-    _call24 = pose.map fn (p:ReclinePose)
-      _mn22 = p.legrest
-      _mn23 = ReclinePose.MAX
-      if (_mn22 < _mn23) == true then _mn22 else _mn23
-    self.legs.set_target _call24
+    call_res = pose.map fn (p:ReclinePose)
+      min_val = p.backrest
+      min_val_2 = ReclinePose.MAX
+      if (min_val < min_val_2) == true then min_val else min_val_2
+    self.back.set_target call_res
+    call_res_2 = pose.map fn (p:ReclinePose)
+      min_val_3 = p.legrest
+      min_val_4 = ReclinePose.MAX
+      if (min_val_3 < min_val_4) == true then min_val_3 else min_val_4
+    self.legs.set_target call_res_2
     if pose.is_none
       return self.halt t_ms
     []
@@ -270,20 +245,20 @@ impl ReclineSteering
     if let Some(bc) = back_cmd
       out.push bc
     mut legs_cmd = self.legs.update t_ms m.legrest false true
-    mut _mf25 = false
-    if not _mf25
+    mut matched = false
+    if not matched
       if (legs_cmd.is_some)
         mut cmd = (legs_cmd.unwrap)
-        _mf25 = true
+        matched = true
         out.push cmd
-    if not _mf25
+    if not matched
       if (legs_cmd.is_none)
         if (back_key_pressed)
-          _mf25 = true
+          matched = true
           out.push self.legs.current_cmd
-    if not _mf25
+    if not matched
       if (legs_cmd.is_none)
-        _mf25 = true
+        matched = true
         ()
     out
 
@@ -337,41 +312,41 @@ impl Sim
       lead_in = true
       back_dir = 0
     mut back_before = self.back
-    _cl26 = self.back + ((((trunc_i64 back_dir) as f32) * 7.4) * dt)
-    self.back = if (_cl26 < 0.0) == true then 0.0 else (if (_cl26 > self.back_limit) == true then self.back_limit else _cl26)
+    clamped_in = self.back + ((((trunc_i64 back_dir) as f32) * 7.4) * dt)
+    self.back = if (clamped_in < 0.0) == true then 0.0 else (if (clamped_in > self.back_limit) == true then self.back_limit else clamped_in)
     if self.back == back_before
       back_dir = 0
-    _cl27 = self.legs + ((((trunc_i64 legs_dir) as f32) * 12.0) * dt)
-    self.legs = if (_cl27 < 0.0) == true then 0.0 else (if (_cl27 > 200.0) == true then 200.0 else _cl27)
-    _mn28 = self.legs_seen.0
-    _mn29 = self.legs
-    _mx30 = self.legs_seen.1
-    _mx31 = self.legs
-    self.legs_seen = (if (_mn28 < _mn29) == true then _mn28 else _mn29, if (_mx30 > _mx31) == true then _mx30 else _mx31)
+    clamped_in_2 = self.legs + ((((trunc_i64 legs_dir) as f32) * 12.0) * dt)
+    self.legs = if (clamped_in_2 < 0.0) == true then 0.0 else (if (clamped_in_2 > 200.0) == true then 200.0 else clamped_in_2)
+    min_val = self.legs_seen.0
+    min_val_2 = self.legs
+    max_val = self.legs_seen.1
+    max_val_2 = self.legs
+    self.legs_seen = (if (min_val < min_val_2) == true then min_val else min_val_2, if (max_val > max_val_2) == true then max_val else max_val_2)
     mut d = [0; 128]
     d[24] = 0x13
     d[27] = 0x08
     d[72] = 0xFF
     d[10] = trunc_u8 (math_round self.back)
     d[11] = trunc_u8 (math_round self.legs)
-    _tmp32 = fn (dir:i8)
+    helper = fn (dir:i8)
       match dir
         1 -> 1
         -1 -> 2
         _ -> 0
-    _ca33 = do
+    arg_val = do
       mut dir: i8 = back_dir
       match dir
         1 -> 1
         -1 -> 2
         _ -> 0
-    _ca34 = do
+    arg_val_2 = do
       mut dir: i8 = legs_dir
       match dir
         1 -> 1
         -1 -> 2
         _ -> 0
-    d[48] = ((_ca33 << 2) | (_ca34 << 4)) | (trunc_u8 lead_in)
+    d[48] = ((arg_val << 2) | (arg_val_2 << 4)) | (trunc_u8 lead_in)
     (ChairStatus.decode_standard_payload d).unwrap
 
   ## Run until the steering goes quiet (or `max_s` passes); returns seconds taken.
@@ -479,15 +454,13 @@ def test_pause_pinch_and_clearing_the_target_release_the_keys -> ()
       sim.apply cmd
     assert_eq steer.held (true, true)
     mut st = sim.step 0.16
-    _mv35 = do
-      match case
-        0 -> steer.on_status 160 st true
-        1 ->
-          mut pinched = st
-          pinched.pinch.back = true
-          steer.on_status 160 pinched false
-        _ -> steer.set_target 160 None
-    mut cmds = _mv35
+    mut cmds = match case
+      0 -> steer.on_status 160 st true
+      1 ->
+        mut pinched = st
+        pinched.pinch.back = true
+        steer.on_status 160 pinched false
+      _ -> steer.set_target 160 None
     mut codes: Array[u16] = cmds.map (fn (c) = c.to_key_code.unwrap)
     assert_eq codes [0x2E12, 0x2E22]
     assert (not steer.is_moving)

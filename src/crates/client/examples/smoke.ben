@@ -15,13 +15,13 @@ def main -> ()
   mut a: Array[String] = env.args.skip 1
   mut dir = env.temp_dir.join "imperial-client-smoke"
   mut c = ImperialClient.new a[0] dir
-  _blk0 = do
+  block_val = do
     print "auth: ${c.auth_status}"
     print "sign in: ${c.sign_in a[1] a[2]}"
     mut s = c.snapshot.expect "snapshot"
     print "snapshot: ${s.connection}, ${s.routines.length} routines, ${s.captures.length} captures"
     ()
-  block_on _blk0
+  block_on block_val
   c.start_live Print
   sync.sleep_ms (5 * 1000)
   c.stop_live

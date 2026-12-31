@@ -127,13 +127,12 @@ pub const INFO_QUERY_BOARDS: Array[u8] = [0x01, 0x0F, 0xA2, 0xA4, 0xA6, 0xAF, 0x
 ## Build a read-only `0x5106` firmware-info query for one board. Returns `None` for any
 ## address outside [`INFO_QUERY_BOARDS`]: nothing else is ever addressed.
 pub def build_board_info_query target:u8 seq:u8 -> Option[Array[u8]]
-  _tv0 = if ((INFO_QUERY_BOARDS.contains target)) == true then Some (build_frame target seq CMD_BASE_INFO []) else None
-  _tv0
+  if ((INFO_QUERY_BOARDS.contains target)) == true then Some (build_frame target seq CMD_BASE_INFO []) else None
 
 ## Build a standard runtime `0x2001` key command packet (2-byte little-endian key code).
 pub def build_key_command seq:u8 key_code:u16 -> Array[u8]
-  _leb1 = key_code
-  build_frame TARGET_MAIN seq CMD_STANDARD [trunc_u8 (_leb1 & 255), trunc_u8 ((_leb1 >> 8) & 255), trunc_u8 ((_leb1 >> 16) & 255), trunc_u8 ((_leb1 >> 24) & 255)]
+  leb_val = key_code
+  build_frame TARGET_MAIN seq CMD_STANDARD [trunc_u8 (leb_val & 255), trunc_u8 ((leb_val >> 8) & 255), trunc_u8 ((leb_val >> 16) & 255), trunc_u8 ((leb_val >> 24) & 255)]
 
 @derive(Debug, Eq)
 pub struct DecodedFrame
@@ -168,14 +167,12 @@ impl FrameReassembler
       self.buf.drain 0..drain
     mut frames: Array[DecodedFrame] = []
     while true
-      _le2 = (self.buf.windows 2).position (fn (w) = w == HEADER)
-      if _le2.is_none
+      let Some(mut pos) = (self.buf.windows 2).position (fn (w) = w == HEADER) else
         if self.buf.last == (Some HEADER[0])
           self.buf.drain 0..(self.buf.length - 1)
         else
           self.buf.clear
         break
-      mut pos = (_le2.unwrap)
       if pos > 0
         self.buf.drain 0..pos
       if self.buf.length < 11

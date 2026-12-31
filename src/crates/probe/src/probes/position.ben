@@ -39,8 +39,7 @@ def catch_lower inout s:Session target:u8 timeout:f64 -> Res[u8]
   mut prev: Option[u8] = None
   while (s.now - t0) < timeout
     mut pos = (s.status?).mechs.lower_track
-    if let Some(_ifb0) = prev
-      mut prev = _ifb0
+    if let Some(mut prev) = prev
       mut passed = ((prev != pos) and ((if (prev < pos) == true then prev else pos) <= target)) and (target <= (if (prev > pos) == true then prev else pos))
       mut near = ((_abs_diff_u8 pos target) <= 1) and (prev != pos)
       if passed or near

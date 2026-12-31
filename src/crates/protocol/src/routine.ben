@@ -23,39 +23,38 @@ impl TrackRange
     TrackRange { min: if (a < b) == true then a else b, max: if (a > b) == true then a else b }
 
   pub def span self -> u8
-    _ss0 = self.max
-    _ss1 = self.min
-    _tv2 = if (_ss0 > _ss1) == true then (_ss0 - _ss1) else 0
-    _tv2
+    lhs_val = self.max
+    lhs_val_2 = self.min
+    if (lhs_val > lhs_val_2) == true then (lhs_val - lhs_val_2) else 0
 
   pub def center self -> u8
     self.min + (self.span / 2)
 
   ## Upper-mech range from percentages of its travel (0 = neck end).
   pub def upper_from_pct min_pct:u8 max_pct:u8 -> TrackRange
-    _ca6 = do
+    arg_val = do
       mut p: u8 = min_pct
       mut span = trunc_u32 (LiveMechs.UPPER_TRACK_BOTTOM - LiveMechs.UPPER_TRACK_TOP)
-      _mn5 = 100
-      LiveMechs.UPPER_TRACK_TOP + (trunc_u8 ((((trunc_u32 (if (p < _mn5) == true then p else _mn5)) * span) + 50) / 100))
-    _ca8 = do
+      min_val = 100
+      LiveMechs.UPPER_TRACK_TOP + (trunc_u8 ((((trunc_u32 (if (p < min_val) == true then p else min_val)) * span) + 50) / 100))
+    arg_val_2 = do
       mut p: u8 = max_pct
       mut span = trunc_u32 (LiveMechs.UPPER_TRACK_BOTTOM - LiveMechs.UPPER_TRACK_TOP)
-      _mn7 = 100
-      LiveMechs.UPPER_TRACK_TOP + (trunc_u8 ((((trunc_u32 (if (p < _mn7) == true then p else _mn7)) * span) + 50) / 100))
-    TrackRange.new _ca6 _ca8
+      min_val_2 = 100
+      LiveMechs.UPPER_TRACK_TOP + (trunc_u8 ((((trunc_u32 (if (p < min_val_2) == true then p else min_val_2)) * span) + 50) / 100))
+    TrackRange.new arg_val arg_val_2
 
   ## Lower-mech range from percentages of its travel (0 = top of its section).
   pub def lower_from_pct min_pct:u8 max_pct:u8 -> TrackRange
-    _ca12 = do
+    arg_val = do
       mut p: u8 = min_pct
-      _mn11 = 100
-      trunc_u8 ((((trunc_u32 (if (p < _mn11) == true then p else _mn11)) * (trunc_u32 LiveMechs.LOWER_TRACK_BOTTOM)) + 50) / 100)
-    _ca14 = do
+      min_val = 100
+      trunc_u8 ((((trunc_u32 (if (p < min_val) == true then p else min_val)) * (trunc_u32 LiveMechs.LOWER_TRACK_BOTTOM)) + 50) / 100)
+    arg_val_2 = do
       mut p: u8 = max_pct
-      _mn13 = 100
-      trunc_u8 ((((trunc_u32 (if (p < _mn13) == true then p else _mn13)) * (trunc_u32 LiveMechs.LOWER_TRACK_BOTTOM)) + 50) / 100)
-    TrackRange.new _ca12 _ca14
+      min_val_2 = 100
+      trunc_u8 ((((trunc_u32 (if (p < min_val_2) == true then p else min_val_2)) * (trunc_u32 LiveMechs.LOWER_TRACK_BOTTOM)) + 50) / 100)
+    TrackRange.new arg_val arg_val_2
 
   pub def upper_pct self -> (u8, u8)
     (LiveMechs.upper_pct self.min, LiveMechs.upper_pct self.max)
@@ -106,8 +105,8 @@ impl AirbagLevels
         0
 
   pub def set inout self zone:AirbagZone level:u8 -> ()
-    _mn0 = 5
-    mut level = if (level < _mn0) == true then level else _mn0
+    min_val = 5
+    mut level = if (level < min_val) == true then level else min_val
     match zone
       AirbagZone.Shoulder ->
         self.shoulder = level
@@ -126,7 +125,7 @@ impl AirbagLevels
 
   ## Short label like "Shoulder/Arm 5 · Back 3", or "off".
   pub def summary self -> String
-    mut parts: Array[String] = (AirbagLevels.ZONES.filter (fn (_cp0) = (self.get _cp0.0) > 0)).map (fn (_cp0) = "${_cp0.1} ${self.get _cp0.0}")
+    mut parts: Array[String] = (AirbagLevels.ZONES.filter (fn (pair) = (self.get pair.0) > 0)).map (fn (pair) = "${pair.1} ${self.get pair.0}")
     if parts.is_empty
       "off"
     else
@@ -178,70 +177,41 @@ impl RoutineStep
   pub def to_commands self -> Array[ChairCommand]
     mut cmds: Array[ChairCommand] = []
     if self.recline.is_none
-      _mn1 = self.zero_gravity
-      _mn2 = 2
-      cmds.push (ChairCommand.ZeroGravity (if (_mn1 < _mn2) == true then _mn1 else _mn2))
-    _m3 = self.mode
-    match _m3
-      StepMode.Auto(program_id) ->
-        mut program_id = program_id
+      min_val = self.zero_gravity
+      min_val_2 = 2
+      cmds.push (ChairCommand.ZeroGravity (if (min_val < min_val_2) == true then min_val else min_val_2))
+    match self.mode
+      StepMode.Auto(mut program_id) ->
         cmds.push (ChairCommand.AutoProgram program_id)
-      StepMode.Manual(upper_technique, lower_technique, focus_zone, width, speed, strength_4d) ->
-        mut upper_technique = upper_technique
-        mut lower_technique = lower_technique
-        mut focus_zone = focus_zone
-        mut width = width
-        mut speed = speed
-        mut strength_4d = strength_4d
+      StepMode.Manual(mut upper_technique, mut lower_technique, mut focus_zone, mut width, mut speed, mut strength_4d) ->
         if not self.upper_off
           cmds.push (ChairCommand.UpperTechnique upper_technique)
-        if let Some(_ifb4) = lower_technique
-          mut lower = _ifb4
+        if let Some(mut lower) = lower_technique
           cmds.push (ChairCommand.LowerTechnique lower)
-        _m5 = (self.upper_range.is_some, self.lower_range.is_some)
-        mut _mf6 = false
-        if not _mf6
-          if ((_m5.0 == false) and (_m5.1 == false))
-            _mf6 = true
-            cmds.push (ChairCommand.FocusZone MechSelector.Both focus_zone)
-        if not _mf6
-          if ((_m5.0 == false) and (_m5.1 == true))
-            _mf6 = true
-            cmds.push (ChairCommand.FocusZone MechSelector.Upper focus_zone)
-        if not _mf6
-          if ((_m5.0 == true) and (_m5.1 == false))
-            if (lower_technique.is_some)
-              _mf6 = true
-              cmds.push (ChairCommand.FocusZone MechSelector.Lower focus_zone)
-        if not _mf6
-          _mf6 = true
-          ()
+        match (self.upper_range.is_some, self.lower_range.is_some)
+          (false, false) -> cmds.push (ChairCommand.FocusZone MechSelector.Both focus_zone)
+          (false, true) -> cmds.push (ChairCommand.FocusZone MechSelector.Upper focus_zone)
+          (true, false) if lower_technique.is_some -> cmds.push (ChairCommand.FocusZone MechSelector.Lower focus_zone)
+          _ -> ()
         cmds.push (ChairCommand.Width width)
-        _m7 = self.lower_speed.filter (fn (_) = lower_technique.is_some)
-        mut _mf8 = false
-        if not _mf8
-          if (_m7.is_some)
-            mut lower = (_m7.unwrap)
-            if ((if (lower < 1) == true then 1 else (if (lower > 5) == true then 5 else lower)) != (if (speed < 1) == true then 1 else (if (speed > 5) == true then 5 else speed)))
-              _mf8 = true
-              cmds.push (ChairCommand.Speed MechSelector.Upper (if (speed < 1) == true then 1 else (if (speed > 5) == true then 5 else speed)))
-              cmds.push (ChairCommand.Speed MechSelector.Lower (if (lower < 1) == true then 1 else (if (lower > 5) == true then 5 else lower)))
-        if not _mf8
-          _mf8 = true
-          cmds.push (ChairCommand.Speed MechSelector.Both (if (speed < 1) == true then 1 else (if (speed > 5) == true then 5 else speed)))
-        _mn9 = 5
-        cmds.push (ChairCommand.Strength4D (if (strength_4d < _mn9) == true then strength_4d else _mn9))
-    _mn10 = self.heat_back
-    _mn11 = 3
-    cmds.push (ChairCommand.Heat HeatZone.Back (if (_mn10 < _mn11) == true then _mn10 else _mn11))
-    _mn12 = self.heat_foot
-    _mn13 = 3
-    cmds.push (ChairCommand.Heat HeatZone.Foot (if (_mn12 < _mn13) == true then _mn12 else _mn13))
-    if let Some(_ifb14) = self.airbags
-      mut air = _ifb14
+        match self.lower_speed.filter (fn (_) = lower_technique.is_some)
+          Some(mut lower) if (if (lower < 1) == true then 1 else (if (lower > 5) == true then 5 else lower)) != (if (speed < 1) == true then 1 else (if (speed > 5) == true then 5 else speed)) ->
+            cmds.push (ChairCommand.Speed MechSelector.Upper (if (speed < 1) == true then 1 else (if (speed > 5) == true then 5 else speed)))
+            cmds.push (ChairCommand.Speed MechSelector.Lower (if (lower < 1) == true then 1 else (if (lower > 5) == true then 5 else lower)))
+          _ ->
+            cmds.push (ChairCommand.Speed MechSelector.Both (if (speed < 1) == true then 1 else (if (speed > 5) == true then 5 else speed)))
+        min_val_3 = 5
+        cmds.push (ChairCommand.Strength4D (if (strength_4d < min_val_3) == true then strength_4d else min_val_3))
+    min_val_4 = self.heat_back
+    min_val_5 = 3
+    cmds.push (ChairCommand.Heat HeatZone.Back (if (min_val_4 < min_val_5) == true then min_val_4 else min_val_5))
+    min_val_6 = self.heat_foot
+    min_val_7 = 3
+    cmds.push (ChairCommand.Heat HeatZone.Foot (if (min_val_6 < min_val_7) == true then min_val_6 else min_val_7))
+    if let Some(mut air) = self.airbags
       cmds.push (ChairCommand.AirbagToggle AirbagZone.All false)
-      for _for15 in AirbagLevels.ZONES
-        mut zone = _for15.0
+      for entry in AirbagLevels.ZONES
+        mut zone = entry.0
         mut level = air.get zone
         if level > 0
           cmds.push (ChairCommand.AirbagToggle zone true)
@@ -249,15 +219,15 @@ impl RoutineStep
     elif self.air_all == 0
       cmds.push (ChairCommand.AirbagToggle AirbagZone.All false)
     else
-      _mn16 = self.air_all
-      _mn17 = 5
-      cmds.push (ChairCommand.AirbagStrength AirbagZone.All (if (_mn16 < _mn17) == true then _mn16 else _mn17))
-    _mn18 = self.foot_rollers
-    _mn19 = 3
-    cmds.push (ChairCommand.FootRollers (if (_mn18 < _mn19) == true then _mn18 else _mn19))
-    _mn20 = self.calf_rollers
-    _mn21 = 3
-    cmds.push (ChairCommand.CalfRollers (if (_mn20 < _mn21) == true then _mn20 else _mn21))
+      min_val_8 = self.air_all
+      min_val_9 = 5
+      cmds.push (ChairCommand.AirbagStrength AirbagZone.All (if (min_val_8 < min_val_9) == true then min_val_8 else min_val_9))
+    min_val_10 = self.foot_rollers
+    min_val_11 = 3
+    cmds.push (ChairCommand.FootRollers (if (min_val_10 < min_val_11) == true then min_val_10 else min_val_11))
+    min_val_12 = self.calf_rollers
+    min_val_13 = 3
+    cmds.push (ChairCommand.CalfRollers (if (min_val_12 < min_val_13) == true then min_val_12 else min_val_13))
     cmds
 
 
@@ -339,18 +309,17 @@ pub def scale_step_durations_to_minutes inout steps:Array[RoutineStep] target_to
   mut n = steps.length
   if n == 0
     return ()
-  _mx22 = trunc_u32 n
-  mut target = if (target_total_mins > _mx22) == true then target_total_mins else _mx22
-  _call25 = steps.map fn (s:RoutineStep)
-    _mx23 = s.duration_secs
-    _mx24 = 60
-    trunc_u64 (if (_mx23 > _mx24) == true then _mx23 else _mx24)
-  mut weights: Array[u64] = _call25
+  max_val = trunc_u32 n
+  mut target = if (target_total_mins > max_val) == true then target_total_mins else max_val
+  mut weights: Array[u64] = steps.map fn (s:RoutineStep)
+    max_val_2 = s.duration_secs
+    max_val_3 = 60
+    trunc_u64 (if (max_val_2 > max_val_3) == true then max_val_2 else max_val_3)
   mut locked = [false; n]
   mut mins = [0; n]
   mut remaining = target
   while true
-    mut free_weight: u64 = ((weights.enumerate.filter (fn (_cp0) = not locked[_cp0.0])).map (fn (_cp0) = _cp0.1)).sum
+    mut free_weight: u64 = ((weights.enumerate.filter (fn (pair) = not locked[pair.0])).map (fn (pair) = pair.1)).sum
     if free_weight == 0
       break
     mut clamped_any = false
@@ -360,8 +329,8 @@ pub def scale_step_durations_to_minutes inout steps:Array[RoutineStep] target_to
         if exact < 1.0
           locked[i] = true
           mins[i] = 1
-          _ss26 = 1
-          remaining = if (remaining > _ss26) == true then (remaining - _ss26) else 0
+          lhs_val = 1
+          remaining = if (remaining > lhs_val) == true then (remaining - lhs_val) else 0
           clamped_any = true
     if (clamped_any and true)
       continue
@@ -370,19 +339,18 @@ pub def scale_step_durations_to_minutes inout steps:Array[RoutineStep] target_to
     for i in 0..n
       if not locked[i]
         mut exact = (((trunc_i64 remaining) as f64) * ((trunc_i64 weights[i]) as f64)) / ((trunc_i64 free_weight) as f64)
-        _mx27 = trunc_u32 (math_floor exact)
-        _mx28 = 1
-        mut base = if (_mx27 > _mx28) == true then _mx27 else _mx28
+        max_val_4 = trunc_u32 (math_floor exact)
+        max_val_5 = 1
+        mut base = if (max_val_4 > max_val_5) == true then max_val_4 else max_val_5
         mins[i] = base
         assigned += base
         remainders.push (i, exact - ((trunc_i64 base) as f64))
     mut leftover = if (remaining > assigned) == true then (remaining - assigned) else 0
     remainders.sort_by fn (a, b)
-      _ord29 = (Some (if (b.1 < a.1) == true then -1 else (if (b.1 > a.1) == true then 1 else 0))) ?? 0
-      _tv30 = if (_ord29 != 0) == true then _ord29 else (if (a.0 < b.0) == true then -1 else (if (a.0 > b.0) == true then 1 else 0))
-      _tv30
-    for _for31 in remainders
-      mut idx = _for31.0
+      cmp_ord = (Some (if (b.1 < a.1) == true then -1 else (if (b.1 > a.1) == true then 1 else 0))) ?? 0
+      if (cmp_ord != 0) == true then cmp_ord else (if (a.0 < b.0) == true then -1 else (if (a.0 > b.0) == true then 1 else 0))
+    for entry in remainders
+      mut idx = entry.0
       if leftover == 0
         break
       mins[idx] += 1
@@ -392,8 +360,8 @@ pub def scale_step_durations_to_minutes inout steps:Array[RoutineStep] target_to
   while si < steps.length and si < mins.length
     mut step = steps[si]
     mut m = mins[si]
-    _mx33 = 1
-    step.duration_secs = (if (m > _mx33) == true then m else _mx33) * 60
+    max_val_6 = 1
+    step.duration_secs = (if (m > max_val_6) == true then m else max_val_6) * 60
     steps[si] = step
     si += 1
 
@@ -490,28 +458,28 @@ def test_an_upper_mech_that_rests_gets_no_technique_and_no_steering -> ()
   mut step = _test_blank_step 1
   step.upper_off = true
   step.upper_range = Some (TrackRange.new 100 104)
-  _call36 = step.to_commands.any fn (c)
-    mut _mr34: Option[bool] = Some false
-    mut _mm35 = false
-    if not _mm35
+  call_res = step.to_commands.any fn (c)
+    mut match_result: Option[bool] = Some false
+    mut matched = false
+    if not matched
       match c
         ChairCommand.UpperTechnique(_) ->
-          _mm35 = true
-          _mr34 = Some (true)
+          matched = true
+          match_result = Some (true)
         _ -> ()
-    _mr34 ?? false
-  assert (not _call36)
-  _call39 = step.to_commands.any fn (c)
-    mut _mr37: Option[bool] = Some false
-    mut _mm38 = false
-    if not _mm38
+    match_result ?? false
+  assert (not call_res)
+  call_res_2 = step.to_commands.any fn (c)
+    mut match_result_2: Option[bool] = Some false
+    mut matched_2 = false
+    if not matched_2
       match c
         ChairCommand.LowerTechnique(_) ->
-          _mm38 = true
-          _mr37 = Some (true)
+          matched_2 = true
+          match_result_2 = Some (true)
         _ -> ()
-    _mr37 ?? false
-  assert _call39
+    match_result_2 ?? false
+  assert call_res_2
 
 test "an_upper_mech_that_rests_gets_no_technique_and_no_steering"
   test_an_upper_mech_that_rests_gets_no_technique_and_no_steering
@@ -520,23 +488,22 @@ test "an_upper_mech_that_rests_gets_no_technique_and_no_steering"
 def test_per_zone_airbags_clear_then_add_each_zone -> ()
   mut step = (routine_from_auto_program 3).unwrap.steps[0]
   step.airbags = Some (AirbagLevels { shoulder: 5, back: 0, hips: 2, calf_leg: 0, foot: 0 })
-  _call42 = step.to_commands.filter fn (c)
-    mut _mr40: Option[bool] = Some false
-    mut _mm41 = false
-    if not _mm41
+  mut air: Array[ChairCommand] = step.to_commands.filter fn (c)
+    mut match_result: Option[bool] = Some false
+    mut matched = false
+    if not matched
       match c
         ChairCommand.AirbagToggle(_, _) ->
-          _mm41 = true
-          _mr40 = Some (true)
+          matched = true
+          match_result = Some (true)
         _ -> ()
-    if not _mm41
+    if not matched
       match c
         ChairCommand.AirbagStrength(_, _) ->
-          _mm41 = true
-          _mr40 = Some (true)
+          matched = true
+          match_result = Some (true)
         _ -> ()
-    _mr40 ?? false
-  mut air: Array[ChairCommand] = _call42
+    match_result ?? false
   assert_eq air [ChairCommand.AirbagToggle AirbagZone.All false, ChairCommand.AirbagToggle AirbagZone.Shoulder true, ChairCommand.AirbagStrength AirbagZone.Shoulder 5, ChairCommand.AirbagToggle AirbagZone.Hips true, ChairCommand.AirbagStrength AirbagZone.Hips 2]
   assert_eq step.airbags.unwrap.summary "Shoulder/Arm 5 · Hips 2"
 
