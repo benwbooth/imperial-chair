@@ -7,6 +7,9 @@ entry = "src/main.ben"
 backend = "llvm"
 compiler = "clang"
 
+[dev]
+watch = ["src", "crates/web", "packaging"]
+
 # ── Apps: `ben dev` watches, builds, installs and launches these (see `ben dev help`) ──
 
 [[app]]
