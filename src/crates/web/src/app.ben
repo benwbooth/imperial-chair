@@ -134,11 +134,11 @@ def _sig_bars_el bars:i64 -> ui.El
   ]
 
 def _nav_btn_el icon:String label:String active:bool action:String -> ui.El
-  mut bg = ui.color_none ()
-  mut fg = home.c_muted ()
+  mut bg = ui.color_none
+  mut fg = home.c_muted
   if active
-    bg = home.c_accent_soft ()
-    fg = home.c_accent ()
+    bg = home.c_accent_soft
+    fg = home.c_accent
   ui.Rectangle height=44 radius=12 bg=bg pad=12 fill_w=true action=action children=[
     ui.Row spacing=12 pad=0 anchors_fill="parent" align_v="center" children=[
       ui.Icon icon width=18 height=18 fg=fg,
@@ -156,16 +156,16 @@ pub def build_tree ui_st:WebUiState -> ui.UiTree
   ro_icon = if s.read_only then "lock-symbolic|lock" else "object-unlocked-symbolic|object-unlocked"
   ro_txt = if s.read_only then "Read-Only" else "Control"
 
-  topbar = ui.Rectangle height=58 fill_w=true bg=(ui.rgba 10 16 29 225) has_border=true border=(home.c_border ()) pad=0 children=[
+  topbar = ui.Rectangle height=58 fill_w=true bg=(ui.rgba 10 16 29 225) has_border=true border=(home.c_border) pad=0 children=[
     ui.Row pad=14 spacing=8 anchors_fill="parent" align_v="center" children=[
       ui.Row spacing=10 pad=0 flex=1 fill_w=true align_v="center" action="nav:device" children=[
         ui.Rectangle width=10 height=10 radius=999 bg=(_conn_dot_color s),
         ui.Column spacing=1 pad=0 children=[
           ui.Row spacing=8 pad=0 align_v="center" children=[
-            ui.Text "Ultra Imperial" size=15 font_family="Inter" font_weight=700 fg=(home.c_text ()),
+            ui.Text "Ultra Imperial" size=15 font_family="Inter" font_weight=700 fg=home.c_text,
             _sig_bars_el bars
           ],
-          ui.Text (_conn_label s ui_st.ws_connected) size=12 font_family="Inter" font_weight=400 fg=(home.c_muted ())
+          ui.Text (_conn_label s ui_st.ws_connected) size=12 font_family="Inter" font_weight=400 fg=home.c_muted
         ]
       ],
       ui.Rectangle height=32 radius=999 bg=ro_bg has_border=true border=ro_bd pad=4 action="auth:toggle_readonly" children=[
@@ -186,7 +186,7 @@ pub def build_tree ui_st:WebUiState -> ui.UiTree
     ]
   ]
 
-  sidebar = ui.Rectangle width=220 fill_h=true bg=(ui.rgba 12 19 34 140) has_border=true border=(home.c_border ()) pad=12 children=[
+  sidebar = ui.Rectangle width=220 fill_h=true bg=(ui.rgba 12 19 34 140) has_border=true border=(home.c_border) pad=12 children=[
     ui.Column spacing=6 anchors_fill="parent" children=[
       _nav_btn_el "go-home-symbolic|go-home" "Home" (ui_st.tab == "home") "nav:home",
       _nav_btn_el "draw-star-symbolic|draw-star" "Auto" (ui_st.tab == "auto") "nav:auto",
@@ -197,21 +197,21 @@ pub def build_tree ui_st:WebUiState -> ui.UiTree
   ]
 
   mut content_items: Array[ui.El] = []
-  if s.status.pinch.any_triggered ()
-    content_items.push (ui.Rectangle radius=12 bg=(home.c_danger_bg ()) has_border=true border=(home.c_danger_border ()) pad=12 fill_w=true children=[
+  if s.status.pinch.any_triggered
+    content_items.push (ui.Rectangle radius=12 bg=(home.c_danger_bg) has_border=true border=(home.c_danger_border) pad=12 fill_w=true children=[
       ui.Text "Pinch safety sensor triggered! Clear the area around the backrest and legrest." size=13 font_family="Inter" font_weight=700 fg=(ui.rgb 254 202 202) anchors_fill="parent"
     ])
   if s.read_only
     content_items.push (ui.Rectangle radius=12 bg=(ui.rgba 245 158 11 36) has_border=true border=(ui.rgba 245 158 11 102) pad=12 fill_w=true children=[
       ui.Row spacing=10 anchors_fill="parent" align_v="center" children=[
         ui.Text "Read-Only Safety Mode active — live telemetry is streaming, writes are locked." size=13 font_family="Inter" font_weight=400 fg=(ui.rgb 253 230 138) flex=1 fill_w=true,
-        ui.Rectangle height=34 width=74 radius=10 bg=(home.c_btn ()) has_border=true border=(home.c_border ()) action="auth:unlock" children=[
-          ui.Text "Unlock" size=13 font_family="Inter" font_weight=600 fg=(home.c_text ()) anchors_center_in="parent"
+        ui.Rectangle height=34 width=74 radius=10 bg=(home.c_btn) has_border=true border=(home.c_border) action="auth:unlock" children=[
+          ui.Text "Unlock" size=13 font_family="Inter" font_weight=600 fg=(home.c_text) anchors_center_in="parent"
         ]
       ]
     ])
   if let Some(err_s) = s.last_error
-    content_items.push (ui.Rectangle radius=12 bg=(home.c_danger_bg ()) has_border=true border=(home.c_danger_border ()) pad=12 fill_w=true children=[
+    content_items.push (ui.Rectangle radius=12 bg=(home.c_danger_bg) has_border=true border=(home.c_danger_border) pad=12 fill_w=true children=[
       ui.Text err_s size=13 font_family="Inter" fg=(ui.rgb 254 202 202) anchors_fill="parent"
     ])
 
@@ -232,8 +232,8 @@ pub def build_tree ui_st:WebUiState -> ui.UiTree
     content_items.push (ui.Rectangle radius=16 bg=(ui.rgba 15 28 52 245) has_border=true border=(ui.rgba 45 212 191 115) pad=12 fill_w=true children=[
       ui.Row spacing=8 anchors_fill="parent" align_v="center" children=[
         ui.Column spacing=2 flex=1 fill_w=true children=[
-          ui.Text "${rname} · Step ${(rr.step_index as i64) + 1}/${rr.total_steps}" size=14 font_family="Inter" font_weight=700 fg=(home.c_text ()),
-          ui.Text "${rr.step_title} (${home.format_mmss rr.step_remaining_secs} left)" size=12 font_family="Inter" fg=(home.c_teal_fg ())
+          ui.Text "${rname} · Step ${(rr.step_index as i64) + 1}/${rr.total_steps}" size=14 font_family="Inter" font_weight=700 fg=home.c_text,
+          ui.Text "${rr.step_title} (${home.format_mmss rr.step_remaining_secs} left)" size=12 font_family="Inter" fg=home.c_teal_fg
         ],
         home.action_btn_el (if rr.paused then "Resume" else "Pause") action=(if rr.paused then "rou:resume" else "rou:pause") height=34 flex=0 fill_w=false,
         home.action_btn_el "Skip" action="rou:skip" height=34 flex=0 fill_w=false,
@@ -257,7 +257,7 @@ pub def build_tree ui_st:WebUiState -> ui.UiTree
       ]
     ]
   ]
-  ui.build_themed root (imperial_theme ()) ui_st.win_w ui_st.win_h
+  ui.build_themed root imperial_theme ui_st.win_w ui_st.win_h
 
 def _str_to_utech s:String -> MassageTechnique
   if s == "tap"
@@ -418,7 +418,7 @@ def _apply_routine_editor_action act:String inout ui_st:WebUiState -> bool
       st.recline = None
   elif kind == "rec_back"
     if let Some(rp) = st.recline
-      pp = rp.pct ()
+      pp = rp.pct
       delta = val.to_i64 ?? 0
       mut nb = (pp.0 as i64) + delta
       if nb < 0
@@ -428,7 +428,7 @@ def _apply_routine_editor_action act:String inout ui_st:WebUiState -> bool
       st.recline = Some (ReclinePose.from_pct (trunc_u8 nb) pp.1)
   elif kind == "rec_leg"
     if let Some(rp) = st.recline
-      pp = rp.pct ()
+      pp = rp.pct
       delta = val.to_i64 ?? 0
       mut nl = (pp.1 as i64) + delta
       if nl < 0
@@ -850,11 +850,11 @@ pub def handle_text_key key:i64 ch:String inout ui_st:WebUiState -> bool
   false
 
 test "web_ui_renders_all_tabs_and_hit_tests"
-  mut snap = AppSnapshot.default_val ()
+  mut snap = AppSnapshot.default_val
   snap.demo_mode = true
   snap.connection = BleConnectionState.Demo
   snap.read_only = true
-  snap.routines = default_starter_routines ()
+  snap.routines = default_starter_routines
   mut st = WebUiState.new snap
 
   for t in ["home", "auto", "manual", "routines", "device"]

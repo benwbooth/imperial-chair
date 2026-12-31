@@ -8,7 +8,7 @@ def _track_bar pct:i64 -> ui.El
   cl = if pct < 0 then 0 else (if pct > 100 then 100 else pct)
   ui.Rectangle height=6 radius=999 bg=(ui.rgba 148 163 184 41) has_border=true border=(ui.rgba 148 163 184 36) fill_w=true pad=0 children=[
     ui.Row spacing=0 pad=0 anchors_fill="parent" children=[
-      ui.Rectangle height=6 radius=999 bg=(home.c_accent ()) flex=(if cl > 0 then cl else 1) fill_w=(cl > 0),
+      ui.Rectangle height=6 radius=999 bg=(home.c_accent) flex=(if cl > 0 then cl else 1) fill_w=(cl > 0),
       ui.Spacer flex=(if cl < 100 then (100 - cl) else 0)
     ]
   ]
@@ -16,8 +16,8 @@ def _track_bar pct:i64 -> ui.El
 pub def build_manual_view snap:AppSnapshot mech:MechSelector -> ui.El
   st = snap.status
   m = st.mechs
-  up_pct = m.upper_track_pct () as i64
-  low_pct = m.lower_track_pct () as i64
+  up_pct = m.upper_track_pct as i64
+  low_pct = m.lower_track_pct as i64
   back_raw = m.backrest as i64
   leg_raw = m.legrest as i64
   back_pct = (if back_raw > 200 then 200 else back_raw) / 2
@@ -25,18 +25,18 @@ pub def build_manual_view snap:AppSnapshot mech:MechSelector -> ui.El
 
   mut up_badges: Array[ui.El] = []
   if m.upper_kneading
-    up_badges.push (home.badge_el "● kneading" bg=(ui.rgba 45 212 191 41) fg=(home.c_teal_fg ()))
+    up_badges.push (home.badge_el "● kneading" bg=(ui.rgba 45 212 191 41) fg=home.c_teal_fg)
   if m.upper_travelling
-    up_badges.push (home.badge_el "↕ travelling" bg=(home.c_accent_soft ()) fg=(home.c_accent ()))
+    up_badges.push (home.badge_el "↕ travelling" bg=(home.c_accent_soft) fg=home.c_accent)
   up_badges.push (home.badge_el "${up_pct}%")
 
   mut low_badges: Array[ui.El] = []
   if m.lower_kneading
-    low_badges.push (home.badge_el "● kneading" bg=(ui.rgba 45 212 191 41) fg=(home.c_teal_fg ()))
+    low_badges.push (home.badge_el "● kneading" bg=(ui.rgba 45 212 191 41) fg=home.c_teal_fg)
   if m.lower_travelling
-    low_badges.push (home.badge_el "↕ travelling" bg=(home.c_accent_soft ()) fg=(home.c_accent ()))
+    low_badges.push (home.badge_el "↕ travelling" bg=(home.c_accent_soft) fg=home.c_accent)
   if m.lower_percussing
-    low_badges.push (home.badge_el "● tapping in place" bg=(ui.rgba 45 212 191 41) fg=(home.c_teal_fg ()))
+    low_badges.push (home.badge_el "● tapping in place" bg=(ui.rgba 45 212 191 41) fg=home.c_teal_fg)
   low_badges.push (home.badge_el "${low_pct}%")
 
   mut tech_grid = ui.Grid cols=3 col_spacing=8 row_spacing=8 fill_w=true children=[
@@ -66,33 +66,33 @@ pub def build_manual_view snap:AppSnapshot mech:MechSelector -> ui.El
   cur_w = st.width_level as i64
   cur_4d = st.strength_4d as i64
 
-  left_card = ui.Rectangle radius=16 bg=(home.c_card ()) has_border=true border=(home.c_border ()) pad=16 flex=1 fill_w=true children=[
+  left_card = ui.Rectangle radius=16 bg=(home.c_card) has_border=true border=(home.c_border) pad=16 flex=1 fill_w=true children=[
     ui.Column spacing=12 anchors_fill="parent" children=[
       ui.Column spacing=2 fill_w=true children=[
-        ui.Text "Infinity Control · Syner-D Dual Mech" size=15 font_family="Inter" font_weight=700 fg=(home.c_text ()),
-        ui.Text "Control Upper and Lower mechanisms independently" size=13 font_family="Inter" fg=(home.c_muted ())
+        ui.Text "Infinity Control · Syner-D Dual Mech" size=15 font_family="Inter" font_weight=700 fg=home.c_text,
+        ui.Text "Control Upper and Lower mechanisms independently" size=13 font_family="Inter" fg=home.c_muted
       ],
       ui.Column spacing=5 fill_w=true children=[
         ui.Row spacing=6 fill_w=true align_v="center" children=[
-          ui.Text "Upper mech" size=13 font_family="Inter" font_weight=600 fg=(home.c_text ()) flex=1 fill_w=true,
+          ui.Text "Upper mech" size=13 font_family="Inter" font_weight=600 fg=(home.c_text) flex=1 fill_w=true,
           ui.Row spacing=6 align_v="center" children=up_badges
         ],
         _track_bar up_pct
       ],
       ui.Column spacing=5 fill_w=true children=[
         ui.Row spacing=6 fill_w=true align_v="center" children=[
-          ui.Text "Lower mech" size=13 font_family="Inter" font_weight=600 fg=(home.c_text ()) flex=1 fill_w=true,
+          ui.Text "Lower mech" size=13 font_family="Inter" font_weight=600 fg=(home.c_text) flex=1 fill_w=true,
           ui.Row spacing=6 align_v="center" children=low_badges
         ],
         _track_bar low_pct
       ],
       ui.Column spacing=4 fill_w=true children=[
         ui.Row spacing=6 fill_w=true align_v="center" children=[
-          ui.Text "Recline" size=13 font_family="Inter" font_weight=600 fg=(home.c_text ()) flex=1 fill_w=true,
+          ui.Text "Recline" size=13 font_family="Inter" font_weight=600 fg=(home.c_text) flex=1 fill_w=true,
           home.badge_el "Backrest ${back_pct}%",
           home.badge_el "Legrest ${leg_pct}%"
         ],
-        ui.Text "The chair reports kneading and position for each mech." size=12 font_family="Inter" fg=(home.c_muted ()) wrap=true
+        ui.Text "The chair reports kneading and position for each mech." size=12 font_family="Inter" fg=(home.c_muted) wrap=true
       ],
       ui.Row spacing=6 fill_w=true children=[
         home.seg_btn_el "Upper Mech" (mech == MechSelector.Upper) "man:mech:upper",
@@ -101,7 +101,7 @@ pub def build_manual_view snap:AppSnapshot mech:MechSelector -> ui.El
       ],
       tech_grid,
       ui.Row fill_w=true align_v="center" children=[
-        ui.Text "Focus Zone" size=13 font_family="Inter" font_weight=600 fg=(home.c_text ()) flex=1 fill_w=true,
+        ui.Text "Focus Zone" size=13 font_family="Inter" font_weight=600 fg=(home.c_text) flex=1 fill_w=true,
         home.badge_el "Up:${st.upper_focus_zone} · Low:${st.lower_focus_zone}"
       ],
       ui.Row spacing=6 fill_w=true children=[
@@ -113,14 +113,14 @@ pub def build_manual_view snap:AppSnapshot mech:MechSelector -> ui.El
         home.action_btn_el "Move Mech Up" icon="go-up-symbolic|arrow-up" action="hold:mech:up" height=36,
         home.action_btn_el "Move Mech Down" icon="go-down-symbolic|arrow-down" action="hold:mech:down" height=36
       ],
-      ui.Text "Roller Width" size=13 font_family="Inter" font_weight=600 fg=(home.c_text ()),
+      ui.Text "Roller Width" size=13 font_family="Inter" font_weight=600 fg=home.c_text,
       ui.Row spacing=6 fill_w=true children=[
         home.seg_btn_el "Narrow" (cur_w == 1) "man:width:narrow",
         home.seg_btn_el "Medium" (cur_w == 2) "man:width:medium",
         home.seg_btn_el "Wide" (cur_w == 3) "man:width:wide"
       ],
       ui.Row fill_w=true align_v="center" children=[
-        ui.Text "Mech Speed" size=13 font_family="Inter" font_weight=600 fg=(home.c_text ()) flex=1 fill_w=true,
+        ui.Text "Mech Speed" size=13 font_family="Inter" font_weight=600 fg=(home.c_text) flex=1 fill_w=true,
         home.badge_el "Up:${st.upper_speed} · Low:${st.lower_speed}"
       ],
       ui.Row spacing=6 fill_w=true children=[
@@ -131,7 +131,7 @@ pub def build_manual_view snap:AppSnapshot mech:MechSelector -> ui.El
         home.seg_btn_el "5" (cur_sp == 5) "man:speed:5"
       ],
       ui.Row fill_w=true align_v="center" children=[
-        ui.Text "4D Depth Intensity" size=13 font_family="Inter" font_weight=600 fg=(home.c_text ()) flex=1 fill_w=true,
+        ui.Text "4D Depth Intensity" size=13 font_family="Inter" font_weight=600 fg=(home.c_text) flex=1 fill_w=true,
         home.badge_el "Level ${cur_4d}"
       ],
       ui.Row spacing=6 fill_w=true children=[
@@ -147,7 +147,7 @@ pub def build_manual_view snap:AppSnapshot mech:MechSelector -> ui.El
 
   al = st.air_live
   air_defs = [
-    ("All Airbags", "all", st.air_all_level as i64, al.any ()),
+    ("All Airbags", "all", st.air_all_level as i64, al.any),
     ("Shoulder", "shoulder", st.air_shoulder_level as i64, al.shoulder),
     ("Arms", "arm", st.air_arm_level as i64, al.shoulder),
     ("Back", "back", st.air_back_level as i64, al.back),
@@ -157,7 +157,7 @@ pub def build_manual_view snap:AppSnapshot mech:MechSelector -> ui.El
   ]
   mut air_rows: Array[ui.El] = [
     ui.Row fill_w=true align_v="center" children=[
-      ui.Text "Airbag Compression Zones" size=15 font_family="Inter" font_weight=700 fg=(home.c_text ()) flex=1 fill_w=true,
+      ui.Text "Airbag Compression Zones" size=15 font_family="Inter" font_weight=700 fg=(home.c_text) flex=1 fill_w=true,
       home.action_btn_el "All Off" variant="danger" action="man:air:all_off" height=34 flex=0 fill_w=false
     ]
   ]
@@ -168,11 +168,11 @@ pub def build_manual_view snap:AppSnapshot mech:MechSelector -> ui.El
     infl = ad.3
     mut r_badges: Array[ui.El] = []
     if infl
-      r_badges.push (home.badge_el "● inflating" bg=(ui.rgba 45 212 191 41) fg=(home.c_teal_fg ()))
+      r_badges.push (home.badge_el "● inflating" bg=(ui.rgba 45 212 191 41) fg=home.c_teal_fg)
     r_badges.push (home.badge_el "${cur}")
     air_rows.push (ui.Column spacing=5 fill_w=true children=[
       ui.Row spacing=6 fill_w=true align_v="center" children=[
-        ui.Text lbl size=13 font_family="Inter" font_weight=600 fg=(home.c_text ()) flex=1 fill_w=true,
+        ui.Text lbl size=13 font_family="Inter" font_weight=600 fg=(home.c_text) flex=1 fill_w=true,
         ui.Row spacing=6 align_v="center" children=r_badges
       ],
       ui.Row spacing=6 fill_w=true children=[
@@ -190,14 +190,14 @@ pub def build_manual_view snap:AppSnapshot mech:MechSelector -> ui.El
   hb = st.heat_back as i64
   hf = st.heat_foot as i64
   right_col = ui.Column spacing=14 flex=1 fill_w=true children=[
-    ui.Rectangle radius=16 bg=(home.c_card ()) has_border=true border=(home.c_border ()) pad=16 fill_w=true children=[
+    ui.Rectangle radius=16 bg=(home.c_card) has_border=true border=(home.c_border) pad=16 fill_w=true children=[
       ui.Column spacing=10 anchors_fill="parent" children=air_rows
     ],
-    ui.Rectangle radius=16 bg=(home.c_card ()) has_border=true border=(home.c_border ()) pad=16 fill_w=true children=[
+    ui.Rectangle radius=16 bg=(home.c_card) has_border=true border=(home.c_border) pad=16 fill_w=true children=[
       ui.Column spacing=10 anchors_fill="parent" children=[
-        ui.Text "Rollers & Heat" size=15 font_family="Inter" font_weight=700 fg=(home.c_text ()),
+        ui.Text "Rollers & Heat" size=15 font_family="Inter" font_weight=700 fg=home.c_text,
         ui.Row fill_w=true align_v="center" children=[
-          ui.Text "Foot Rollers (Reflexology)" size=13 font_family="Inter" font_weight=600 fg=(home.c_text ()) flex=1 fill_w=true,
+          ui.Text "Foot Rollers (Reflexology)" size=13 font_family="Inter" font_weight=600 fg=(home.c_text) flex=1 fill_w=true,
           home.badge_el "${fr_sp}"
         ],
         ui.Row spacing=6 fill_w=true children=[
@@ -207,7 +207,7 @@ pub def build_manual_view snap:AppSnapshot mech:MechSelector -> ui.El
           home.seg_btn_el "3" (fr_sp == 3) "man:footroller:3"
         ],
         ui.Row fill_w=true align_v="center" children=[
-          ui.Text "Calf Rollers & Oscillation" size=13 font_family="Inter" font_weight=600 fg=(home.c_text ()) flex=1 fill_w=true,
+          ui.Text "Calf Rollers & Oscillation" size=13 font_family="Inter" font_weight=600 fg=(home.c_text) flex=1 fill_w=true,
           home.badge_el "${cr_sp}"
         ],
         ui.Row spacing=6 fill_w=true children=[
@@ -217,7 +217,7 @@ pub def build_manual_view snap:AppSnapshot mech:MechSelector -> ui.El
           home.seg_btn_el "3" (cr_sp == 3) "man:calfroller:3"
         ],
         ui.Row fill_w=true align_v="center" children=[
-          ui.Text "Back Heat" size=13 font_family="Inter" font_weight=600 fg=(home.c_text ()) flex=1 fill_w=true,
+          ui.Text "Back Heat" size=13 font_family="Inter" font_weight=600 fg=(home.c_text) flex=1 fill_w=true,
           home.badge_el "${hb}"
         ],
         ui.Row spacing=6 fill_w=true children=[
@@ -227,7 +227,7 @@ pub def build_manual_view snap:AppSnapshot mech:MechSelector -> ui.El
           home.seg_btn_el "3" (hb == 3) "cmd:heat:back:3"
         ],
         ui.Row fill_w=true align_v="center" children=[
-          ui.Text "Foot Heat" size=13 font_family="Inter" font_weight=600 fg=(home.c_text ()) flex=1 fill_w=true,
+          ui.Text "Foot Heat" size=13 font_family="Inter" font_weight=600 fg=(home.c_text) flex=1 fill_w=true,
           home.badge_el "${hf}"
         ],
         ui.Row spacing=6 fill_w=true children=[

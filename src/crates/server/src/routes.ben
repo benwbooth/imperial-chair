@@ -120,10 +120,10 @@ def _read_exact_fd fd:i64 count:i64 timeout_ms:i64=5000 -> Option[Array[u8]]
     buf = ffi.alloc 4096
     if buf == 0
       return None
-    deadline = (os_monotonic_ms ()) + timeout_ms
+    deadline = os_monotonic_ms + timeout_ms
     while out.length < count
       left = count - out.length
-      if (os_monotonic_ms ()) > deadline
+      if os_monotonic_ms > deadline
         ffi.free buf
         return None
       pr = _poll_readable fd 100
@@ -284,8 +284,8 @@ def _serve_ws cfd:i64 req:HttpRequest state:AppState -> ()
   if not (_write_all_str cfd handshake)
     return ()
 
-  rx = state.ctrl.subscribe_snapshots ()
-  initial_json = (state.ctrl.get_snapshot ()).to_json
+  rx = state.ctrl.subscribe_snapshots
+  initial_json = state.ctrl.get_snapshot.to_json
   if not (_ws_send_text cfd initial_json)
     state.ctrl.unsubscribe_snapshots rx
     return ()
@@ -293,7 +293,7 @@ def _serve_ws cfd:i64 req:HttpRequest state:AppState -> ()
   while true
     ## Flush pending snapshots immediately
     mut send_ok = true
-    for snap in (rx.try_drain ())
+    for snap in rx.try_drain
       if not (_ws_send_text cfd (snap.to_json))
         send_ok = false
         break
@@ -329,29 +329,29 @@ def _serve_ws cfd:i64 req:HttpRequest state:AppState -> ()
 pub def handle_action state:AppState action:ClientAction -> Result[(), String]
   match action
     ClientAction.Scan ->
-      _ = (state.ctrl.scan ())?
+      _ = state.ctrl.scan?
       Ok ()
     ClientAction.Connect(address) ->
       (state.ctrl.connect address)?
       Ok ()
     ClientAction.Disconnect ->
-      state.seq.stop ()
-      state.ctrl.disconnect ()
+      state.seq.stop
+      state.ctrl.disconnect
       Ok ()
     ClientAction.SetReadOnly(read_only) ->
       if read_only
-        state.seq.stop ()
+        state.seq.stop
       state.ctrl.set_read_only read_only
       Ok ()
     ClientAction.SendCommand(command) ->
       (state.ctrl.send_command command)?
       Ok ()
     ClientAction.QueryBoardFirmware ->
-      (state.ctrl.query_board_firmware ())?
+      state.ctrl.query_board_firmware?
       Ok ()
     ClientAction.EmergencyStop ->
-      state.seq.stop ()
-      state.cap.stop ()
+      state.seq.stop
+      state.cap.stop
       if not state.ctrl.get_snapshot.read_only
         _ = state.ctrl.send_command (ChairCommand.Pause true)
       Ok ()
@@ -367,16 +367,16 @@ pub def handle_action state:AppState action:ClientAction -> Result[(), String]
       else
         Err "Routine '${routine_id}' not found"
     ClientAction.PauseRoutine ->
-      state.seq.pause ()
+      state.seq.pause
       Ok ()
     ClientAction.ResumeRoutine ->
-      state.seq.resume ()
+      state.seq.resume
       Ok ()
     ClientAction.StopRoutine ->
-      state.seq.stop ()
+      state.seq.stop
       Ok ()
     ClientAction.NextRoutineStep ->
-      state.seq.skip_step ()
+      state.seq.skip_step
       Ok ()
     ClientAction.SaveRoutine(routine) ->
       if is_builtin_routine_id routine.id
@@ -394,16 +394,16 @@ pub def handle_action state:AppState action:ClientAction -> Result[(), String]
       state.cap.set_auto_passive enabled
       Ok ()
     ClientAction.StartPassiveCapture ->
-      (state.cap.start_passive ())?
+      state.cap.start_passive?
       Ok ()
     ClientAction.StopCapture ->
-      state.cap.stop ()
+      state.cap.stop
       Ok ()
     ClientAction.StartBatchCapture(program_ids, per_program_mins, cooldown_mins) ->
       (state.cap.start_batch program_ids per_program_mins cooldown_mins)?
       Ok ()
     ClientAction.StartTelemetryProbe ->
-      (state.cap.start_probe ())?
+      state.cap.start_probe?
       Ok ()
     ClientAction.TransformCapture(capture_id) ->
       (state.cap.retransform_capture capture_id)?
@@ -430,7 +430,7 @@ pub def handle_http_request req:HttpRequest state:AppState -> HttpResponse
     return http.response_with_headers 204 "text/plain" [] ""
 
   if m == "GET" and p == "/api/auth/me"
-    auth_en = state.auth.is_enabled ()
+    auth_en = state.auth.is_enabled
     uname = state.auth.validate_headers req.headers
     is_auth = uname.is_some
     u_json = if auth_en and is_auth then (json.quote (uname.unwrap)) else "null"
@@ -438,7 +438,7 @@ pub def handle_http_request req:HttpRequest state:AppState -> HttpResponse
     return http.http_json 200 body
 
   if m == "POST" and p == "/api/auth/login"
-    if not (state.auth.is_enabled ())
+    if not state.auth.is_enabled
       return http.http_json 200 (json.obj [json.kv_bool "ok" true, json.kv "username" "local"])
     j = json.parse req.body
     u = (j.get "username").as_str ?? ""
@@ -477,7 +477,7 @@ pub def handle_http_request req:HttpRequest state:AppState -> HttpResponse
       return _json_err 401 "Authentication required"
 
   if m == "GET" and p == "/api/snapshot"
-    return http.http_json 200 ((state.ctrl.get_snapshot ()).to_json)
+    return http.http_json 200 (state.ctrl.get_snapshot.to_json)
 
   if m == "GET" and (p.starts_with "/api/captures/")
     cid = p[14:]
@@ -532,7 +532,7 @@ pub def handle_http_request req:HttpRequest state:AppState -> HttpResponse
     if let Ok(html) = fs.read_to_string "${state.static_dir}/index.html"
       return http.http_html 200 html
 
-  http.http_html 200 (web_spa.build_spa_html ())
+  http.http_html 200 web_spa.build_spa_html
 
 pub def serve_http bind_addr:String port:i64 state:AppState self_test:bool=false -> i64
   lfd = (net.net_listen bind_addr port) ?? -1
@@ -602,7 +602,7 @@ test "http_routes_auth_action_and_assets"
   dir = path.Path "/tmp/imperial-routes-test"
   _ = fs.remove_tree (dir.display)
   storage.init_data_dir (Some dir)
-  routines = storage.load_routines ()
+  routines = storage.load_routines
   ctrl = ChairController.new true true routines []
   seq = RoutineSequencer.new ctrl
   cap = CaptureEngine.new ctrl seq

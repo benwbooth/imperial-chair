@@ -28,15 +28,15 @@ pub def build_device_view snap:AppSnapshot manual_mac:String mac_focused:bool au
     if let Some(r) = d.rssi
       dr = r as i64
     mut name_row_ch: Array[ui.El] = [
-      ui.Text d.name size=13 font_family="Inter" font_weight=700 fg=(home.c_text ())
+      ui.Text d.name size=13 font_family="Inter" font_weight=700 fg=home.c_text
     ]
     if d.is_rtmsg
-      name_row_ch.push (home.badge_el "RTMSG" bg=(ui.rgba 45 212 191 41) fg=(home.c_teal_fg ()))
-    dev_rows.push (ui.Rectangle radius=10 bg=(ui.rgba 10 16 29 140) has_border=true border=(home.c_border ()) pad=10 fill_w=true children=[
+      name_row_ch.push (home.badge_el "RTMSG" bg=(ui.rgba 45 212 191 41) fg=home.c_teal_fg)
+    dev_rows.push (ui.Rectangle radius=10 bg=(ui.rgba 10 16 29 140) has_border=true border=(home.c_border) pad=10 fill_w=true children=[
       ui.Row spacing=8 anchors_fill="parent" align_v="center" children=[
         ui.Column spacing=2 flex=1 fill_w=true children=[
           ui.Row spacing=6 align_v="center" children=name_row_ch,
-          ui.Text "${d.address} · RSSI ${dr} dBm" size=12 font_family="Inter" fg=(home.c_muted ())
+          ui.Text "${d.address} · RSSI ${dr} dBm" size=12 font_family="Inter" fg=home.c_muted
         ],
         home.action_btn_el "Connect" action="dev:connect:${d.address}" height=34 flex=0 fill_w=false
       ]
@@ -45,18 +45,18 @@ pub def build_device_view snap:AppSnapshot manual_mac:String mac_focused:bool au
   mut ble_children: Array[ui.El] = [
     ui.Row spacing=8 fill_w=true align_v="center" children=[
       ui.Column spacing=2 flex=1 fill_w=true children=[
-        ui.Text "Bluetooth LE Connection" size=15 font_family="Inter" font_weight=700 fg=(home.c_text ()),
-        ui.Text "In-process Linux BlueZ D-Bus GATT" size=13 font_family="Inter" fg=(home.c_muted ())
+        ui.Text "Bluetooth LE Connection" size=15 font_family="Inter" font_weight=700 fg=home.c_text,
+        ui.Text "In-process Linux BlueZ D-Bus GATT" size=13 font_family="Inter" fg=home.c_muted
       ],
       home.action_btn_el (if snap.connection == BleConnectionState.Scanning then "Scanning..." else "Scan BLE") variant="primary" action="dev:scan" height=36 flex=0 fill_w=false
     ],
-    ui.Rectangle radius=12 bg=(ui.rgba 10 16 29 140) has_border=true border=(home.c_border ()) pad=10 fill_w=true children=[
+    ui.Rectangle radius=12 bg=(ui.rgba 10 16 29 140) has_border=true border=(home.c_border) pad=10 fill_w=true children=[
       ui.Row spacing=10 anchors_fill="parent" align_v="center" children=[
         ui.Column spacing=2 flex=1 fill_w=true children=[
-          ui.Text "BT Signal: ${lq.label}" size=13 font_family="Inter" font_weight=700 fg=(home.c_text ()),
-          ui.Text "${rssi_s} · Latency ${rtt_s} · ${lq.packet_success_pct}% link (${lq.rx_frames} frames)" size=12 font_family="Inter" fg=(home.c_muted ())
+          ui.Text "BT Signal: ${lq.label}" size=13 font_family="Inter" font_weight=700 fg=home.c_text,
+          ui.Text "${rssi_s} · Latency ${rtt_s} · ${lq.packet_success_pct}% link (${lq.rx_frames} frames)" size=12 font_family="Inter" fg=home.c_muted
         ],
-        home.badge_el rssi_s bg=(home.c_success_bg ()) fg=(home.c_success_fg ())
+        home.badge_el rssi_s bg=(home.c_success_bg) fg=home.c_success_fg
       ]
     ],
     ui.Row spacing=8 fill_w=true align_v="center" children=[
@@ -75,24 +75,24 @@ pub def build_device_view snap:AppSnapshot manual_mac:String mac_focused:bool au
   mut bw_rows: Array[ui.El] = []
   for b in snap.board_versions
     bw_rows.push (ui.Row fill_w=true align_v="center" children=[
-      ui.Text b.name size=13 font_family="Inter" fg=(home.c_text ()) flex=1 fill_w=true,
+      ui.Text b.name size=13 font_family="Inter" fg=(home.c_text) flex=1 fill_w=true,
       home.badge_el b.version
     ])
 
   mut fw_rows: Array[ui.El] = []
   for bf in snap.board_firmware
     fw_rows.push (ui.Row spacing=6 fill_w=true align_v="center" children=[
-      ui.Text bf.name size=12 font_family="Inter" font_weight=600 fg=(home.c_text ()) flex=1 fill_w=true,
+      ui.Text bf.name size=12 font_family="Inter" font_weight=600 fg=(home.c_text) flex=1 fill_w=true,
       home.badge_el "type ${bf.device_id}",
-      home.badge_el "${bf.app_size_kb ()} KB",
-      home.badge_el "v${bf.version}" bg=(home.c_accent_soft ()) fg=(home.c_accent ())
+      home.badge_el "${bf.app_size_kb} KB",
+      home.badge_el "v${bf.version}" bg=(home.c_accent_soft) fg=home.c_accent
     ])
   if fw_rows.is_empty
-    fw_rows.push (ui.Text "Click \"Ask boards about their firmware\" to query read-only 0x5106 board descriptors." size=12 font_family="Inter" fg=(home.c_muted ()) wrap=true)
+    fw_rows.push (ui.Text "Click \"Ask boards about their firmware\" to query read-only 0x5106 board descriptors." size=12 font_family="Inter" fg=(home.c_muted) wrap=true)
 
   ## 16 Pinch Safety Sensors
   ps = snap.status.pinch
-  any_pinch = ps.any_triggered ()
+  any_pinch = ps.any_triggered
   pinch_items = [
     ("Back", ps.back),
     ("Cabinet", ps.cabinet),
@@ -115,9 +115,9 @@ pub def build_device_view snap:AppSnapshot manual_mac:String mac_focused:bool au
   for pi_it in pinch_items
     pname = pi_it.0
     trig = pi_it.1
-    c_bg = if trig then (home.c_danger_bg ()) else (ui.rgba 34 197 94 26)
-    c_bd = if trig then (home.c_danger_border ()) else (home.c_border ())
-    c_fg = if trig then (ui.rgb 254 202 202) else (home.c_success_fg ())
+    c_bg = if trig then home.c_danger_bg else (ui.rgba 34 197 94 26)
+    c_bd = if trig then home.c_danger_border else home.c_border
+    c_fg = if trig then (ui.rgb 254 202 202) else home.c_success_fg
     pinch_chips.push (ui.Rectangle height=30 radius=8 bg=c_bg has_border=true border=c_bd fill_w=true children=[
       ui.Text pname size=12 font_family="Inter" font_weight=600 fg=c_fg anchors_center_in="parent"
     ])
@@ -127,44 +127,44 @@ pub def build_device_view snap:AppSnapshot manual_mac:String mac_focused:bool au
   mut shown: i64 = 0
   while pi >= 0 and shown < 16
     p = snap.recent_packets[pi]
-    col = if p.direction == "TX" then (home.c_accent ()) else (ui.rgb 74 222 128)
+    col = if p.direction == "TX" then home.c_accent else (ui.rgb 74 222 128)
     pkt_lines.push (ui.Text "[${p.direction}] ${p.summary}: ${p.hex}" size=12 mono=true fg=col wrap=true)
     pi -= 1
     shown += 1
   if pkt_lines.is_empty
-    pkt_lines.push (ui.Text "No packets logged yet." size=12 mono=true fg=(home.c_muted ()))
+    pkt_lines.push (ui.Text "No packets logged yet." size=12 mono=true fg=home.c_muted)
 
   ## Account & Security (Credential-Update Form)
   mut acct_ch: Array[ui.El] = [
     ui.Row spacing=8 fill_w=true align_v="center" children=[
       ui.Column spacing=2 flex=1 fill_w=true children=[
-        ui.Text "Account & Security" size=15 font_family="Inter" font_weight=700 fg=(home.c_text ()),
-        ui.Text (if auth_enabled then "Signed in as ${cur_user} · Credentials persist across restarts" else "Local authentication disabled (--no-auth) · Enable auth to protect remote access") size=13 font_family="Inter" fg=(home.c_muted ()) wrap=true
+        ui.Text "Account & Security" size=15 font_family="Inter" font_weight=700 fg=home.c_text,
+        ui.Text (if auth_enabled then "Signed in as ${cur_user} · Credentials persist across restarts" else "Local authentication disabled (--no-auth) · Enable auth to protect remote access") size=13 font_family="Inter" fg=(home.c_muted) wrap=true
       ],
       home.action_btn_el "Sign Out" variant="danger" action="acct:logout" height=34 flex=0 fill_w=false
     ]
   ]
   if not acct_status_msg.is_empty
-    acct_ch.push (ui.Rectangle radius=10 bg=(if acct_status_ok then (home.c_accent_soft ()) else (home.c_danger_bg ())) has_border=true border=(if acct_status_ok then (home.c_accent_border ()) else (home.c_danger_border ())) pad=10 fill_w=true children=[
+    acct_ch.push (ui.Rectangle radius=10 bg=(if acct_status_ok then home.c_accent_soft else home.c_danger_bg) has_border=true border=(if acct_status_ok then home.c_accent_border else home.c_danger_border) pad=10 fill_w=true children=[
       ui.Text acct_status_msg size=12 font_family="Inter" fg=(if acct_status_ok then (ui.rgb 186 230 253) else (ui.rgb 254 202 202)) anchors_fill="parent"
     ])
   acct_ch.push (ui.Row spacing=10 fill_w=true children=[
     ui.Column spacing=4 flex=1 fill_w=true children=[
-      ui.Text "Current Password" size=12 font_family="Inter" font_weight=600 fg=(home.c_muted ()),
+      ui.Text "Current Password" size=12 font_family="Inter" font_weight=600 fg=home.c_muted,
       ui.TextField text=(_mask_pw acct_cur_pw) placeholder="Enter current password" focused=(focused_field == "acct_cur") action="input:acct_cur" fill_w=true height=38
     ],
     ui.Column spacing=4 flex=1 fill_w=true children=[
-      ui.Text "Username" size=12 font_family="Inter" font_weight=600 fg=(home.c_muted ()),
+      ui.Text "Username" size=12 font_family="Inter" font_weight=600 fg=home.c_muted,
       ui.TextField text=acct_new_user placeholder="admin" focused=(focused_field == "acct_user") action="input:acct_user" fill_w=true height=38
     ]
   ])
   acct_ch.push (ui.Row spacing=10 fill_w=true children=[
     ui.Column spacing=4 flex=1 fill_w=true children=[
-      ui.Text "New Password (optional)" size=12 font_family="Inter" font_weight=600 fg=(home.c_muted ()),
+      ui.Text "New Password (optional)" size=12 font_family="Inter" font_weight=600 fg=home.c_muted,
       ui.TextField text=(_mask_pw acct_new_pw) placeholder="Leave blank to keep current" focused=(focused_field == "acct_new") action="input:acct_new" fill_w=true height=38
     ],
     ui.Column spacing=4 flex=1 fill_w=true children=[
-      ui.Text "Confirm New Password" size=12 font_family="Inter" font_weight=600 fg=(home.c_muted ()),
+      ui.Text "Confirm New Password" size=12 font_family="Inter" font_weight=600 fg=home.c_muted,
       ui.TextField text=(_mask_pw acct_confirm_pw) placeholder="Repeat new password" focused=(focused_field == "acct_conf") action="input:acct_conf" fill_w=true height=38
     ]
   ])
@@ -175,61 +175,61 @@ pub def build_device_view snap:AppSnapshot manual_mac:String mac_focused:bool au
 
   ui.Column spacing=14 fill_w=true children=[
     ui.Row spacing=14 fill_w=true align_v="top" children=[
-      ui.Rectangle radius=16 bg=(home.c_card ()) has_border=true border=(home.c_border ()) pad=16 flex=1 fill_w=true fill_h=true children=[
+      ui.Rectangle radius=16 bg=(home.c_card) has_border=true border=(home.c_border) pad=16 flex=1 fill_w=true fill_h=true children=[
         ui.Column spacing=10 anchors_fill="parent" children=ble_children
       ],
-      ui.Rectangle radius=16 bg=(home.c_card ()) has_border=true border=(home.c_border ()) pad=16 flex=1 fill_w=true fill_h=true children=[
+      ui.Rectangle radius=16 bg=(home.c_card) has_border=true border=(home.c_border) pad=16 flex=1 fill_w=true fill_h=true children=[
         ui.Column spacing=8 anchors_fill="parent" children=[
           ui.Row fill_w=true align_v="center" children=[
-            ui.Text "Warranty-Safe Guardrails" size=15 font_family="Inter" font_weight=700 fg=(home.c_text ()) flex=1 fill_w=true,
-            home.badge_el "Active" bg=(home.c_success_bg ()) fg=(home.c_success_fg ())
+            ui.Text "Warranty-Safe Guardrails" size=15 font_family="Inter" font_weight=700 fg=(home.c_text) flex=1 fill_w=true,
+            home.badge_el "Active" bg=(home.c_success_bg) fg=home.c_success_fg
           ],
-          ui.Text "• Only standard GATT service 0000fff0 (0000fff1 write / 0734594a notify) is allowed." size=13 font_family="Inter" fg=(home.c_muted ()) wrap=true,
-          ui.Text "• Jieli audio/OTA service 0000ae00 is hard-blocked in code." size=13 font_family="Inter" fg=(home.c_muted ()) wrap=true,
-          ui.Text "• Firmware upgrade (0x60xx) & flash-write (0x0241-0x0243) cannot be constructed." size=13 font_family="Inter" fg=(home.c_muted ()) wrap=true,
-          ui.Text "• Only verified 0x2001 runtime commands and read-only status/version queries are sent." size=13 font_family="Inter" fg=(home.c_muted ()) wrap=true,
-          ui.Text "• 16 pinch-safety sensors monitored continuously; any trigger pauses routines." size=13 font_family="Inter" fg=(home.c_muted ()) wrap=true
+          ui.Text "• Only standard GATT service 0000fff0 (0000fff1 write / 0734594a notify) is allowed." size=13 font_family="Inter" fg=(home.c_muted) wrap=true,
+          ui.Text "• Jieli audio/OTA service 0000ae00 is hard-blocked in code." size=13 font_family="Inter" fg=(home.c_muted) wrap=true,
+          ui.Text "• Firmware upgrade (0x60xx) & flash-write (0x0241-0x0243) cannot be constructed." size=13 font_family="Inter" fg=(home.c_muted) wrap=true,
+          ui.Text "• Only verified 0x2001 runtime commands and read-only status/version queries are sent." size=13 font_family="Inter" fg=(home.c_muted) wrap=true,
+          ui.Text "• 16 pinch-safety sensors monitored continuously; any trigger pauses routines." size=13 font_family="Inter" fg=(home.c_muted) wrap=true
         ]
       ]
     ],
     ui.Row spacing=14 fill_w=true align_v="top" children=[
-      ui.Rectangle radius=16 bg=(home.c_card ()) has_border=true border=(home.c_border ()) pad=16 flex=1 fill_w=true fill_h=true children=[
+      ui.Rectangle radius=16 bg=(home.c_card) has_border=true border=(home.c_border) pad=16 flex=1 fill_w=true fill_h=true children=[
         ui.Column spacing=8 anchors_fill="parent" children=[
           ui.Row spacing=8 fill_w=true align_v="center" children=[
-            ui.Text "Chair Hardware & Subsystems" size=15 font_family="Inter" font_weight=700 fg=(home.c_text ()) flex=1 fill_w=true,
-            home.badge_el hw_badge_txt bg=(home.c_accent_soft ()) fg=(home.c_accent ())
+            ui.Text "Chair Hardware & Subsystems" size=15 font_family="Inter" font_weight=700 fg=(home.c_text) flex=1 fill_w=true,
+            home.badge_el hw_badge_txt bg=(home.c_accent_soft) fg=home.c_accent
           ],
           ui.Column spacing=6 fill_w=true children=bw_rows,
           ui.Divider color=(ui.rgba 148 163 184 25) thickness=1,
           ui.Row spacing=8 fill_w=true align_v="center" children=[
-            ui.Text "Each board reports its firmware version, board type, and program memory size (read-only 0x5106)." size=12 font_family="Inter" fg=(home.c_muted ()) wrap=true flex=1 fill_w=true,
+            ui.Text "Each board reports its firmware version, board type, and program memory size (read-only 0x5106)." size=12 font_family="Inter" fg=(home.c_muted) wrap=true flex=1 fill_w=true,
             home.action_btn_el "Ask boards about their firmware" action="dev:fw_query" height=34 flex=0 fill_w=false
           ],
           ui.Column spacing=6 fill_w=true children=fw_rows
         ]
       ],
-      ui.Rectangle radius=16 bg=(home.c_card ()) has_border=true border=(home.c_border ()) pad=16 flex=1 fill_w=true fill_h=true children=[
+      ui.Rectangle radius=16 bg=(home.c_card) has_border=true border=(home.c_border) pad=16 flex=1 fill_w=true fill_h=true children=[
         ui.Column spacing=10 anchors_fill="parent" children=[
           ui.Row fill_w=true align_v="center" children=[
-            ui.Text "Pinch Safety Sensors (16)" size=15 font_family="Inter" font_weight=700 fg=(home.c_text ()) flex=1 fill_w=true,
-            home.badge_el (if any_pinch then "TRIGGERED" else "All Clear") bg=(if any_pinch then (home.c_danger_bg ()) else (home.c_success_bg ())) fg=(if any_pinch then (home.c_danger_fg ()) else (home.c_success_fg ()))
+            ui.Text "Pinch Safety Sensors (16)" size=15 font_family="Inter" font_weight=700 fg=(home.c_text) flex=1 fill_w=true,
+            home.badge_el (if any_pinch then "TRIGGERED" else "All Clear") bg=(if any_pinch then home.c_danger_bg else home.c_success_bg) fg=(if any_pinch then home.c_danger_fg else home.c_success_fg)
           ],
           ui.Grid cols=3 col_spacing=8 row_spacing=8 fill_w=true children=pinch_chips
         ]
       ]
     ],
-    ui.Rectangle radius=16 bg=(home.c_card ()) has_border=true border=(home.c_border ()) pad=16 fill_w=true children=[
+    ui.Rectangle radius=16 bg=(home.c_card) has_border=true border=(home.c_border) pad=16 fill_w=true children=[
       ui.Column spacing=8 anchors_fill="parent" children=[
         ui.Row fill_w=true align_v="center" children=[
-          ui.Text "Live Protocol Packet Log" size=15 font_family="Inter" font_weight=700 fg=(home.c_text ()) flex=1 fill_w=true,
-          ui.Text "Most recent 16 frames" size=12 font_family="Inter" fg=(home.c_muted ())
+          ui.Text "Live Protocol Packet Log" size=15 font_family="Inter" font_weight=700 fg=(home.c_text) flex=1 fill_w=true,
+          ui.Text "Most recent 16 frames" size=12 font_family="Inter" fg=home.c_muted
         ],
-        ui.Rectangle radius=12 bg=(ui.rgb 7 11 20) has_border=true border=(home.c_border ()) pad=12 fill_w=true children=[
+        ui.Rectangle radius=12 bg=(ui.rgb 7 11 20) has_border=true border=(home.c_border) pad=12 fill_w=true children=[
           ui.Column spacing=5 anchors_fill="parent" children=pkt_lines
         ]
       ]
     ],
-    ui.Rectangle radius=16 bg=(home.c_card ()) has_border=true border=(home.c_border ()) pad=16 fill_w=true children=[
+    ui.Rectangle radius=16 bg=(home.c_card) has_border=true border=(home.c_border) pad=16 fill_w=true children=[
       ui.Column spacing=10 anchors_fill="parent" children=acct_ch
     ]
   ]

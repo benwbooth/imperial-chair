@@ -215,7 +215,7 @@ pub def load_routines -> Array[Routine]
             return ensure_builtin_routines list
         else
           log.warn "Failed to parse ${fpath.display}; using starter routines"
-  defaults = default_starter_routines ()
+  defaults = default_starter_routines
   _ = save_routines defaults
   defaults
 
@@ -241,7 +241,7 @@ test "storage_routines_and_capture_sanitize"
   init_data_dir (Some d)
   assert_eq (sanitize_capture_id "auto-1-100").unwrap "auto-1-100"
   assert (sanitize_capture_id "../bad").is_err
-  rs = load_routines ()
+  rs = load_routines
   assert (not rs.is_empty)
   assert (fs.path_exists (routines_file_path.display))
   ## Verify fast bounded-head capture summary parser handles multi-MB captures without reading full frames

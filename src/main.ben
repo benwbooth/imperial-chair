@@ -57,7 +57,7 @@ def _run_self_test -> i64
   tmp_dir = Path "/tmp/imperial_self_test_data"
   _ = fs.remove_tree (tmp_dir.display)
   storage.init_data_dir (Some tmp_dir)
-  routines = storage.load_routines ()
+  routines = storage.load_routines
   if routines.is_empty
     print "FAIL: storage routines empty"
     return 1
@@ -84,12 +84,12 @@ def _run_self_test -> i64
   print "controller: ok"
 
   ccli = imperial_client.ImperialClient.new "https://imperial.example.org/" "/nonexistent"
-  if (ccli.ws_url ()) != "wss://imperial.example.org/ws"
+  if ccli.ws_url != "wss://imperial.example.org/ws"
     print "FAIL: client ws_url mismatch"
     return 1
   print "client: ok"
 
-  mut ui_st = web_app.WebUiState.new (ctrl.get_snapshot ())
+  mut ui_st = web_app.WebUiState.new ctrl.get_snapshot
   tree = web_app.build_tree ui_st
   if tree.nodes.is_empty
     print "FAIL: BenUI tree empty"
@@ -113,14 +113,14 @@ def _run_ui_tests -> i64
   tmp_dir = Path "/tmp/imperial_ui_test_data"
   _ = fs.remove_tree (tmp_dir.display)
   storage.init_data_dir (Some tmp_dir)
-  routines = storage.load_routines ()
+  routines = storage.load_routines
   ctrl = ChairController.new true true routines []
   seq = RoutineSequencer.new ctrl
   cap = CaptureEngine.new ctrl seq
   amgr = AuthManager.new "admin" None
   app_st = AppState { ctrl: ctrl, seq: seq, cap: cap, auth: amgr, static_dir: "crates/web" }
 
-  mut ui_st = web_app.WebUiState.new (ctrl.get_snapshot ())
+  mut ui_st = web_app.WebUiState.new ctrl.get_snapshot
   canvas = ui.canvas_new ui_st.win_w ui_st.win_h
 
   ## 1. Navigation sidebar hit-testing across all 5 tabs
@@ -140,7 +140,7 @@ def _run_ui_tests -> i64
 
   ## 2. Read-only Unlock banner -> Power On -> Zero-G 2 -> Back Heat 3 -> E-Stop
   for click_act in ["auth:unlock", "cmd:power", "cmd:zg:2", "cmd:heat:back:3", "act:estop"]
-    ui_st.snapshot = ctrl.get_snapshot ()
+    ui_st.snapshot = ctrl.get_snapshot
     tree = web_app.build_tree ui_st
     pt = _hit_center tree click_act
     if pt.0 < 0
@@ -155,7 +155,7 @@ def _run_ui_tests -> i64
         print "FAIL: action $click_act error=$e"
         return 1
 
-  final_snap = ctrl.get_snapshot ()
+  final_snap = ctrl.get_snapshot
   if final_snap.read_only or not final_snap.status.powered_on or not final_snap.status.paused
     print "FAIL: unexpected final chair state after interactive sequence"
     return 1
@@ -199,7 +199,7 @@ def _run_ui_tests -> i64
     if let Err(e) = routes.handle_action app_st ca_fw
       print "FAIL: fw_query error=$e"
       return 1
-  ui_st.snapshot = ctrl.get_snapshot ()
+  ui_st.snapshot = ctrl.get_snapshot
   _ = web_app.build_tree ui_st
 
   ui.canvas_free canvas
@@ -211,7 +211,7 @@ def _run_benui_gui demo_mode:bool read_only:bool initial_tab:String -> i64
   tmp_dir = Path "/tmp/imperial_gui_state"
   _ = fs.create_dir_all (tmp_dir.display)
   storage.init_data_dir (Some tmp_dir)
-  routines = storage.load_routines ()
+  routines = storage.load_routines
   captures = storage.load_capture_summaries_with_routines routines
   ctrl = ChairController.new demo_mode read_only routines captures
   seq = RoutineSequencer.new ctrl
@@ -219,7 +219,7 @@ def _run_benui_gui demo_mode:bool read_only:bool initial_tab:String -> i64
   amgr = AuthManager.new "admin" None
   app_st = AppState { ctrl: ctrl, seq: seq, cap: cap, auth: amgr, static_dir: "crates/web" }
 
-  mut ui_st = web_app.WebUiState.new (ctrl.get_snapshot ())
+  mut ui_st = web_app.WebUiState.new ctrl.get_snapshot
   if not initial_tab.is_empty
     ui_st.tab = initial_tab
 
@@ -241,14 +241,14 @@ def _run_benui_gui demo_mode:bool read_only:bool initial_tab:String -> i64
     mut hovered = ""
     mut dirty = false
     mut quit = false
-    snap_ch = ctrl.subscribe_snapshots ()
+    snap_ch = ctrl.subscribe_snapshots
     while not quit
-      for s in (snap_ch.try_drain ())
+      for s in snap_ch.try_drain
         ui_st.snapshot = s
         dirty = true
       if dirty
-        ui.repaint_begin_frame ()
-        ui_st.snapshot = ctrl.get_snapshot ()
+        ui.repaint_begin_frame
+        ui_st.snapshot = ctrl.get_snapshot
         tree = web_app.build_tree ui_st
         ui.render_tree_hovered canvas tree hovered
         _ = ui.window_present canvas
@@ -288,10 +288,10 @@ def _run_benui_gui demo_mode:bool read_only:bool initial_tab:String -> i64
             dirty = true
           elif let Some(ca) = web_app.action_to_client act ui_st
             _ = routes.handle_action app_st ca
-            ui_st.snapshot = ctrl.get_snapshot ()
+            ui_st.snapshot = ctrl.get_snapshot
             dirty = true
       elif ev == 2
-        if web_app.handle_text_key (ui.ui_key_code ()) (ui.ui_key_char ()) ui_st
+        if web_app.handle_text_key ui.ui_key_code ui.ui_key_char ui_st
           dirty = true
       elif ev == 3
         ui_st.win_w = ui.window_width
@@ -314,7 +314,7 @@ def _run_benui_gui demo_mode:bool read_only:bool initial_tab:String -> i64
   0
 
 def main -> i64
-  all_args = env.args ()
+  all_args = env.args
   args = if all_args.length > 1 then all_args[1:] else []
 
   if not args.is_empty and args[0] == "probe"
@@ -338,20 +338,20 @@ def main -> i64
   while i < args.length
     a = args[i]
     if a == "-h" or a == "--help"
-      _print_help ()
+      _print_help
       return 0
     elif a == "-V" or a == "--version"
       print "imperial-server 0.1.0"
       return 0
     elif a == "--self-test"
-      return _run_self_test ()
+      return _run_self_test
     elif a == "--test-ui"
-      return _run_ui_tests ()
+      return _run_ui_tests
     elif a == "--test-server"
       tmp_srv = Path "/tmp/imperial_srv_test_data"
       _ = fs.remove_tree (tmp_srv.display)
       storage.init_data_dir (Some tmp_srv)
-      routines = storage.load_routines ()
+      routines = storage.load_routines
       ctrl = ChairController.new true true routines []
       seq = RoutineSequencer.new ctrl
       cap = CaptureEngine.new ctrl seq
@@ -417,7 +417,7 @@ def main -> i64
   else
     storage.init_data_dir None
 
-  routines = storage.load_routines ()
+  routines = storage.load_routines
   captures = storage.load_capture_summaries_with_routines routines
   ctrl = ChairController.new demo read_only routines captures
   seq = RoutineSequencer.new ctrl
@@ -428,13 +428,13 @@ def main -> i64
   app_state = AppState { ctrl: ctrl, seq: seq, cap: cap, auth: amgr, static_dir: static_dir }
 
   mut auth_desc = "DISABLED"
-  if let Some(u) = amgr.configured_username ()
+  if let Some(u) = amgr.configured_username
     auth_desc = "ENABLED (user '$u')"
   safe_desc = if read_only then "READ-ONLY (unlock in UI to send commands)" else "CONTROL ENABLED"
   log.info "Infinity Ultra Imperial Controller starting on http://${bind_addr}:${port}"
   log.info "Auth: ${auth_desc} | Safety mode: ${safe_desc} | Demo: ${demo} | Static dir: ${static_dir} | Data file: ${storage.routines_file_path.display}"
 
-  ctrl.spawn_link_supervisor ()
+  ctrl.spawn_link_supervisor
   trimmed_mac = mac.trim
   if not trimmed_mac.is_empty
     ctrl.set_reconnect_target trimmed_mac

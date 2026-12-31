@@ -42,25 +42,25 @@ pub def badge_el label:String bg:ui.Color=(ui.rgba 148 163 184 41) fg:ui.Color=(
 
 pub def seg_btn_el label:String active:bool action:String -> ui.El
   mut bg = ui.rgba 15 23 42 178
-  mut bd = c_border ()
-  mut fg = c_muted ()
+  mut bd = c_border
+  mut fg = c_muted
   if active
-    bg = c_accent_soft ()
-    bd = c_accent ()
-    fg = c_accent ()
+    bg = c_accent_soft
+    bd = c_accent
+    fg = c_accent
   ui.Rectangle height=40 radius=10 bg=bg has_border=true border=bd flex=1 fill_w=true action=action children=[
     ui.Text label size=13 font_family="Inter" font_weight=700 fg=fg anchors_center_in="parent"
   ]
 
 pub def action_btn_el label:String icon:String="" active:bool=false variant:String="" action:String="" height:i64=44 flex:i64=1 fill_w:bool=true pad_h:i64=12 -> ui.El
-  mut bg = c_btn ()
-  mut bg_end = ui.color_none ()
+  mut bg = c_btn
+  mut bg_end = ui.color_none
   mut has_grad = false
-  mut bd = c_border ()
-  mut fg = c_text ()
+  mut bd = c_border
+  mut fg = c_text
   if variant == "teal"
-    bg = c_teal ()
-    bg_end = c_teal_end ()
+    bg = c_teal
+    bg_end = c_teal_end
     has_grad = true
     bd = ui.rgba 45 212 191 153
     fg = ui.rgb 255 255 255
@@ -71,13 +71,13 @@ pub def action_btn_el label:String icon:String="" active:bool=false variant:Stri
     bd = ui.rgba 56 189 248 153
     fg = ui.rgb 255 255 255
   elif variant == "danger"
-    bg = c_danger_bg ()
-    bd = c_danger_border ()
-    fg = c_danger_fg ()
+    bg = c_danger_bg
+    bd = c_danger_border
+    fg = c_danger_fg
   elif active
-    bg = c_accent_soft ()
-    bd = c_accent ()
-    fg = c_accent ()
+    bg = c_accent_soft
+    bd = c_accent
+    fg = c_accent
 
   mut ch: Array[ui.El] = []
   if not fill_w
@@ -110,18 +110,18 @@ pub def build_home_view snap:AppSnapshot -> ui.El
   mode_lbl = _active_mode_label st
   sub_line = "4D Level ${st.strength_4d} · Zero-G ${st.zero_gravity} · Back Heat ${st.heat_back} · Foot Heat ${st.heat_foot}"
   timer_str = format_mmss st.remain_seconds
-  tmins = st.timer_minutes ()
+  tmins = st.timer_minutes
 
-  hero_card = ui.Rectangle radius=20 bg=(c_hero_top ()) has_gradient=true bg_end=(c_hero_bot ()) grad_vertical=false has_border=true border=(ui.rgba 56 189 248 61) pad=18 fill_w=true children=[
+  hero_card = ui.Rectangle radius=20 bg=(c_hero_top) has_gradient=true bg_end=(c_hero_bot) grad_vertical=false has_border=true border=(ui.rgba 56 189 248 61) pad=18 fill_w=true children=[
     ui.Column spacing=14 anchors_fill="parent" children=[
       ui.Row fill_w=true align_v="top" children=[
         ui.Column spacing=10 flex=1 fill_w=true children=[
-          badge_el mode_lbl bg=(c_accent_soft ()) fg=(c_accent ()) align_h="left",
-          ui.Text sub_line size=13 font_family="Inter" font_weight=400 fg=(c_muted ())
+          badge_el mode_lbl bg=(c_accent_soft) fg=(c_accent) align_h="left",
+          ui.Text sub_line size=13 font_family="Inter" font_weight=400 fg=c_muted
         ],
         ui.Column spacing=4 align_h="right" children=[
-          ui.Text timer_str size=35 font_family="Inter" font_weight=800 fg=(c_accent ()) align_h="right",
-          ui.Text "Timer: ${tmins} min" size=12 font_family="Inter" font_weight=400 fg=(c_muted ()) align_h="right"
+          ui.Text timer_str size=35 font_family="Inter" font_weight=800 fg=(c_accent) align_h="right",
+          ui.Text "Timer: ${tmins} min" size=12 font_family="Inter" font_weight=400 fg=(c_muted) align_h="right"
         ]
       ],
       ui.Row spacing=8 fill_w=true children=[
@@ -133,10 +133,10 @@ pub def build_home_view snap:AppSnapshot -> ui.El
   ]
 
   zg_val = st.zero_gravity as i64
-  posture_card = ui.Rectangle radius=16 bg=(c_card ()) has_border=true border=(c_border ()) pad=16 flex=1 fill_w=true fill_h=true children=[
+  posture_card = ui.Rectangle radius=16 bg=(c_card) has_border=true border=(c_border) pad=16 flex=1 fill_w=true fill_h=true children=[
     ui.Column spacing=12 anchors_fill="parent" children=[
       ui.Row fill_w=true align_v="center" children=[
-        ui.Text "Zero Gravity & Posture" size=15 font_family="Inter" font_weight=700 fg=(c_text ()) flex=1 fill_w=true,
+        ui.Text "Zero Gravity & Posture" size=15 font_family="Inter" font_weight=700 fg=(c_text) flex=1 fill_w=true,
         badge_el "ZG ${zg_val}"
       ],
       ui.Row spacing=6 fill_w=true children=[
@@ -144,7 +144,7 @@ pub def build_home_view snap:AppSnapshot -> ui.El
         seg_btn_el "Zero-G 1" (zg_val == 1) "cmd:zg:1",
         seg_btn_el "Zero-G 2" (zg_val == 2) "cmd:zg:2"
       ],
-      ui.Text "Press & hold to adjust angle (releases stop automatically):" size=13 font_family="Inter" font_weight=400 fg=(c_muted ()),
+      ui.Text "Press & hold to adjust angle (releases stop automatically):" size=13 font_family="Inter" font_weight=400 fg=c_muted,
       ui.Grid cols=2 col_spacing=10 row_spacing=10 fill_w=true children=[
         action_btn_el "Backrest Up" icon="go-up-symbolic|arrow-up" action="hold:backrest:up",
         action_btn_el "Backrest Recline" icon="go-down-symbolic|arrow-down" action="hold:backrest:down",
@@ -159,12 +159,12 @@ pub def build_home_view snap:AppSnapshot -> ui.El
   hb = st.heat_back as i64
   hf = st.heat_foot as i64
   vol = st.volume as i64
-  comfort_card = ui.Rectangle radius=16 bg=(c_card ()) has_border=true border=(c_border ()) pad=16 flex=1 fill_w=true fill_h=true children=[
+  comfort_card = ui.Rectangle radius=16 bg=(c_card) has_border=true border=(c_border) pad=16 flex=1 fill_w=true fill_h=true children=[
     ui.Column spacing=12 anchors_fill="parent" children=[
-      ui.Text "Quick Comfort & Environment" size=15 font_family="Inter" font_weight=700 fg=(c_text ()),
+      ui.Text "Quick Comfort & Environment" size=15 font_family="Inter" font_weight=700 fg=c_text,
       ui.Column spacing=6 fill_w=true children=[
         ui.Row fill_w=true align_v="center" children=[
-          ui.Text "Back Heat" size=13 font_family="Inter" font_weight=600 fg=(c_text ()) flex=1 fill_w=true,
+          ui.Text "Back Heat" size=13 font_family="Inter" font_weight=600 fg=(c_text) flex=1 fill_w=true,
           badge_el "Level ${hb}"
         ],
         ui.Row spacing=6 fill_w=true children=[
@@ -177,7 +177,7 @@ pub def build_home_view snap:AppSnapshot -> ui.El
       ui.Divider color=(ui.rgba 148 163 184 20) thickness=1,
       ui.Column spacing=6 fill_w=true children=[
         ui.Row fill_w=true align_v="center" children=[
-          ui.Text "Foot Heat" size=13 font_family="Inter" font_weight=600 fg=(c_text ()) flex=1 fill_w=true,
+          ui.Text "Foot Heat" size=13 font_family="Inter" font_weight=600 fg=(c_text) flex=1 fill_w=true,
           badge_el "Level ${hf}"
         ],
         ui.Row spacing=6 fill_w=true children=[
@@ -190,7 +190,7 @@ pub def build_home_view snap:AppSnapshot -> ui.El
       ui.Divider color=(ui.rgba 148 163 184 20) thickness=1,
       ui.Column spacing=6 fill_w=true children=[
         ui.Row fill_w=true align_v="center" children=[
-          ui.Text "Speaker Volume" size=13 font_family="Inter" font_weight=600 fg=(c_text ()) flex=1 fill_w=true,
+          ui.Text "Speaker Volume" size=13 font_family="Inter" font_weight=600 fg=(c_text) flex=1 fill_w=true,
           badge_el "${vol}"
         ],
         ui.Row spacing=6 fill_w=true children=[

@@ -50,12 +50,12 @@ def print_probe_help -> ()
 def _resolve_root root_arg:Option[Path] -> Path
   match root_arg
     Some(p) -> p
-    None -> recordings.default_root ()
+    None -> recordings.default_root
 
 def _connect_live_client url:String user:String password:String -> Result[ImperialClient, String]
   state_dir = ((env.get "HOME" ?? "/tmp") + "/.local/state/imperial-probe")
   cli = ImperialClient.new url state_dir
-  if let Ok(st) = cli.auth_status ()
+  if let Ok(st) = cli.auth_status
     if st.auth_enabled and (not st.authenticated)
       if let Err(e) = cli.sign_in user password
         return Err "Sign-in failed: $e"
@@ -86,7 +86,7 @@ pub def run_probe_cli args:Array[String] -> i64
     i += 1
 
   if rest.is_empty or rest[0] == "-h" or rest[0] == "--help" or rest[0] == "help"
-    print_probe_help ()
+    print_probe_help
     return 0
 
   sub = rest[0]
@@ -226,7 +226,7 @@ pub def run_probe_cli args:Array[String] -> i64
       eprint "probe '$sub': $e"
       return 1
     Ok(cli) ->
-      match cli.snapshot ()
+      match cli.snapshot
         Err(e) ->
           eprint "probe '$sub': failed to query ${url}/api/snapshot"
           return 1
@@ -235,7 +235,7 @@ pub def run_probe_cli args:Array[String] -> i64
           return 0
 
 def main -> i64
-  all_args = env.args ()
+  all_args = env.args
   mut tail: Array[String] = []
   if all_args.length > 1
     tail = all_args[1:]

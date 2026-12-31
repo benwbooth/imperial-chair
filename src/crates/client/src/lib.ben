@@ -159,7 +159,7 @@ impl ImperialClient
     hdrs = _cookie_header (self.token.get)
     _ = http_client.post (self.url "/api/auth/logout") "" hdrs 5000
     self.set_token None
-    self.stop_live ()
+    self.stop_live
     Ok ()
 
   pub def update_credentials self current_password:String new_username:String new_password:Option[String] -> Result[(), ClientError]
@@ -207,14 +207,14 @@ impl ImperialClient
 
   ## Runs one polling / WS live loop iteration in a background OS thread
   pub def start_live self listener:ImperialListener -> ()
-    self.stop_live ()
+    self.stop_live
     my_gen = (self.stop_gen.fetch_add 1) + 1
     me = self
     _ = spawn fn ()
       mut backoff: i64 = 1
       while me.stop_gen.load == my_gen
         listener.on_link LinkState.Connecting
-        match me.auth_status ()
+        match me.auth_status
           Err(ce) ->
             match ce
               ClientError.SignInNeeded ->
@@ -231,7 +231,7 @@ impl ImperialClient
             listener.on_link LinkState.Live
             backoff = 1
             while me.stop_gen.load == my_gen
-              match me.snapshot ()
+              match me.snapshot
                 Ok(snap) -> listener.on_snapshot snap
                 Err(ce2) ->
                   match ce2
@@ -253,6 +253,6 @@ pub def block_on[T] val:T -> T = val
 
 test "ws_urls"
   c1 = ImperialClient.new "https://imperial.example.org/" "/nonexistent"
-  assert_eq (c1.ws_url ()) "wss://imperial.example.org/ws"
+  assert_eq c1.ws_url "wss://imperial.example.org/ws"
   c2 = ImperialClient.new "http://127.0.0.1:8792" "/nonexistent"
-  assert_eq (c2.ws_url ()) "ws://127.0.0.1:8792/ws"
+  assert_eq c2.ws_url "ws://127.0.0.1:8792/ws"

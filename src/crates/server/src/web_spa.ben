@@ -62,7 +62,7 @@ pub def build_spa_html -> String
     progs_json_items.push (p.to_json)
   progs_json = json.arr progs_json_items
   mut starters_json_items: Array[String] = []
-  for r in (default_starter_routines ())
+  for r in default_starter_routines
     starters_json_items.push (r.to_json)
   starters_json = json.arr starters_json_items
   """

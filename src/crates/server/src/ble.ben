@@ -65,17 +65,17 @@ pub struct ChairController
   connecting: AtomicBool
 
 def now_ms -> u64
-  pair = datetime.now_unix_secs_nanos ()
+  pair = datetime.now_unix_secs_nanos
   if pair.length >= 2
     ms = (pair[0] * 1000) + (pair[1] / 1000000)
     return trunc_u64 ms
-  trunc_u64 (os_monotonic_ms ())
+  trunc_u64 os_monotonic_ms
 
 def _now_ms_i64 -> i64
-  pair = datetime.now_unix_secs_nanos ()
+  pair = datetime.now_unix_secs_nanos
   if pair.length >= 2
     return (pair[0] * 1000) + (pair[1] / 1000000)
-  os_monotonic_ms ()
+  os_monotonic_ms
 
 ## ── In-Process `libdbus-1.so.3` Private System Connection for BlueZ Notify ────
 
@@ -481,7 +481,7 @@ def _extract_properties_changed_value msg:dbus.DbusMessage -> Option[Array[u8]]
 
 impl ChairController
   pub def new demo_mode:bool read_only:bool routines:Array[imperial_protocol.Routine] captures:Array[imperial_protocol.CaptureSummary] -> ChairController
-    mut initial = AppSnapshot.default_val ()
+    mut initial = AppSnapshot.default_val
     initial.connection = if demo_mode then BleConnectionState.Demo else BleConnectionState.Disconnected
     initial.demo_mode = demo_mode
     initial.read_only = read_only
@@ -491,8 +491,8 @@ impl ChairController
       initial.connected_device_name = Some "Ultra Imperial-A00041 (Demo)"
       initial.connected_address = Some "5C:F8:38:42:A0:7D"
       initial.link_quality = BleLinkQuality { rssi_dbm: Some (trunc_i16 -58), rtt_ms: Some (trunc_u32 24), packet_success_pct: trunc_u8 100, bars: trunc_u8 4, label: "Excellent", rx_frames: trunc_u64 1 }
-      initial.hardware_info = Some (demo.demo_hardware_info ())
-      initial.board_versions = demo.demo_board_versions ()
+      initial.hardware_info = Some demo.demo_hardware_info
+      initial.board_versions = demo.demo_board_versions
       initial.status.sleep_mode = true
       initial.status.volume = trunc_u8 4
       initial.status.timer_setting_code = trunc_u8 2
@@ -579,7 +579,7 @@ impl ChairController
     self.poll_boost.store after
     became_changed = (before == 0) != (after == 0)
     if became_changed
-      log.info "BLE status poll interval set to ${self.poll_interval_ms ()} ms"
+      log.info "BLE status poll interval set to ${self.poll_interval_ms} ms"
 
   pub def poll_interval_ms self -> u64
     if self.poll_boost.load != 0
@@ -587,7 +587,7 @@ impl ChairController
     trunc_u64 POLL_INTERVAL_IDLE_MS
 
   pub def push_packet_log self direction:String summary:String bytes:Array[u8] -> ()
-    entry = RawPacketEntry { timestamp_ms: now_ms (), direction: direction, summary: summary, hex: bytes_to_hex bytes }
+    entry = RawPacketEntry { timestamp_ms: now_ms, direction: direction, summary: summary, hex: bytes_to_hex bytes }
     self.snapshot.with_lock fn (inout snap)
       snap.recent_packets.push entry
       if snap.recent_packets.length > 60
@@ -598,40 +598,40 @@ impl ChairController
     log.warn "Controller error: $msg"
     self.snapshot.with_lock fn (inout snap)
       snap.last_error = Some msg
-    self.broadcast ()
+    self.broadcast
 
   pub def set_read_only self read_only:bool -> ()
     self.snapshot.with_lock fn (inout snap)
       snap.read_only = read_only
       snap.last_error = None
-    self.broadcast ()
+    self.broadcast
 
   pub def set_routine_run self rr:imperial_protocol.RoutineRunState -> ()
     self.snapshot.with_lock fn (inout snap)
       snap.routine_run = rr
-    self.broadcast ()
+    self.broadcast
 
   pub def set_routine_paused self paused:bool -> ()
     self.snapshot.with_lock fn (inout snap)
       snap.routine_run.paused = paused
-    self.broadcast ()
+    self.broadcast
 
   pub def set_capture_auto_passive self enabled:bool -> ()
     self.snapshot.with_lock fn (inout snap)
       snap.capture_run.auto_passive = enabled
-    self.broadcast ()
+    self.broadcast
 
   pub def set_capture_run self cr:imperial_protocol.CaptureRunState clear_error:bool=false -> ()
     self.snapshot.with_lock fn (inout snap)
       snap.capture_run = cr
       if clear_error
         snap.last_error = None
-    self.broadcast ()
+    self.broadcast
 
   pub def set_captures self caps:Array[imperial_protocol.CaptureSummary] -> ()
     self.snapshot.with_lock fn (inout snap)
       snap.captures = caps
-    self.broadcast ()
+    self.broadcast
 
   pub def upsert_routine self routine:imperial_protocol.Routine -> Array[imperial_protocol.Routine]
     mut updated: Array[imperial_protocol.Routine] = []
@@ -648,7 +648,7 @@ impl ChairController
       else
         snap.routines.push routine
       updated = snap.routines
-    self.broadcast ()
+    self.broadcast
     updated
 
   pub def remove_routine self routine_id:String -> Array[imperial_protocol.Routine]
@@ -660,7 +660,7 @@ impl ChairController
           nxt.push r
       snap.routines = nxt
       updated = snap.routines
-    self.broadcast ()
+    self.broadcast
     updated
 
   pub def set_reconnect_target self target_address:String -> ()
@@ -677,11 +677,11 @@ impl ChairController
     self.snapshot.with_lock fn (inout snap)
       if (not snap.demo_mode) and (snap.connection == BleConnectionState.Connected)
         snap.connection = BleConnectionState.Disconnected
-        snap.link_quality = BleLinkQuality.default_val ()
+        snap.link_quality = BleLinkQuality.default_val
         snap.last_error = Some "Lost the Bluetooth link to the chair ($why). Reconnecting."
         changed = true
     if changed
-      self.broadcast ()
+      self.broadcast
 
   pub def spawn_link_supervisor self -> ()
     ctrl = self
@@ -717,7 +717,7 @@ impl ChairController
       }]
       self.snapshot.with_lock fn (inout snap)
         snap.discovered_devices = demo_dev
-      self.broadcast ()
+      self.broadcast
       return Ok demo_dev
 
     mut prev_state = BleConnectionState.Disconnected
@@ -726,7 +726,7 @@ impl ChairController
       if prev_state == BleConnectionState.Disconnected
         snap.connection = BleConnectionState.Scanning
       snap.last_error = None
-    self.broadcast ()
+    self.broadcast
 
     init_res = _bluez_scan_managed ""
     if let Err(e) = init_res
@@ -763,7 +763,7 @@ impl ChairController
           snap.discovered_devices = sc.devices
           if snap.connection == BleConnectionState.Scanning
             snap.connection = prev_state
-        self.broadcast ()
+        self.broadcast
         Ok sc.devices
 
   pub def connect self target_address:String -> Result[(), String]
@@ -778,12 +778,12 @@ impl ChairController
   def _connect_locked self target_address:String -> Result[(), String]
     target_upper = target_address.trim.to_ascii_upper
     self.reconnect_target.set (Some target_upper)
-    self.drop_link ()
+    self.drop_link
 
     self.snapshot.with_lock fn (inout snap)
       snap.connection = BleConnectionState.Connecting
       snap.last_error = None
-    self.broadcast ()
+    self.broadcast
 
     mut sc_res = _bluez_scan_managed target_upper
     if let Err(e) = sc_res
@@ -884,7 +884,7 @@ impl ChairController
     ## Notification thread (private system D-Bus connection for PropertiesChanged on notify_path)
     ctrl_n = self
     _ = spawn fn ()
-      pconn = _dbus_get_private_system ()
+      pconn = _dbus_get_private_system
       if pconn != 0
         rule = "type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='${notify_path}'"
         _ = _dbus_add_match pconn rule
@@ -895,7 +895,7 @@ impl ChairController
         if h_dbus != 0
           fn_rw = ffi.dlsym h_dbus "dbus_connection_read_write"
           fn_pop = ffi.dlsym h_dbus "dbus_connection_pop_message"
-      mut reasm = FrameReassembler.new ()
+      mut reasm = FrameReassembler.new
       mut last_tel_bcast_ms: i64 = 0
       mut mech_tracker = MechMotionTracker.new (trunc_u64 1500)
       while (not cancel.load) and (pconn != 0)
@@ -913,7 +913,7 @@ impl ChairController
             for fr in frames
               if fr.target != LOCAL_BLE
                 continue
-              rx_now = _now_ms_i64 ()
+              rx_now = _now_ms_i64
               if fr.source != TARGET_MAIN and fr.cmd != CMD_BASE_INFO
                 ctrl_n.push_packet_log "RX" "Board answered (${fr.payload.length} B)" fr.raw
                 continue
@@ -939,14 +939,14 @@ impl ChairController
                       snap.link_quality.recompute_bars true
                   if not throttled
                     last_tel_bcast_ms = rx_now
-                    ctrl_n.broadcast ()
+                    ctrl_n.broadcast
               elif fr.cmd == CMD_ALL_VERSIONS
                 versions = decode_board_versions fr.payload
                 if not versions.is_empty
                   ctrl_n.push_packet_log "RX" "Board versions (${versions.length} subsystems)" fr.raw
                   ctrl_n.snapshot.with_lock fn (inout snap)
                     snap.board_versions = versions
-                  ctrl_n.broadcast ()
+                  ctrl_n.broadcast
               elif fr.cmd == CMD_BASE_INFO
                 board = decode_board_firmware_info fr.payload
                 mut from_main = true
@@ -965,10 +965,10 @@ impl ChairController
                           next_fw.push x
                       next_fw.push b
                       snap.board_firmware = next_fw
-                  ctrl_n.broadcast ()
+                  ctrl_n.broadcast
               else
                 ctrl_n.push_packet_log "RX" "Frame (${fr.payload.length}B)" fr.raw
-                ctrl_n.broadcast ()
+                ctrl_n.broadcast
         dbus.msg_unref dmsg
       _dbus_close_private pconn
 
@@ -977,14 +977,14 @@ impl ChairController
     _ = spawn fn ()
       sync.sleep_ms 300
       if not cancel.load
-        _ = _bluez_write_value write_path SERVICE_UUID WRITE_CHAR_UUID (build_base_info_query (ctrl_p.next_seq ()))
+        _ = _bluez_write_value write_path SERVICE_UUID WRITE_CHAR_UUID (build_base_info_query ctrl_p.next_seq)
         sync.sleep_ms 250
       if not cancel.load
-        _ = _bluez_write_value write_path SERVICE_UUID WRITE_CHAR_UUID (build_version_query (ctrl_p.next_seq ()))
-      poll_started_ms = _now_ms_i64 ()
+        _ = _bluez_write_value write_path SERVICE_UUID WRITE_CHAR_UUID (build_version_query ctrl_p.next_seq)
+      poll_started_ms = _now_ms_i64
       mut poll_ok_hist: Array[bool] = []
       while not cancel.load
-        iv = trunc_i64 (ctrl_p.poll_interval_ms ())
+        iv = trunc_i64 ctrl_p.poll_interval_ms
         sync.sleep_ms iv
         if cancel.load
           break
@@ -1009,9 +1009,9 @@ impl ChairController
             snap.link_quality.packet_success_pct = trunc_u8 pct
             snap.link_quality.recompute_bars true
           if not answered
-            ctrl_p.broadcast ()
-        last_poll_tx_ms.store (_now_ms_i64 ())
-        pkt = build_status_poll (ctrl_p.next_seq ())
+            ctrl_p.broadcast
+        last_poll_tx_ms.store _now_ms_i64
+        pkt = build_status_poll ctrl_p.next_seq
         if let Err(e) = _bluez_write_value write_path SERVICE_UUID WRITE_CHAR_UUID pkt
           log.warn "BLE status poll write failed: $e"
           ctrl_p.mark_link_lost "a status request could not be sent"
@@ -1031,12 +1031,12 @@ impl ChairController
       lq.recompute_bars true
       snap.link_quality = lq
       snap.last_error = None
-    self.broadcast ()
+    self.broadcast
     Ok ()
 
   pub def disconnect self -> ()
     self.reconnect_target.set None
-    self.drop_link ()
+    self.drop_link
 
   def drop_link self -> ()
     if let Some(conn) = self.active.get
@@ -1049,8 +1049,8 @@ impl ChairController
         snap.connection = BleConnectionState.Disconnected
         snap.connected_device_name = None
         snap.connected_address = None
-        snap.link_quality = BleLinkQuality.default_val ()
-    self.broadcast ()
+        snap.link_quality = BleLinkQuality.default_val
+    self.broadcast
 
   pub def query_board_firmware self -> Result[(), String]
     if self.snapshot.get.demo_mode
@@ -1065,16 +1065,16 @@ impl ChairController
       mut s = self.snapshot.get
       s.board_firmware = demo_fw
       self.snapshot.set s
-      if let Some(pkt) = build_board_info_query (trunc_u8 0x01) (self.next_seq ())
+      if let Some(pkt) = build_board_info_query (trunc_u8 0x01) self.next_seq
         self.push_packet_log "TX" "Query board firmware info (0x5106 Demo)" pkt
-      self.broadcast ()
+      self.broadcast
       return Ok ()
     conn_opt = self.active.get
     if conn_opt.is_none
       return Err "Chair is not connected over BLE"
     conn = conn_opt.unwrap
     for addr in INFO_QUERY_BOARDS
-      if let Some(pkt) = build_board_info_query addr (self.next_seq ())
+      if let Some(pkt) = build_board_info_query addr self.next_seq
         self.write_lock.with_lock (fn (_) -> _ = ())
         if let Err(e) = _bluez_write_value conn.write_char_path conn.write_service_uuid conn.write_char_uuid pkt
           return Err e
@@ -1093,7 +1093,7 @@ impl ChairController
     if kc_opt.is_none
       return Err "Unsupported command"
     key_code = kc_opt.unwrap
-    pkt = build_key_command (self.next_seq ()) key_code
+    pkt = build_key_command self.next_seq key_code
 
     if snap0.demo_mode
       mut updated_st = snap0.status
@@ -1105,7 +1105,7 @@ impl ChairController
         updated_st = st
       self.push_packet_log "TX" "${cmd.label} (key)" pkt
       self.emit_telemetry updated_st pkt
-      self.broadcast ()
+      self.broadcast
       return Ok ()
 
     conn_opt = self.active.get
@@ -1121,12 +1121,12 @@ impl ChairController
       self.set_error e
       return Err e
     self.push_packet_log "TX" "${cmd.label} (key)" pkt
-    self.broadcast ()
+    self.broadcast
     Ok ()
 
 test "chair_controller_demo_and_safety_guard"
   ctrl = ChairController.new true true [] []
-  snap_sub = ctrl.subscribe_snapshots ()
+  snap_sub = ctrl.subscribe_snapshots
   assert ctrl.get_snapshot.demo_mode
   assert ctrl.get_snapshot.read_only
   ## Blocked while read_only
@@ -1141,6 +1141,6 @@ test "chair_controller_demo_and_safety_guard"
   ## Warranty guard rejects OTA 0000ae00 writes
   bad = _bluez_write_value "/fake" FORBIDDEN_OTA_SERVICE_UUID WRITE_CHAR_UUID [trunc_u8 1]
   assert bad.is_err
-  devs = (ctrl.scan ()).unwrap
+  devs = ctrl.scan.unwrap
   assert_eq devs.length 1
   ctrl.unsubscribe_snapshots snap_sub

@@ -48,7 +48,7 @@ def _trim_crlf s:String -> String
   s[0:end]
 
 def _now_unix -> u64
-  pair = datetime.now_unix_secs_nanos ()
+  pair = datetime.now_unix_secs_nanos
   if pair.length > 0
     return pair[0] as u64
   0
@@ -56,7 +56,7 @@ def _now_unix -> u64
 def _random_hex_128 -> String
   match crypto.random_bytes 16
     Ok(bs) -> crypto.hex_encode bs
-    Err(_) -> (crypto.uuid_v4 ()).replace "-" ""
+    Err(_) -> crypto.uuid_v4.replace "-" ""
 
 def hash_password salt:String password:String -> String
   salt_bytes = libc.string_to_bytes salt
@@ -84,7 +84,7 @@ def ct_eq a:Array[u8] b:Array[u8] -> bool
   crypto.constant_time_eq a b
 
 def _load_credentials -> Option[StoredCredentials]
-  fpath = storage.auth_file_path ()
+  fpath = storage.auth_file_path
   if not (fs.path_exists (fpath.display))
     return None
   match fs.read_to_string (fpath.display)
@@ -103,7 +103,7 @@ def _load_credentials -> Option[StoredCredentials]
           None
 
 def _persist_credentials creds:StoredCredentials -> ()
-  fpath = storage.auth_file_path ()
+  fpath = storage.auth_file_path
   parent = fpath.parent.display
   if not parent.is_empty
     _ = fs.create_dir_all parent
@@ -114,10 +114,10 @@ def _persist_credentials creds:StoredCredentials -> ()
   _ = fs.chmod (fpath.display) 384
 
 def _load_sessions -> Array[SessionRecord]
-  fpath = storage.sessions_file_path ()
+  fpath = storage.sessions_file_path
   if not (fs.path_exists (fpath.display))
     return []
-  now = _now_unix ()
+  now = _now_unix
   match fs.read_to_string (fpath.display)
     Err(e) ->
       log.warn "Failed to read ${fpath.display}: $e"
@@ -144,7 +144,7 @@ def _load_sessions -> Array[SessionRecord]
       out
 
 def _persist_sessions sessions:Array[SessionRecord] -> ()
-  fpath = storage.sessions_file_path ()
+  fpath = storage.sessions_file_path
   parent = fpath.parent.display
   if not parent.is_empty
     _ = fs.create_dir_all parent
@@ -191,18 +191,18 @@ impl AuthManager
     if let Some(raw_pw) = default_password
       trimmed_pw = _trim_crlf raw_pw
       if not trimmed_pw.is_empty
-        if let Some(existing) = _load_credentials ()
+        if let Some(existing) = _load_credentials
           initial_creds = Some existing
         else
           mut user = default_username.trim
           if user.is_empty
             user = "admin"
-          salt = _random_hex_128 ()
+          salt = _random_hex_128
           phash = hash_password salt trimmed_pw
           created = StoredCredentials { username: user, salt: salt, password_hash: phash }
           _persist_credentials created
           initial_creds = Some created
-    initial_sessions = if initial_creds.is_some then (_load_sessions ()) else []
+    initial_sessions = if initial_creds.is_some then _load_sessions else []
     AuthManager { inner: Mutex.new (AuthState { creds: initial_creds, sessions: initial_sessions }) }
 
   pub def is_enabled self -> bool
@@ -247,13 +247,13 @@ impl AuthManager
           return Err "Current password is incorrect."
         creds.username = trimmed_user
         if let Some(npw) = next_pw
-          new_salt = _random_hex_128 ()
+          new_salt = _random_hex_128
           creds.password_hash = hash_password new_salt npw
           creds.salt = new_salt
         _persist_credentials creds
 
         caller_token = extract_cookie headers SESSION_COOKIE_NAME
-        now = _now_unix ()
+        now = _now_unix
         mut next_sessions: Array[SessionRecord] = []
         if let Some(tok) = caller_token
           for rec in st.sessions
@@ -266,8 +266,8 @@ impl AuthManager
         Ok creds.username
 
   pub def create_session self username:String -> String
-    token = "${_random_hex_128 ()}${_random_hex_128 ()}"
-    now = _now_unix ()
+    token = "${_random_hex_128}${_random_hex_128}"
+    now = _now_unix
     record = SessionRecord { token: token, username: username, expires_at: now + SESSION_TTL_SECS }
     st = self.inner.get
     mut next_sessions: Array[SessionRecord] = []
@@ -282,7 +282,7 @@ impl AuthManager
   pub def validate_token self token:String -> Option[String]
     if not self.is_enabled
       return Some "local"
-    now = _now_unix ()
+    now = _now_unix
     st = self.inner.get
     for rec in st.sessions
       if rec.token == token and rec.expires_at > now
@@ -297,7 +297,7 @@ impl AuthManager
       None -> None
 
   pub def revoke_token self token:String -> ()
-    now = _now_unix ()
+    now = _now_unix
     st = self.inner.get
     mut next_sessions: Array[SessionRecord] = []
     for rec in st.sessions
@@ -327,7 +327,7 @@ test "extracts_session_cookie"
   assert_eq (extract_cookie hdrs "missing") None
 
 test "session_and_credential_update_lifecycle"
-  dir = Path "/tmp/imperial-auth-test-${_random_hex_128 ()}"
+  dir = Path "/tmp/imperial-auth-test-${_random_hex_128}"
   _ = fs.remove_tree (dir.display)
   storage.init_data_dir (Some dir)
   mgr = AuthManager.new "admin" (Some "admin")
