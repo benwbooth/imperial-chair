@@ -82,6 +82,7 @@ pub def build_spa_html -> String
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
   <link rel="icon" type="image/svg+xml" href="/imperial.svg" />
   <link rel="stylesheet" href="/style.css" />
+  <script>(function(){try{var d=document.documentElement;d.classList.add('sidebar-init');var w=parseInt(localStorage.getItem('imperial.sidebarWidth'),10);if(w>=180&&w<=420)d.style.setProperty('--sidebar-w',w+'px');if(localStorage.getItem('imperial.sidebarHidden')==='1')d.classList.add('sidebar-hidden');}catch(e){}})();</script>
 </head>
 <body>
   <div id="app">
@@ -1028,6 +1029,99 @@ pub def build_spa_html -> String
     });
   }
 
+  const SIDEBAR_DEF_W = 220;
+  const SIDEBAR_MIN_W = 180;
+  const SIDEBAR_MAX_W = 420;
+  const SIDEBAR_K_HIDE = 'imperial.sidebarHidden';
+  const SIDEBAR_K_W = 'imperial.sidebarWidth';
+  const SIDEBAR_ICON_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2.1"/><path d="M 6.25 2.75 L 6.25 13.25"/><path d="M 3.4 5.75 L 4.6 5.75 M 3.4 8.0 L 4.6 8.0" stroke-width="1.15"/></svg>';
+  let sidebarDragging = false;
+  let sidebarAnimatingUntil = 0;
+  let sidebarPendingRender = false;
+  let sidebarInitCleared = false;
+
+  function clampSidebarW(x) {
+    const maxW = Math.min(SIDEBAR_MAX_W, Math.floor(window.innerWidth * 0.45));
+    return Math.round(Math.max(SIDEBAR_MIN_W, Math.min(maxW, x)));
+  }
+  function isSidebarHidden() {
+    return document.documentElement.classList.contains('sidebar-hidden');
+  }
+  function syncSidebarToggleBtn() {
+    const btn = document.getElementById('imperial-sidebar-toggle');
+    if (btn) btn.setAttribute('aria-expanded', String(!isSidebarHidden()));
+  }
+  function toggleSidebar() {
+    const d = document.documentElement;
+    const hidden = d.classList.toggle('sidebar-hidden');
+    sidebarAnimatingUntil = Date.now() + 230;
+    try { localStorage.setItem(SIDEBAR_K_HIDE, hidden ? '1' : '0'); } catch(_) {}
+    syncSidebarToggleBtn();
+    setTimeout(() => {
+      if (sidebarPendingRender && !sidebarDragging && Date.now() >= sidebarAnimatingUntil) {
+        sidebarPendingRender = false;
+        render();
+      }
+    }, 240);
+  }
+  function bindSidebarControls() {
+    const btn = document.getElementById('imperial-sidebar-toggle');
+    if (btn) btn.onclick = toggleSidebar;
+    syncSidebarToggleBtn();
+    const rz = document.getElementById('imperial-sidebar-resizer');
+    if (rz) {
+      let curW = SIDEBAR_DEF_W;
+      const onMove = e => {
+        if (!sidebarDragging) return;
+        curW = clampSidebarW(e.clientX);
+        document.documentElement.style.setProperty('--sidebar-w', curW + 'px');
+      };
+      const endDrag = e => {
+        if (!sidebarDragging) return;
+        sidebarDragging = false;
+        rz.classList.remove('dragging');
+        document.documentElement.classList.remove('sidebar-resizing');
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', endDrag);
+        window.removeEventListener('pointercancel', endDrag);
+        try { if (rz.hasPointerCapture(e.pointerId)) rz.releasePointerCapture(e.pointerId); } catch(_) {}
+        try { localStorage.setItem(SIDEBAR_K_W, String(curW)); } catch(_) {}
+        if (sidebarPendingRender) { sidebarPendingRender = false; render(); }
+      };
+      rz.onpointerdown = e => {
+        if (e.button !== 0 || isSidebarHidden()) return;
+        e.preventDefault();
+        sidebarDragging = true;
+        rz.classList.add('dragging');
+        document.documentElement.classList.add('sidebar-resizing');
+        try { rz.setPointerCapture(e.pointerId); } catch(_) {}
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', endDrag);
+        window.addEventListener('pointercancel', endDrag);
+        curW = clampSidebarW(e.clientX);
+        document.documentElement.style.setProperty('--sidebar-w', curW + 'px');
+      };
+      rz.ondblclick = () => {
+        document.documentElement.style.setProperty('--sidebar-w', SIDEBAR_DEF_W + 'px');
+        try { localStorage.setItem(SIDEBAR_K_W, String(SIDEBAR_DEF_W)); } catch(_) {}
+      };
+    }
+    if (!sidebarInitCleared) {
+      sidebarInitCleared = true;
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        document.documentElement.classList.remove('sidebar-init');
+      }));
+    }
+  }
+  window.addEventListener('keydown', e => {
+    if (e.ctrlKey && e.altKey && !e.shiftKey && !e.metaKey && e.key && e.key.toLowerCase() === 's') {
+      const t = e.target;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+      e.preventDefault();
+      toggleSidebar();
+    }
+  });
+
   function render() {
     const root = document.getElementById('app');
     if (state.auth.checking) return;
@@ -1054,13 +1148,16 @@ pub def build_spa_html -> String
     const rr = s.routine_run || { active: false };
     root.innerHTML = `<div class="app-shell">
       <header class="topbar">
-        <div class="brand" data-tab="device" style="cursor:pointer">
-          <span class="\${cm.cls}"></span>
-          <div style="min-width:0">
-            <div style="display:flex;align-items:center;gap:8px"><div class="brand-title">Ultra Imperial</div>
-              <span class="sig-bars q\${bars}">\${[1,2,3,4].map(i=>`<span class="sig-bar b\${i} \${bars>=i?'on':''}"></span>`).join('')}</span>
+        <div class="topbar-left">
+          <button type="button" class="sidebar-toggle-btn" id="imperial-sidebar-toggle" title="Toggle sidebar (Ctrl+Alt+S)" aria-label="Toggle sidebar" aria-expanded="\${!isSidebarHidden()}">\${SIDEBAR_ICON_SVG}</button>
+          <div class="brand" data-tab="device" style="cursor:pointer">
+            <span class="\${cm.cls}"></span>
+            <div style="min-width:0">
+              <div style="display:flex;align-items:center;gap:8px"><div class="brand-title">Ultra Imperial</div>
+                <span class="sig-bars q\${bars}">\${[1,2,3,4].map(i=>`<span class="sig-bar b\${i} \${bars>=i?'on':''}"></span>`).join('')}</span>
+              </div>
+              <div class="brand-sub">\${esc(cm.label)}</div>
             </div>
-            <div class="brand-sub">\${esc(cm.label)}</div>
           </div>
         </div>
         <div class="topbar-actions">
@@ -1070,7 +1167,8 @@ pub def build_spa_html -> String
         </div>
       </header>
       <div class="layout-body">
-        <aside class="sidebar-nav">\${tabs.map(([id,ic,lb])=>`<button class="nav-item \${state.tab===id?'active':''}" data-tab="\${id}"><span class="nav-icon">\${ic}</span><span>\${lb}</span></button>`).join('')}</aside>
+        <aside class="sidebar-nav" id="imperial-sidebar"><div class="sidebar-inner">\${tabs.map(([id,ic,lb])=>`<button class="nav-item \${state.tab===id?'active':''}" data-tab="\${id}"><span class="nav-icon">\${ic}</span><span>\${lb}</span></button>`).join('')}</div></aside>
+        <div class="sidebar-resizer" id="imperial-sidebar-resizer" title="Drag to resize · double-click to reset" aria-hidden="true"></div>
         <main class="content">
           \${anyPinch(s.status && s.status.pinch) ? `<div class="banner danger"><span>⚠️ Pinch safety sensor triggered! Clear the area around the backrest and legrest.</span></div>` : ''}
           \${s.read_only ? `<div class="banner warn"><span>Read-Only Safety Mode active — live telemetry is streaming, writes are locked.</span><button class="btn sm" data-act='{"action":"set_read_only","read_only":false}'>Unlock</button></div>` : ''}
@@ -1090,6 +1188,7 @@ pub def build_spa_html -> String
       <nav class="bottom-nav">\${tabs.map(([id,ic,lb])=>`<button class="nav-item \${state.tab===id?'active':''}" data-tab="\${id}"><span class="nav-icon">\${ic}</span><span>\${lb}</span></button>`).join('')}</nav>
     </div>`;
 
+    bindSidebarControls();
     root.querySelectorAll('[data-tab]').forEach(el => el.onclick = () => { state.tab = el.dataset.tab; render(); });
     root.querySelectorAll('[data-cmd]').forEach(el => el.onclick = () => sendCmd(JSON.parse(el.dataset.cmd)));
     root.querySelectorAll('[data-act]').forEach(el => el.onclick = () => sendAction(JSON.parse(el.dataset.act)));
@@ -1181,7 +1280,9 @@ pub def build_spa_html -> String
         // Avoid clobbering active text inputs inside routine editor or credentials form while typing
         const ae = document.activeElement;
         const typing = ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT');
-        if (!typing || (state.tab !== 'routines' && state.tab !== 'device')) render();
+        if (sidebarDragging || Date.now() < sidebarAnimatingUntil) {
+          sidebarPendingRender = true;
+        } else if (!typing || (state.tab !== 'routines' && state.tab !== 'device')) render();
       } catch(_) {}
     };
     ws.onclose = () => { state.wsConnected = false; setTimeout(connectWs, 1500); };
