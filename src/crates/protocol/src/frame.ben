@@ -1,7 +1,7 @@
 ## Auto-ported from frame.rs via ben-port v3 (AST-based Rust/cxx-qt/Leptos -> BenLang LLVM 21).
 import string
 
-def _ben_fmt_hex val:i64 width:i64 upper:bool -> String
+pub def _ben_fmt_hex val:i64 width:i64 upper:bool -> String
   digits = if upper == true then "0123456789ABCDEF" else "0123456789abcdef"
   if val == 0
     mut z = "0"
@@ -19,7 +19,7 @@ def _ben_fmt_hex val:i64 width:i64 upper:bool -> String
   while out.length < width
     out = "0$out"
   out
-def _ben_from_str_radix_i64 s:String radix:i64 -> Result[i64, String]
+pub def _ben_from_str_radix_i64 s:String radix:i64 -> Result[i64, String]
   if s.is_empty
     return Err "empty"
   mut acc: i64 = 0
@@ -39,13 +39,13 @@ def _ben_from_str_radix_i64 s:String radix:i64 -> Result[i64, String]
     i += 1
   Ok acc
 
-def _ben_from_str_radix_u8 s:String radix:i64 -> Result[u8, String]
+pub def _ben_from_str_radix_u8 s:String radix:i64 -> Result[u8, String]
   r = _ben_from_str_radix_i64 s radix
   if r.is_err
     return Err "invalid"
   Ok (trunc_u8 r.unwrap)
 
-def _ben_from_str_radix_u32 s:String radix:i64 -> Result[u32, String]
+pub def _ben_from_str_radix_u32 s:String radix:i64 -> Result[u32, String]
   r = _ben_from_str_radix_i64 s radix
   if r.is_err
     return Err "invalid"
@@ -89,7 +89,7 @@ pub def is_warranty_safe_cmd cmd:Array[u8] -> bool
   (cmd == CMD_STANDARD) or (cmd == CMD_ALL_VERSIONS) or (cmd == CMD_BASE_INFO)
 
 ## Build a framed packet `[0x55, 0xAA, target, local, seq, cmd_lo, cmd_hi, len_lo, len_hi, payload..., crc_lo, crc_hi]`.
-def build_frame target:u8 seq:u8 cmd:Array[u8] payload:Array[u8] -> Array[u8]
+pub def build_frame target:u8 seq:u8 cmd:Array[u8] payload:Array[u8] -> Array[u8]
   assert (is_warranty_safe_cmd cmd)
   mut seq = if (seq == 0) == true then 1 else seq
   mut len = trunc_u16 payload.length
@@ -136,19 +136,19 @@ pub def build_key_command seq:u8 key_code:u16 -> Array[u8]
 
 @derive(Debug, Eq)
 pub struct DecodedFrame
-  target: u8
-  source: u8
-  seq: u8
+  pub target: u8
+  pub source: u8
+  pub seq: u8
   ## Normalized command ID with bit 7 of high byte masked off (`0xA0 -> 0x20`, `0xD1 -> 0x51`).
-  cmd: Array[u8]
-  raw_cmd: Array[u8]
-  payload: Array[u8]
-  raw: Array[u8]
+  pub cmd: Array[u8]
+  pub raw_cmd: Array[u8]
+  pub payload: Array[u8]
+  pub raw: Array[u8]
 
 ## Reassembles potentially fragmented BLE notifications into CRC-verified `0x55 0xAA` frames.
 @derive(Debug, Default)
 pub struct FrameReassembler
-  buf: Array[u8]
+  pub buf: Array[u8]
 
 impl FrameReassembler
   pub def default -> FrameReassembler
@@ -201,7 +201,7 @@ pub def bytes_to_hex bytes:Array[u8] -> String
   (bytes.map (fn (b:u8) = "${_ben_fmt_hex (b as i64) 2 false}")).join " "
 
 @test
-def test_matches_live_captured_poll_frames -> ()
+pub def test_matches_live_captured_poll_frames -> ()
   assert_eq (build_status_poll 1) [0x55, 0xaa, 0x01, 0x03, 0x01, 0x01, 0x20, 0x00, 0x00, 0xae, 0x58]
   assert_eq (build_version_query 2) [0x55, 0xaa, 0x01, 0x03, 0x02, 0x03, 0x20, 0x00, 0x00, 0x14, 0x5b]
   assert_eq (build_base_info_query 4) [0x55, 0xaa, 0x01, 0x03, 0x04, 0x06, 0x51, 0x00, 0x00, 0xec, 0xc5]
@@ -210,7 +210,7 @@ test "matches_live_captured_poll_frames"
   test_matches_live_captured_poll_frames
 
 @test
-def test_reassembles_live_rt8801a_status_frame -> ()
+pub def test_reassembles_live_rt8801a_status_frame -> ()
   mut hex = "55aa03010101a080000000000000000a00ae460000000000000000000000000000001000000000700000000000000000000000000000000000000000000000000000020000010000000000000000000000000000000000000000000000000000000000000000000000d53d0000731d641c00712521445312121b00601a000000c095a4420300000000816f"
   mut bytes: Array[u8] = ((0..hex.length).step_by 2).map (fn (i) = (_ben_from_str_radix_u8 hex[i:i + 2] (16 as i64)).unwrap)
   mut r = FrameReassembler.new
@@ -227,7 +227,7 @@ test "reassembles_live_rt8801a_status_frame"
   test_reassembles_live_rt8801a_status_frame
 
 @test
-def test_info_queries_only_go_to_boards_the_vendor_app_queries -> ()
+pub def test_info_queries_only_go_to_boards_the_vendor_app_queries -> ()
   mut pkt = (build_board_info_query 0xA6 7).unwrap
   assert_eq pkt[:9] [0x55, 0xAA, 0xA6, LOCAL_BLE, 7, 0x06, 0x51, 0, 0]
   assert_eq pkt.length 11

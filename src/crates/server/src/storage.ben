@@ -10,7 +10,7 @@ import path
 from path import Path
 from imperial_protocol import CaptureRecord, CaptureSummary, Routine, default_starter_routines, ensure_builtin_routines
 
-def _default_data_dir -> Path
+pub def _default_data_dir -> Path
   cfg = dirs.config_dir ?? (Path ".")
   cfg.join "imperial-chair"
 
@@ -31,7 +31,7 @@ pub def sessions_file_path -> Path = data_dir.join "sessions.json"
 pub def auth_file_path -> Path = data_dir.join "auth.json"
 pub def captures_dir -> Path = data_dir.join "captures"
 
-def _is_valid_capture_byte b:i64 -> bool
+pub def _is_valid_capture_byte b:i64 -> bool
   (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 45 or b == 95
 
 pub def sanitize_capture_id id:String -> Result[String, String]
@@ -75,10 +75,10 @@ pub def delete_capture id:String -> Result[(), String]
     _ = fs.remove_file (fpath.display)
   Ok ()
 
-const CAPTURE_FULL_PARSE_MAX_BYTES: i64 = 65536
-const CAPTURE_HEADER_READ_BYTES: i64 = 32768
+pub const CAPTURE_FULL_PARSE_MAX_BYTES: i64 = 65536
+pub const CAPTURE_HEADER_READ_BYTES: i64 = 32768
 
-def _read_file_head fpath:String max_bytes:i64 -> Option[String]
+pub def _read_file_head fpath:String max_bytes:i64 -> Option[String]
   if max_bytes <= 0
     return None
   mut out: Option[String] = None
@@ -109,7 +109,7 @@ def _read_file_head fpath:String max_bytes:i64 -> Option[String]
     _ = ffi.call1 fn_close fd
   out
 
-def _parse_capture_summary_from_header head:String routines:Array[Routine] -> Option[CaptureSummary]
+pub def _parse_capture_summary_from_header head:String routines:Array[Routine] -> Option[CaptureSummary]
   fi = head.index_of "\"frames\""
   if fi <= 0
     return None

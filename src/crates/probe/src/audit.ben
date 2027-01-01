@@ -5,7 +5,7 @@ from recordings import head
 from recordings import most_common
 from recordings import Row
 
-def _ben_fmt_float val:f64 prec:i64 -> String
+pub def _ben_fmt_float val:f64 prec:i64 -> String
   mut neg = false
   mut v = val
   if v < 0.0
@@ -30,7 +30,7 @@ def _ben_fmt_float val:f64 prec:i64 -> String
   while fs.length < prec
     fs = "0$fs"
   "$sgn$w_out.$fs"
-def _ben_fmt_pad s:String width:i64 fill:String align:i64 -> String
+pub def _ben_fmt_pad s:String width:i64 fill:String align:i64 -> String
   if s.length >= width
     return s
   ch = if fill.is_empty == true then " " else fill[0:1]
@@ -62,7 +62,7 @@ def _ben_fmt_pad s:String width:i64 fill:String align:i64 -> String
     rp += ch
     ri += 1
   lp + s + rp
-def _ben_fmt_hex val:i64 width:i64 upper:bool -> String
+pub def _ben_fmt_hex val:i64 width:i64 upper:bool -> String
   digits = if upper == true then "0123456789ABCDEF" else "0123456789abcdef"
   if val == 0
     mut z = "0"
@@ -80,7 +80,7 @@ def _ben_fmt_hex val:i64 width:i64 upper:bool -> String
   while out.length < width
     out = "0$out"
   out
-def _ben_utf8_chars s:String -> Array[String]
+pub def _ben_utf8_chars s:String -> Array[String]
   mut out: Array[String] = []
   n = s.length
   mut i: i64 = 0
@@ -100,12 +100,12 @@ def _ben_utf8_chars s:String -> Array[String]
     i = end
   out
 ## Bits the byte map explains (docs/status-frame.md plus the vendor decoder in status.rs).
-const KNOWN: Array[(i64, u8)] = [(0, 0xFF), (1, 0xFF), (2, 0xFF), (3, 0xFF), (4, 0xFF), (5, 0xFF), (6, 0xFF), (8, 0xFF), (9, 0xFF), (10, 0xFF), (11, 0xFF), (16, 0xFF), (17, 0x7E), (18, 0xFF), (19, 0xFF), (20, 0xFF), (21, 0xC0), (22, 0xFF), (23, 0xFF), (24, 0x2F), (25, 0x08), (27, 0x0F), (28, 0xFF), (29, 0xFF), (32, 0x03), (33, 0x40), (34, 0xF0), (35, 0x0F), (37, 0x02), (40, 0x3F), (41, 0xFE), (42, 0x03), (44, 0x3F), (46, 0xFF), (47, 0xFF), (48, 0x3C), (49, 0x03), (50, 0xC0), (51, 0x03), (68, 0x33), (69, 0x05), (70, 0xF9), (71, 0x03), (72, 0xFF), (73, 0xA0), (76, 0x33), (77, 0x05), (78, 0xF9), (79, 0x03), (100, 0x4A), (101, 0x50), (108, 0x0F), (109, 0x0F), (114, 0xE0), (115, 0x38), (116, 0xF8), (117, 0xFF), (118, 0x1F), (119, 0x08)]
+pub const KNOWN: Array[(i64, u8)] = [(0, 0xFF), (1, 0xFF), (2, 0xFF), (3, 0xFF), (4, 0xFF), (5, 0xFF), (6, 0xFF), (8, 0xFF), (9, 0xFF), (10, 0xFF), (11, 0xFF), (16, 0xFF), (17, 0x7E), (18, 0xFF), (19, 0xFF), (20, 0xFF), (21, 0xC0), (22, 0xFF), (23, 0xFF), (24, 0x2F), (25, 0x08), (27, 0x0F), (28, 0xFF), (29, 0xFF), (32, 0x03), (33, 0x40), (34, 0xF0), (35, 0x0F), (37, 0x02), (40, 0x3F), (41, 0xFE), (42, 0x03), (44, 0x3F), (46, 0xFF), (47, 0xFF), (48, 0x3C), (49, 0x03), (50, 0xC0), (51, 0x03), (68, 0x33), (69, 0x05), (70, 0xF9), (71, 0x03), (72, 0xFF), (73, 0xA0), (76, 0x33), (77, 0x05), (78, 0xF9), (79, 0x03), (100, 0x4A), (101, 0x50), (108, 0x0F), (109, 0x0F), (114, 0xE0), (115, 0x38), (116, 0xF8), (117, 0xFF), (118, 0x1F), (119, 0x08)]
 ## Bits this audit attributed (docs/status-frame.md, "Bit audit"). `--all` counts them as
 ## unexplained again.
-const AUDITED: Array[(i64, u8)] = [(21, 0x1B), (24, 0x10), (26, 0x97), (27, 0x70), (30, 0x08), (32, 0x18), (37, 0xD4), (48, 0x03), (57, 0x02), (60, 0x01), (68, 0x04), (69, 0xC0), (70, 0x06), (73, 0x5F), (74, 0xFF), (75, 0xFF), (76, 0xCC), (77, 0xFA), (78, 0x06), (79, 0x44), (93, 0x02), (112, 0x03), (120, 0x07), (121, 0x80), (122, 0x03)]
+pub const AUDITED: Array[(i64, u8)] = [(21, 0x1B), (24, 0x10), (26, 0x97), (27, 0x70), (30, 0x08), (32, 0x18), (37, 0xD4), (48, 0x03), (57, 0x02), (60, 0x01), (68, 0x04), (69, 0xC0), (70, 0x06), (73, 0x5F), (74, 0xFF), (75, 0xFF), (76, 0xCC), (77, 0xFA), (78, 0x06), (79, 0x44), (93, 0x02), (112, 0x03), (120, 0x07), (121, 0x80), (122, 0x03)]
 ## The steps of the 2026-11-30 probes in which the lower mech's technique is known.
-const LOWER_STEPS: Array[(String, String, String)] = [("lower off, upper knead whole", "track-probe-1796089910", "B1 upper-only knead, whole track"), ("lower knead whole", "track-probe-1796089910", "B3 lower-only knead, whole track"), ("lower knead point", "track-probe-1796089910", "B4 lower-only knead, point"), ("lower tap whole", "track-probe-1796089910", "B5 lower-only tap, whole track"), ("lower knock whole", "track-probe-1796089910", "B5 lower-only knock, whole track"), ("lower sync whole", "track-probe-1796089910", "B5 lower-only sync, whole track"), ("lower tap point", "settings-probe-1796090905", "S lower tap point (baseline)")]
+pub const LOWER_STEPS: Array[(String, String, String)] = [("lower off, upper knead whole", "track-probe-1796089910", "B1 upper-only knead, whole track"), ("lower knead whole", "track-probe-1796089910", "B3 lower-only knead, whole track"), ("lower knead point", "track-probe-1796089910", "B4 lower-only knead, point"), ("lower tap whole", "track-probe-1796089910", "B5 lower-only tap, whole track"), ("lower knock whole", "track-probe-1796089910", "B5 lower-only knock, whole track"), ("lower sync whole", "track-probe-1796089910", "B5 lower-only sync, whole track"), ("lower tap point", "settings-probe-1796090905", "S lower tap point (baseline)")]
 ## The mask of explained bits per byte; with `audited`, including what the audit attributed.
 pub def known_masks audited:bool -> Array[u8]
   mut m = [0; 128]
@@ -116,13 +116,13 @@ pub def known_masks audited:bool -> Array[u8]
       m[i] = (m[i] | mask)
   m
 
-def bits mask:u8 -> String
+pub def bits mask:u8 -> String
   (((0..8).filter (fn (k) = ((mask >> k) & 1) == 1)).map (fn (k) = "$k")).join ","
 
-def shown counts:Array[(u8, i64)] n:i64 -> String
+pub def shown counts:Array[(u8, i64)] n:i64 -> String
   ((counts.take n).map (fn ((a, b)) = "${_ben_fmt_hex (a as i64) 2 false}:${b}")).join " "
 
-def _count_ones mask:i64 -> i64
+pub def _count_ones mask:i64 -> i64
   mut m = mask
   mut c: i64 = 0
   mut bit: i64 = 0
@@ -259,14 +259,14 @@ pub def lower rows:Array[Row] known:Array[u8] -> String
       out += "$i.$k    $formatted_3$tag" + "\n"
   out
 
-def row source:String label:String set:Array[(i64, u8)] -> Row
+pub def row source:String label:String set:Array[(i64, u8)] -> Row
   mut b = [0; 128]
   for (mut i, mut v) in set
     b[i] = v
   Row { source: source, label: label, t_ms: 0, b: b }
 
 @test
-def test_the_summary_lists_only_changing_bits_the_map_does_not_explain -> ()
+pub def test_the_summary_lists_only_changing_bits_the_map_does_not_explain -> ()
   mut rows = [row "a" "-" [(8, 1), (60, 1), (90, 8), (91, 0xFF)], row "a" "-" [(8, 2), (60, 0), (90, 0), (91, 0xFF)], row "b" "-" [(8, 3), (60, 0), (90, 8), (91, 0xFF)]]
   mut text = summary rows (known_masks true)
   assert (text.starts_with "3 frames from 2 recordings\n")
@@ -279,7 +279,7 @@ test "the_summary_lists_only_changing_bits_the_map_does_not_explain"
   test_the_summary_lists_only_changing_bits_the_map_does_not_explain
 
 @test
-def test_the_detail_goes_step_by_step_and_skips_steps_where_the_byte_is_zero -> ()
+pub def test_the_detail_goes_step_by_step_and_skips_steps_where_the_byte_is_zero -> ()
   mut rows = [row "a" "one" [(90, 8)], row "a" "one" [(90, 0)], row "a" "two" [], row "b" "one" [(90, 8)]]
   mut text = detail rows [90] (known_masks true)
   assert_eq text "\n=== byte 90 (known mask 00) ===\na                          one                                          n=   2 chg=   1  08:1 00:1\nb                          one                                          n=   1 chg=   0  08:1\n"

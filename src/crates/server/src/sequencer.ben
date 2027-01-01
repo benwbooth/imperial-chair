@@ -11,16 +11,16 @@ from imperial_protocol import (
 )
 from sync import AtomicBool, AtomicUsize, Mutex
 
-const STEERING_COMMAND_GAP_MS: i64 = 120
+pub const STEERING_COMMAND_GAP_MS: i64 = 120
 
 pub struct RoutineSequencer
-  ctrl: ChairController
-  run_gen: AtomicUsize
-  active: AtomicBool
-  skip_flag: AtomicBool
-  pause_flag: AtomicBool
-  key_held: AtomicBool
-  recline_held: AtomicBool
+  pub ctrl: ChairController
+  pub run_gen: AtomicUsize
+  pub active: AtomicBool
+  pub skip_flag: AtomicBool
+  pub pause_flag: AtomicBool
+  pub key_held: AtomicBool
+  pub recline_held: AtomicBool
 
 impl RoutineSequencer
   pub def new ctrl:ChairController -> RoutineSequencer
@@ -51,7 +51,7 @@ impl RoutineSequencer
       seq.run_worker routine my_gen
     Ok ()
 
-  def run_worker self routine:Routine my_gen:i64 -> ()
+  pub def run_worker self routine:Routine my_gen:i64 -> ()
     ctrl = self.ctrl
     log.info "Starting custom routine '${routine.name}' (${routine.steps.length} stages)"
     started = os_monotonic_ms
@@ -247,7 +247,7 @@ impl RoutineSequencer
         _ = self.ctrl.send_command (ChairCommand.Actuator axis ActuatorDirection.Stop)
     RoutineSequencer.clear_state self.ctrl
 
-  def clear_state ctrl:ChairController -> ()
+  pub def clear_state ctrl:ChairController -> ()
     ctrl.set_poll_boost POLL_BOOST_ROUTINE false
     ctrl.set_routine_run RoutineRunState.default_val
 

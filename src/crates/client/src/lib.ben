@@ -16,7 +16,7 @@ from imperial_protocol import AppSnapshot, ChairCommand, ClientAction
 from path import Path
 from sync import AtomicBool, AtomicUsize, Channel, Mutex
 
-const SESSION_COOKIE: String = "imperial_session"
+pub const SESSION_COOKIE: String = "imperial_session"
 
 @derive(Debug, Eq)
 pub enum ClientError
@@ -33,27 +33,27 @@ pub enum LinkState
 
 @derive(Debug, Eq)
 pub struct AuthStatus
-  auth_enabled: bool
-  authenticated: bool
-  username: Option[String]
+  pub auth_enabled: bool
+  pub authenticated: bool
+  pub username: Option[String]
 
 pub protocol ImperialListener
   def on_snapshot self snapshot:AppSnapshot -> ()
   def on_link self state:LinkState -> ()
 
-def _trim_end_slash s:String -> String
+pub def _trim_end_slash s:String -> String
   mut cur = s
   while cur.ends_with "/"
     cur = cur[0:(cur.length - 1)]
   cur
 
-def _cookie_header tok_opt:Option[String] -> Array[String]
+pub def _cookie_header tok_opt:Option[String] -> Array[String]
   mut hdrs: Array[String] = ["Content-Type: application/json"]
   if let Some(t) = tok_opt
     hdrs.push "Cookie: ${SESSION_COOKIE}=${t}"
   hdrs
 
-def _extract_session_cookie resp:http.HttpResponse -> Option[String]
+pub def _extract_session_cookie resp:http.HttpResponse -> Option[String]
   for h in resp.headers
     if h.name.to_ascii_lower == "set-cookie"
       mut first = h.value
@@ -68,7 +68,7 @@ def _extract_session_cookie resp:http.HttpResponse -> Option[String]
           return Some val
   None
 
-def _check_resp resp:http.HttpResponse -> Result[http.HttpResponse, ClientError]
+pub def _check_resp resp:http.HttpResponse -> Result[http.HttpResponse, ClientError]
   if not resp.error.is_empty and resp.status == 0
     return Err (ClientError.Offline resp.error)
   if resp.status >= 200 and resp.status < 300
@@ -82,12 +82,12 @@ def _check_resp resp:http.HttpResponse -> Result[http.HttpResponse, ClientError]
   Err (ClientError.Refused msg)
 
 pub struct ImperialClient
-  base: String
-  data_dir: Path
-  token: Mutex[Option[String]]
-  ws_tx: Mutex[Option[Channel[String]]]
-  stop_gen: AtomicUsize
-  last: Mutex[Option[AppSnapshot]]
+  pub base: String
+  pub data_dir: Path
+  pub token: Mutex[Option[String]]
+  pub ws_tx: Mutex[Option[Channel[String]]]
+  pub stop_gen: AtomicUsize
+  pub last: Mutex[Option[AppSnapshot]]
 
 impl ImperialClient
   pub def new base_url:String data_dir_str:String -> ImperialClient
@@ -119,7 +119,7 @@ impl ImperialClient
       rest = "ws://${self.base[7:]}"
     "${rest}/ws"
 
-  def set_token self tok_opt:Option[String] -> ()
+  pub def set_token self tok_opt:Option[String] -> ()
     fpath = self.data_dir.join "imperial-session"
     if let Some(t) = tok_opt
       _ = fs.create_dir_all (self.data_dir.display)

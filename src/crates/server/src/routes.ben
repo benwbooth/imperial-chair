@@ -28,13 +28,13 @@ from sequencer import RoutineSequencer
 from sync import Channel
 
 pub struct AppState
-  ctrl: ChairController
-  seq: RoutineSequencer
-  cap: CaptureEngine
-  auth: AuthManager
-  static_dir: String
+  pub ctrl: ChairController
+  pub seq: RoutineSequencer
+  pub cap: CaptureEngine
+  pub auth: AuthManager
+  pub static_dir: String
 
-def bound_port fd:i64 -> i64
+pub def bound_port fd:i64 -> i64
   unsafe
     h = ffi.dlopen ""
     fn_gsn = ffi.dlsym h "getsockname"
@@ -54,7 +54,7 @@ def bound_port fd:i64 -> i64
     ffi.free len_p
     port
 
-def _write_all_bytes fd:i64 data:Array[u8] -> bool
+pub def _write_all_bytes fd:i64 data:Array[u8] -> bool
   if data.is_empty
     return true
   n = data.length
@@ -72,19 +72,28 @@ def _write_all_bytes fd:i64 data:Array[u8] -> bool
       i += 1
     mut sent: i64 = 0
     mut ok = true
+    mut retries: i64 = 0
     while sent < n
       w = ffi.call3 fn_w fd (buf + sent) (n - sent)
-      if w <= 0
+      if w > 0
+        sent += w
+        retries = 0
+      elif w == 0
         ok = false
         break
-      sent += w
+      else
+        retries += 1
+        if retries > 200
+          ok = false
+          break
+        sync.sleep_ms 5
     ffi.free buf
     ok
 
-def _write_all_str fd:i64 s:String -> bool
+pub def _write_all_str fd:i64 s:String -> bool
   _write_all_bytes fd (libc.string_to_bytes s)
 
-def _poll_readable fd:i64 timeout_ms:i64 -> i64
+pub def _poll_readable fd:i64 timeout_ms:i64 -> i64
   ## Returns >0 if data ready, 0 on timeout, -1 on error/hup
   unsafe
     h = ffi.dlopen ""
@@ -108,7 +117,7 @@ def _poll_readable fd:i64 timeout_ms:i64 -> i64
       return -1
     1
 
-def _read_exact_fd fd:i64 count:i64 timeout_ms:i64=5000 -> Option[Array[u8]]
+pub def _read_exact_fd fd:i64 count:i64 timeout_ms:i64=5000 -> Option[Array[u8]]
   mut out: Array[u8] = []
   if count <= 0
     return Some out
@@ -144,7 +153,7 @@ def _read_exact_fd fd:i64 count:i64 timeout_ms:i64=5000 -> Option[Array[u8]]
     ffi.free buf
   Some out
 
-def _read_http_request fd:i64 -> Option[HttpRequest]
+pub def _read_http_request fd:i64 -> Option[HttpRequest]
   mut acc = ""
   mut hdr_end: i64 = -1
   mut loops: i64 = 0
@@ -187,7 +196,7 @@ def _read_http_request fd:i64 -> Option[HttpRequest]
   req.body = body_str
   Some req
 
-def _ws_send_frame fd:i64 opcode:i64 payload:Array[u8] -> bool
+pub def _ws_send_frame fd:i64 opcode:i64 payload:Array[u8] -> bool
   mut frame: Array[u8] = [trunc_u8 (128 | opcode)]
   plen = payload.length
   if plen < 126
@@ -206,10 +215,10 @@ def _ws_send_frame fd:i64 opcode:i64 payload:Array[u8] -> bool
     frame.push b
   _write_all_bytes fd frame
 
-def _ws_send_text fd:i64 text:String -> bool
+pub def _ws_send_text fd:i64 text:String -> bool
   _ws_send_frame fd 1 (libc.string_to_bytes text)
 
-def _ws_read_frame fd:i64 -> Option[(i64, Array[u8])]
+pub def _ws_read_frame fd:i64 -> Option[(i64, Array[u8])]
   h2_opt = _read_exact_fd fd 2 5000
   if h2_opt.is_none
     return None
@@ -246,18 +255,19 @@ def _ws_read_frame fd:i64 -> Option[(i64, Array[u8])]
     payload = payload_raw
   Some (opcode, payload)
 
-def _ws_accept_key sec_key:String -> String
+pub def _ws_accept_key sec_key:String -> String
   magic = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
   digest = crypto.sha1_bytes (libc.string_to_bytes "${sec_key.trim}${magic}")
   encoding.base64_encode_bytes digest
 
-def _send_http_resp cfd:i64 resp_in:HttpResponse -> ()
+pub def _send_http_resp cfd:i64 resp_in:HttpResponse -> ()
   mut resp = http.with_header resp_in "Cache-Control" "no-cache, must-revalidate"
   resp = http.with_header resp "Access-Control-Allow-Origin" "*"
   resp = http.with_header resp "Access-Control-Allow-Methods" "GET, POST, OPTIONS"
   resp = http.with_header resp "Access-Control-Allow-Headers" "Content-Type"
   if not resp.body_bytes.is_empty
-    mut hdr_s = "HTTP/1.1 ${resp.status} OK\r\nContent-Type: ${resp.content_type}\r\nContent-Length: ${resp.body_bytes.length}\r\n"
+    reason = http.http_reason resp.status
+    mut hdr_s = "HTTP/1.1 ${resp.status} ${reason}\r\nContent-Type: ${resp.content_type}\r\nContent-Length: ${resp.body_bytes.length}\r\n"
     for h in resp.headers
       if h.name.to_ascii_lower != "last-modified"
         hdr_s += "${h.name}: ${h.value}\r\n"
@@ -268,10 +278,10 @@ def _send_http_resp cfd:i64 resp_in:HttpResponse -> ()
     raw = http.format_response resp
     _ = _write_all_str cfd raw
 
-def _json_err status:i64 msg:String -> HttpResponse
+pub def _json_err status:i64 msg:String -> HttpResponse
   http.http_json status (json.obj [json.kv_bool "ok" false, json.kv "error" msg])
 
-def _serve_ws cfd:i64 req:HttpRequest state:AppState -> ()
+pub def _serve_ws cfd:i64 req:HttpRequest state:AppState -> ()
   if (state.auth.validate_headers req.headers).is_none
     _send_http_resp cfd (_json_err 401 "Authentication required")
     return ()
@@ -412,11 +422,11 @@ pub def handle_action state:AppState action:ClientAction -> Result[(), String]
       (state.cap.delete_capture capture_id)?
       Ok ()
 
-def _serve_asset state:AppState rel:String ctype:String -> HttpResponse
+pub def _serve_asset state:AppState rel:String ctype:String -> HttpResponse
   p = web_spa.resolve_asset_path state.static_dir rel
   if p.is_empty
     return http.http_text 404 "Asset not found: $rel"
-  if (ctype.starts_with "text/") or ctype == "image/svg+xml" or (ctype.contains "json")
+  if (ctype.starts_with "text/") or ctype == "image/svg+xml" or (ctype.contains "json") or (ctype.contains "javascript")
     if let Ok(txt) = fs.read_to_string p
       return http.response_with_headers 200 ctype [] txt
   if let Some(bs) = web_spa.read_binary_file p
@@ -460,6 +470,8 @@ pub def handle_http_request req:HttpRequest state:AppState -> HttpResponse
 
   if m == "GET" and ((p == "/imperial-app-icon-180.png") or (p.starts_with "/apple-touch-icon"))
     return _serve_asset state "apple-touch-icon.png" "image/png"
+  if m == "GET" and p == "/favicon.ico"
+    return _serve_asset state "icon-192.png" "image/png"
   if m == "GET" and p == "/icon-192.png"
     return _serve_asset state "icon-192.png" "image/png"
   if m == "GET" and p == "/icon-512.png"
@@ -511,6 +523,9 @@ pub def handle_http_request req:HttpRequest state:AppState -> HttpResponse
         sync.sleep_ms 300
         return _json_err 400 e
 
+  if p.starts_with "/api/"
+    return _json_err 404 "Unknown API endpoint: $p"
+
   ## Prefer the matched BenUI bundle. Keep API and authentication routes above it.
   if m == "GET" and (p == "/" or p == "/index.html")
     if fs.path_exists "${state.static_dir}/benui.html" and fs.path_exists "${state.static_dir}/benui.js" and fs.path_exists "${state.static_dir}/imperial.ben.wasm"
@@ -519,8 +534,8 @@ pub def handle_http_request req:HttpRequest state:AppState -> HttpResponse
   ## Static files inside static_dir or pure-BenLang SPA HTML fallback
   if m == "GET" and p.length > 1 and (not (p.contains ".."))
     rel = p[1:]
-    cand = "${state.static_dir}/${rel}"
-    if fs.path_exists cand
+    cand = web_spa.resolve_asset_path state.static_dir rel
+    if not cand.is_empty
       if rel.ends_with ".js"
         return _serve_asset state rel "application/javascript; charset=utf-8"
       elif rel.ends_with ".wasm"
@@ -531,10 +546,16 @@ pub def handle_http_request req:HttpRequest state:AppState -> HttpResponse
         return _serve_asset state rel "image/svg+xml"
       elif rel.ends_with ".png"
         return _serve_asset state rel "image/png"
+      elif rel.ends_with ".json"
+        return _serve_asset state rel "application/json; charset=utf-8"
+      elif rel.ends_with ".ico"
+        return _serve_asset state rel "image/x-icon"
 
-  ## Serve external Leptos WASM index.html only if static_dir explicitly holds imperial_web.js
-  if fs.path_exists "${state.static_dir}/imperial_web.js" and fs.path_exists "${state.static_dir}/index.html"
-    if let Ok(html) = fs.read_to_string "${state.static_dir}/index.html"
+  ## Serve real Leptos WASM index.html when static_dir holds imperial_web.js + index.html
+  js_path = web_spa.resolve_asset_path state.static_dir "imperial_web.js"
+  idx_path = web_spa.resolve_asset_path state.static_dir "index.html"
+  if (not js_path.is_empty) and (not idx_path.is_empty)
+    if let Ok(html) = fs.read_to_string idx_path
       return http.http_html 200 html
 
   http.http_html 200 web_spa.build_spa_html
@@ -581,7 +602,7 @@ pub def serve_http bind_addr:String port:i64 state:AppState self_test:bool=false
       net.net_close cfd
   0
 
-def _self_test_client port:i64 -> bool
+pub def _self_test_client port:i64 -> bool
   sync.sleep_ms 100
   base = "http://127.0.0.1:${port}"
   r_me = http_client.get "${base}/api/auth/me" [] 3000

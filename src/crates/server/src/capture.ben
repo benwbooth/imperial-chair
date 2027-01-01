@@ -18,42 +18,42 @@ from imperial_protocol import (
 from sequencer import RoutineSequencer
 from sync import AtomicBool, AtomicUsize, Channel
 
-const MANUAL_PROGRAM_ID: u8 = 254
+pub const MANUAL_PROGRAM_ID: u8 = 254
 
-def is_chair_running st:ChairStatus -> bool
+pub def is_chair_running st:ChairStatus -> bool
   st.powered_on and (st.running_state >= (trunc_u8 2))
 
-def is_chair_adjusting st:ChairStatus -> bool
+pub def is_chair_adjusting st:ChairStatus -> bool
   (st.shoulder_scanning > (trunc_u8 0)) or (st.shoulder_adjust_countdown > (trunc_u8 0))
 
-def _now_ms_u64 -> u64
+pub def _now_ms_u64 -> u64
   pair = datetime.now_unix_secs_nanos
   if pair.length >= 2
     return trunc_u64 ((pair[0] * 1000) + (pair[1] / 1000000))
   trunc_u64 os_monotonic_ms
 
-struct LiveAccumulator
-  program_id: u8
-  program_name: String
-  started_at_ms: u64
-  sample_count: u32
-  exposed_manual_telemetry: bool
-  min_walk: u8
-  max_walk: u8
-  seen_walk: bool
-  unmapped: Dict[i64, Array[u8]]
-  frames: Array[CapturedFrame]
-  last_sig: Option[PhaseSignature]
-  last_walk: u8
-  last_saved_t_ms: u64
-  last_unmapped_count: i64
-  raw_frames: Array[RawFrame]
-  segments: Array[CaptureSegment]
-  id_prefix: String
-  poll_interval_ms: u32
+pub struct LiveAccumulator
+  pub program_id: u8
+  pub program_name: String
+  pub started_at_ms: u64
+  pub sample_count: u32
+  pub exposed_manual_telemetry: bool
+  pub min_walk: u8
+  pub max_walk: u8
+  pub seen_walk: bool
+  pub unmapped: Dict[i64, Array[u8]]
+  pub frames: Array[CapturedFrame]
+  pub last_sig: Option[PhaseSignature]
+  pub last_walk: u8
+  pub last_saved_t_ms: u64
+  pub last_unmapped_count: i64
+  pub raw_frames: Array[RawFrame]
+  pub segments: Array[CaptureSegment]
+  pub id_prefix: String
+  pub poll_interval_ms: u32
 
 impl LiveAccumulator
-  def new program_id:u8 -> LiveAccumulator
+  pub def new program_id:u8 -> LiveAccumulator
     LiveAccumulator
       program_id: program_id
       program_name: auto_program_display_name program_id
@@ -74,13 +74,13 @@ impl LiveAccumulator
       id_prefix: "auto"
       poll_interval_ms: trunc_u32 POLL_INTERVAL_CAPTURE_MS
 
-  def t_ms self -> u64
+  pub def t_ms self -> u64
     n = _now_ms_u64
     if n > self.started_at_ms
       return n - self.started_at_ms
     trunc_u64 0
 
-  def end_segment inout self -> ()
+  pub def end_segment inout self -> ()
     t = self.t_ms
     if not self.segments.is_empty
       last_idx = self.segments.length - 1
@@ -89,12 +89,12 @@ impl LiveAccumulator
         last.end_ms = t
         self.segments[last_idx] = last
 
-  def begin_segment inout self label:String -> ()
+  pub def begin_segment inout self label:String -> ()
     t = self.t_ms
     self.end_segment
     self.segments.push (CaptureSegment { start_ms: t, end_ms: t, label: label })
 
-  def push inout self status:ChairStatus payload:Array[u8] -> ()
+  pub def push inout self status:ChairStatus payload:Array[u8] -> ()
     t_ms = self.t_ms
     self.sample_count += (trunc_u32 1)
     self.raw_frames.push (RawFrame.new t_ms payload)
@@ -137,10 +137,10 @@ impl LiveAccumulator
       self.last_saved_t_ms = t_ms
       self.last_unmapped_count = unmapped_events
 
-  def elapsed_secs self -> u32
+  pub def elapsed_secs self -> u32
     trunc_u32 (self.t_ms / (trunc_u64 1000))
 
-  def into_record inout self -> CaptureRecord
+  pub def into_record inout self -> CaptureRecord
     self.end_segment
     mut dur = self.elapsed_secs
     if dur < (trunc_u32 1)
@@ -164,13 +164,13 @@ impl LiveAccumulator
       raw_frames: self.raw_frames
       segments: self.segments
 
-struct ProbeStep
-  label: String
-  start: Array[ChairCommand]
-  hold_secs: u32
-  r_end: Array[ChairCommand]
+pub struct ProbeStep
+  pub label: String
+  pub start: Array[ChairCommand]
+  pub hold_secs: u32
+  pub r_end: Array[ChairCommand]
 
-def _probe_plan -> Array[ProbeStep]
+pub def _probe_plan -> Array[ProbeStep]
   mut plan: Array[ProbeStep] = [ProbeStep {
     label: "Baseline (powered on, idle)",
     start: [ChairCommand.Power true],
@@ -205,11 +205,11 @@ def _probe_plan -> Array[ProbeStep]
   plan
 
 pub struct CaptureEngine
-  ctrl: ChairController
-  seq: RoutineSequencer
-  run_gen: AtomicUsize
-  active: AtomicBool
-  auto_passive: AtomicBool
+  pub ctrl: ChairController
+  pub seq: RoutineSequencer
+  pub run_gen: AtomicUsize
+  pub active: AtomicBool
+  pub auto_passive: AtomicBool
 
 impl CaptureEngine
   pub def new ctrl:ChairController seq:RoutineSequencer -> CaptureEngine
@@ -224,7 +224,7 @@ impl CaptureEngine
       engine.auto_passive_loop
     engine
 
-  def auto_passive_loop self -> ()
+  pub def auto_passive_loop self -> ()
     rx = self.ctrl.subscribe_telemetry
     mut active_acc: Option[LiveAccumulator] = None
     while true
@@ -358,7 +358,7 @@ impl CaptureEngine
       engine.run_batch_worker program_ids final_per final_cool my_gen
     Ok ()
 
-  def run_batch_worker self program_ids:Array[u8] per_mins:i64 cool_mins:i64 my_gen:i64 -> ()
+  pub def run_batch_worker self program_ids:Array[u8] per_mins:i64 cool_mins:i64 my_gen:i64 -> ()
     total = program_ids.length
     demo_mode = self.ctrl.get_snapshot.demo_mode
     log.info "Starting batch telemetry capture for $total programs (${per_mins}m each, ${cool_mins}m paused cool-down)"
@@ -504,7 +504,7 @@ impl CaptureEngine
       engine.run_probe_worker _probe_plan "Airbag map probe" my_gen
     Ok ()
 
-  def run_probe_worker self plan:Array[ProbeStep] name:String my_gen:i64 -> ()
+  pub def run_probe_worker self plan:Array[ProbeStep] name:String my_gen:i64 -> ()
     total = plan.length
     mut acc = LiveAccumulator.new (trunc_u8 0)
     acc.id_prefix = "probe"
@@ -593,12 +593,12 @@ impl CaptureEngine
     self.refresh_summaries
     Ok ()
 
-  def refresh_summaries self -> ()
+  pub def refresh_summaries self -> ()
     routines = self.ctrl.get_snapshot.routines
     summaries = storage.load_capture_summaries_with_routines routines
     self.ctrl.set_captures summaries
 
-  def publish_live_state self mode:String acc:LiveAccumulator queue_program_ids:Array[u8] queue_index:i64 queue_total:i64 target_secs:u32 adjusting:bool cooling_down:bool cooldown_remaining_secs:u32 cooldown_total_secs:u32 elapsed_override:Option[u32] -> ()
+  pub def publish_live_state self mode:String acc:LiveAccumulator queue_program_ids:Array[u8] queue_index:i64 queue_total:i64 target_secs:u32 adjusting:bool cooling_down:bool cooldown_remaining_secs:u32 cooldown_total_secs:u32 elapsed_override:Option[u32] -> ()
     self.ctrl.set_poll_boost POLL_BOOST_CAPTURE true
     phases = count_detected_phases acc.frames
     auto_p = self.auto_passive.load
@@ -626,7 +626,7 @@ impl CaptureEngine
       phases_detected: trunc_u32 phases
     self.ctrl.set_capture_run cr
 
-  def update_idle_state self -> ()
+  pub def update_idle_state self -> ()
     self.ctrl.set_poll_boost POLL_BOOST_CAPTURE false
     auto_p = self.auto_passive.load
     mut cr = CaptureRunState.default_val
@@ -635,7 +635,7 @@ impl CaptureEngine
     cr.auto_passive = auto_p
     self.ctrl.set_capture_run cr
 
-  def finalize_and_save ctrl:ChairController acc_in:LiveAccumulator -> Result[(), String]
+  pub def finalize_and_save ctrl:ChairController acc_in:LiveAccumulator -> Result[(), String]
     mut acc = acc_in
     mut cap_rec = acc.into_record
     routine = capture_to_routine cap_rec
@@ -649,7 +649,7 @@ impl CaptureEngine
     ctrl.set_captures summaries
     Ok ()
 
-  def upsert_generated_routine ctrl:ChairController routine:Routine -> Result[(), String]
+  pub def upsert_generated_routine ctrl:ChairController routine:Routine -> Result[(), String]
     if is_builtin_routine_id routine.id
       return Err "Refusing to overwrite built-in routine ID"
     updated = ctrl.upsert_routine routine

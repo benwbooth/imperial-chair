@@ -8,7 +8,7 @@ from recordings import read_json
 from recordings import read_marks
 from recordings import unhex
 
-def _ben_fmt_float val:f64 prec:i64 -> String
+pub def _ben_fmt_float val:f64 prec:i64 -> String
   mut neg = false
   mut v = val
   if v < 0.0
@@ -33,7 +33,7 @@ def _ben_fmt_float val:f64 prec:i64 -> String
   while fs.length < prec
     fs = "0$fs"
   "$sgn$w_out.$fs"
-def _ben_fmt_pad s:String width:i64 fill:String align:i64 -> String
+pub def _ben_fmt_pad s:String width:i64 fill:String align:i64 -> String
   if s.length >= width
     return s
   ch = if fill.is_empty == true then " " else fill[0:1]
@@ -65,7 +65,7 @@ def _ben_fmt_pad s:String width:i64 fill:String align:i64 -> String
     rp += ch
     ri += 1
   lp + s + rp
-def _ben_fmt_hex val:i64 width:i64 upper:bool -> String
+pub def _ben_fmt_hex val:i64 width:i64 upper:bool -> String
   digits = if upper == true then "0123456789ABCDEF" else "0123456789abcdef"
   if val == 0
     mut z = "0"
@@ -84,9 +84,9 @@ def _ben_fmt_hex val:i64 width:i64 upper:bool -> String
     out = "0$out"
   out
 ## Upper / lower track position, backrest, legrest, upper / lower kneading angle.
-const OFFSETS: Array[i64] = [8, 9, 10, 11, 28, 29]
-type Frames = Array[(u64, Array[u8])]
-type Marks = Array[(u64, String)]
+pub const OFFSETS: Array[i64] = [8, 9, 10, 11, 28, 29]
+pub type Frames = Array[(u64, Array[u8])]
+pub type Marks = Array[(u64, String)]
 ## The recording's frames (epoch ms, bytes) and the marks, or what is wrong with the files.
 pub def load capture:Path marks:Path -> Result[(Frames, Marks), String]
   let Some(mut c) = read_json capture else
@@ -101,7 +101,7 @@ pub def load capture:Path marks:Path -> Result[(Frames, Marks), String]
   Ok (frames, marks)
 
 ## Each mark with the time its step ends (the next mark, or just after the last frame).
-def steps frames:Frames marks:Marks -> Array[(u64, String, u64)]
+pub def steps frames:Frames marks:Marks -> Array[(u64, String, u64)]
   mut last = frames[frames.length - 1].0 + 1
   marks.enumerate.map fn (pair)
     mut i = pair.0
@@ -149,11 +149,11 @@ pub def dump frames:Frames marks:Marks want:String step:i64 -> String
       out += "$ts | ${_ben_fmt_pad "${b[6]}" 2 " " 1} ${_ben_fmt_hex (b[27] as i64) 2 false} ${_ben_fmt_hex (b[24] as i64) 2 false} | ${_ben_fmt_pad "${b[8]}" 3 " " 1} ${_ben_fmt_pad "${b[9]}" 3 " " 1} ${_ben_fmt_pad "${b[10]}" 3 " " 1} ${_ben_fmt_pad "${b[11]}" 3 " " 1} | ${_ben_fmt_pad "${b[28]}" 3 " " 1} ${_ben_fmt_pad "${b[29]}" 3 " " 1} | ${_ben_fmt_pad "${b[18]}" 3 " " 1} ${_ben_fmt_pad "${b[19]}" 3 " " 1} ${_ben_fmt_hex (b[20] as i64) 2 false} | ${_ben_fmt_hex (b[21] as i64) 2 false} ${_ben_fmt_hex (b[22] as i64) 2 false} ${_ben_fmt_hex (b[23] as i64) 2 false} | ${_ben_fmt_hex (b[44] as i64) 2 false} ${_ben_fmt_hex (b[48] as i64) 2 false} ${_ben_fmt_hex (b[49] as i64) 2 false} ${_ben_fmt_hex (b[50] as i64) 2 false} ${_ben_fmt_hex (b[51] as i64) 2 false}" + "\n"
   out
 
-def _lines text:String -> Array[String]
+pub def _lines text:String -> Array[String]
   trimmed = if text.ends_with "\n" then text[0:(text.length - 1)] else text
   str_lines trimmed
 
-def rig -> (Frames, Marks)
+pub def rig -> (Frames, Marks)
   mut frames: Frames = (0..10).map fn (i)
     mut b = [0; 128]
     b[8] = 100 + (trunc_u8 i)
@@ -163,7 +163,7 @@ def rig -> (Frames, Marks)
   (frames, [(10000, "first"), (11000, "second"), (20000, "after the end")])
 
 @test
-def test_each_step_gets_the_frames_up_to_the_next_mark -> ()
+pub def test_each_step_gets_the_frames_up_to_the_next_mark -> ()
   mut (frames, marks) = rig
   mut text = summary frames marks
   mut lines: Array[String] = _lines text
@@ -177,7 +177,7 @@ test "each_step_gets_the_frames_up_to_the_next_mark"
   test_each_step_gets_the_frames_up_to_the_next_mark
 
 @test
-def test_a_dump_starts_a_second_before_the_mark -> ()
+pub def test_a_dump_starts_a_second_before_the_mark -> ()
   mut (frames, marks) = rig
   mut text = dump frames marks "second" 2
   mut lines: Array[String] = _lines text

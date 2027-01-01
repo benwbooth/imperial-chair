@@ -5,7 +5,7 @@ from imperial_protocol import ChairCommand
 from imperial_protocol import ChairStatus
 from imperial_protocol import ClientAction
 
-def _ben_fmt_float val:f64 prec:i64 -> String
+pub def _ben_fmt_float val:f64 prec:i64 -> String
   mut neg = false
   mut v = val
   if v < 0.0
@@ -31,7 +31,7 @@ def _ben_fmt_float val:f64 prec:i64 -> String
     fs = "0$fs"
   "$sgn$w_out.$fs"
 ## With nobody in the chair the body scan times out after about 110 s.
-const SCAN_LIMIT_S: f64 = 330.0
+pub const SCAN_LIMIT_S: f64 = 330.0
 ## Why a run stops before its plan is done.
 @derive(Debug, Eq)
 pub enum Stop
@@ -52,27 +52,27 @@ pub def hands_off[T] why:String -> Res[T]
 @derive(Debug, Default, Eq)
 pub struct View
   ## The server has its Bluetooth link to the chair.
-  connected: bool
+  pub connected: bool
   ## Status frames received over this link so far.
-  rx_frames: u64
-  powered_on: bool
+  pub rx_frames: u64
+  pub powered_on: bool
   ## 0 standby, 1 resetting (returning upright), 2 on, 3 running.
-  running_state: u8
-  program: u8
-  paused: bool
-  scanning: u8
-  adjust_countdown: u8
-  remain_s: u16
-  elapsed_s: u16
-  pinch: bool
+  pub running_state: u8
+  pub program: u8
+  pub paused: bool
+  pub scanning: u8
+  pub adjust_countdown: u8
+  pub remain_s: u16
+  pub elapsed_s: u16
+  pub pinch: bool
   ## A recording is running on the server.
-  recording: bool
+  pub recording: bool
   ## A custom routine is running on the server.
-  routine: bool
-  upper_track: u8
-  lower_track: u8
-  backrest: u8
-  legrest: u8
+  pub routine: bool
+  pub upper_track: u8
+  pub lower_track: u8
+  pub backrest: u8
+  pub legrest: u8
 
 impl View
   pub def default -> View
@@ -199,7 +199,7 @@ pub def snapshot_of v:View -> AppSnapshot
   s
 
 @test
-def test_a_view_survives_the_round_trip_through_a_snapshot -> ()
+pub def test_a_view_survives_the_round_trip_through_a_snapshot -> ()
   mut v = View { connected: true, rx_frames: 9, powered_on: true, running_state: 3, program: 7, paused: true, scanning: 2, adjust_countdown: 4, remain_s: 1234, elapsed_s: 56, pinch: true, recording: true, routine: true, upper_track: 150, lower_track: 40, backrest: 70, legrest: 200 }
   assert_eq (View.r_from (snapshot_of v)) v
   assert_eq (View.r_from (snapshot_of View.default_val)) View.default_val

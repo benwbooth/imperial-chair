@@ -37,12 +37,12 @@ pub def print_probe_help -> ()
   print "      --user <USER>   Sign-in username (env IMPERIAL_USER, default admin)"
   print "  -h, --help          Print help"
 
-def _resolve_root root_arg:Option[Path] -> Path
+pub def _resolve_root root_arg:Option[Path] -> Path
   match root_arg
     Some(p) -> p
     None -> recordings.default_root
 
-def _connect_live_client url:String user:String password:String -> Result[ImperialClient, String]
+pub def _connect_live_client url:String user:String password:String -> Result[ImperialClient, String]
   state_dir = ((env.get "HOME" ?? "/tmp") + "/.local/state/imperial-probe")
   cli = ImperialClient.new url state_dir
   if let Ok(st) = cli.auth_status

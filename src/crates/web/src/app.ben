@@ -16,33 +16,33 @@ from imperial_protocol import (
 )
 
 pub struct WebUiState
-  snapshot: AppSnapshot
-  tab: String
-  ws_connected: bool
-  mech: MechSelector
-  inspecting_id: i64
-  inspecting_capture_id: String
-  batch_preset: String
-  per_program_mins: i64
-  cooldown_mins: i64
-  routine_mode: String
-  viewing_routine_id: String
-  editing_routine: Option[Routine]
-  editing_is_new: bool
-  manual_mac: String
-  mac_focused: bool
-  auth_enabled: bool
-  cur_user: String
-  acct_cur_pw: String
-  acct_new_user: String
-  acct_new_pw: String
-  acct_confirm_pw: String
-  acct_status_ok: bool
-  acct_status_msg: String
-  focused_field: String
-  win_w: i64
-  win_h: i64
-  scroll_y: i64
+  pub snapshot: AppSnapshot
+  pub tab: String
+  pub ws_connected: bool
+  pub mech: MechSelector
+  pub inspecting_id: i64
+  pub inspecting_capture_id: String
+  pub batch_preset: String
+  pub per_program_mins: i64
+  pub cooldown_mins: i64
+  pub routine_mode: String
+  pub viewing_routine_id: String
+  pub editing_routine: Option[Routine]
+  pub editing_is_new: bool
+  pub manual_mac: String
+  pub mac_focused: bool
+  pub auth_enabled: bool
+  pub cur_user: String
+  pub acct_cur_pw: String
+  pub acct_new_user: String
+  pub acct_new_pw: String
+  pub acct_confirm_pw: String
+  pub acct_status_ok: bool
+  pub acct_status_msg: String
+  pub focused_field: String
+  pub win_w: i64
+  pub win_h: i64
+  pub scroll_y: i64
 
 impl WebUiState
   pub def new snap:AppSnapshot -> WebUiState
@@ -91,7 +91,7 @@ pub def imperial_theme -> ui.Theme
     menubar_height: 0
     spacing: 14
 
-def _conn_dot_color st:AppSnapshot -> ui.Color
+pub def _conn_dot_color st:AppSnapshot -> ui.Color
   match st.connection
     BleConnectionState.Connected -> ui.rgb 34 197 94
     BleConnectionState.Demo -> home.c_accent
@@ -99,7 +99,7 @@ def _conn_dot_color st:AppSnapshot -> ui.Color
     BleConnectionState.Connecting -> ui.rgb 245 158 11
     BleConnectionState.Disconnected -> ui.rgb 100 116 139
 
-def _conn_label st:AppSnapshot ws_ok:bool -> String
+pub def _conn_label st:AppSnapshot ws_ok:bool -> String
   if (not ws_ok) and (st.connection != BleConnectionState.Demo)
     return "Reconnecting to server..."
   match st.connection
@@ -117,7 +117,7 @@ def _conn_label st:AppSnapshot ws_ok:bool -> String
         return "${base} · ${r} dBm"
       base
 
-def _sig_bars_el bars:i64 -> ui.El
+pub def _sig_bars_el bars:i64 -> ui.El
   mut on_col = ui.rgb 239 68 68
   if bars >= 4
     on_col = ui.rgb 34 197 94
@@ -133,7 +133,7 @@ def _sig_bars_el bars:i64 -> ui.El
     ui.Rectangle width=3 height=14 radius=1 bg=(if bars >= 4 then on_col else off_col)
   ]
 
-def _nav_btn_el icon:String label:String active:bool action:String -> ui.El
+pub def _nav_btn_el icon:String label:String active:bool action:String -> ui.El
   mut bg = ui.color_none
   mut fg = home.c_muted
   if active
@@ -259,7 +259,7 @@ pub def build_tree ui_st:WebUiState -> ui.UiTree
   ]
   ui.build_themed root imperial_theme ui_st.win_w ui_st.win_h
 
-def _str_to_utech s:String -> MassageTechnique
+pub def _str_to_utech s:String -> MassageTechnique
   if s == "tap"
     return MassageTechnique.Tap
   elif s == "knock"
@@ -280,7 +280,7 @@ def _str_to_utech s:String -> MassageTechnique
     return MassageTechnique.Tuina
   MassageTechnique.Knead
 
-def _apply_routine_editor_action act:String inout ui_st:WebUiState -> bool
+pub def _apply_routine_editor_action act:String inout ui_st:WebUiState -> bool
   if ui_st.editing_routine.is_none
     return false
   mut r = ui_st.editing_routine.unwrap

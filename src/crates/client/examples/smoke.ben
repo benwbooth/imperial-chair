@@ -3,7 +3,7 @@ import env
 import sync
 import imperial_client
 
-struct Print
+pub struct Print
 
 impl ImperialListener for Print
   def on_snapshot self s:imperial_protocol.AppSnapshot -> ()

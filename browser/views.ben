@@ -1,21 +1,21 @@
-def box root:i32 title:i32 -> i32
+pub def box root:i32 title:i32 -> i32
   section = create root "section" "card"
   _ = label section "h2" "card-title" title
   create section "div" "flow"
 
-def btn row:i32 caption:i32 tag:String data:i32 -> i32
+pub def btn row:i32 caption:i32 tag:String data:i32 -> i32
   b = button row caption tag data
   toggle b "btn" true
   b
 
-def binary row:i32 caption:String kind:String field:String key:String -> ()
+pub def binary row:i32 caption:String kind:String field:String key:String -> ()
   x = pair "kind" (lit kind)
   set_field x "field" (lit field)
   set_field x "key" (lit key)
   b = btn row (lit caption) "switch" x
   toggle b "active" (yes (g (g (load "snapshot") "status") field))
 
-def levels root:i32 title:i32 kind:String key:String extra:i32 field:String levels:String -> ()
+pub def levels root:i32 title:i32 kind:String key:String extra:i32 field:String levels:String -> ()
   row = box root title
   options = split (lit levels) " "
   mut i:i32 = 0
@@ -28,7 +28,7 @@ def levels root:i32 title:i32 kind:String key:String extra:i32 field:String leve
     _ = btn row option_value "command" cmd
     i += 1
 
-def motion row:i32 axis:String up:String down:String -> ()
+pub def motion row:i32 axis:String up:String down:String -> ()
   mut i:i32 = 0
   while i < 2
     cmd = command "actuator"
@@ -40,7 +40,7 @@ def motion row:i32 axis:String up:String down:String -> ()
     toggle b "hold" true
     i += 1
 
-def home root:i32 s:i32 -> ()
+pub def home root:i32 s:i32 -> ()
   row = box root (lit "Session")
   binary row "Power" "power" "powered_on" "on"
   binary row "Pause / resume" "pause" "paused" "paused"
@@ -59,7 +59,7 @@ def home root:i32 s:i32 -> ()
   binary extras "Voice" "voice_control" "voice_control" "on"
   binary extras "Rocking" "rocking_chair" "rocking_chair" "on"
 
-def choice root:i32 caption:String kind:String key:String mech:i32 options:String -> ()
+pub def choice root:i32 caption:String kind:String key:String mech:i32 options:String -> ()
   row = box root (lit caption)
   values = split (lit options) " "
   mut i:i32 = 0
@@ -72,7 +72,7 @@ def choice root:i32 caption:String kind:String key:String mech:i32 options:Strin
     _ = btn row (join (split v "_") " ") "command" cmd
     i += 1
 
-def manual root:i32 s:i32 -> ()
+pub def manual root:i32 s:i32 -> ()
   row = box root (lit "Mechanism")
   mech = load "mech"
   toggle (btn row (lit "Upper") "mech" (lit "upper")) "active" (eq mech "upper")
@@ -100,18 +100,18 @@ def manual root:i32 s:i32 -> ()
   levels root (lit "Foot rollers") "foot_rollers" "speed" 0 "" "0 1 2 3"
   levels root (lit "Calf rollers") "calf_rollers" "speed" 0 "" "0 1 2 3"
 
-def field row:i32 title:String kind:String v:i32 -> i32
+pub def field row:i32 title:String kind:String v:i32 -> i32
   ctl = create (label row "label" "" (lit title)) "input" ""
   attr ctl "type" (lit kind)
   set_field ctl "value" v
   ctl
 
-def linked name:String key:String v:i32 -> i32
+pub def linked name:String key:String v:i32 -> i32
   req = action name
   set_field req key v
   req
 
-def programs root:i32 s:i32 -> ()
+pub def programs root:i32 s:i32 -> ()
   cr = g s "capture_run"
   bar = box root (line (lit "Capture") (g cr "mode"))
   _ = btn bar (if yes (g cr "auto_passive") then lit "Disable auto capture" else lit "Enable auto capture") "act" (linked "set_auto_capture" "enabled" (flag (not yes (g cr "auto_passive"))))
@@ -145,7 +145,7 @@ def programs root:i32 s:i32 -> ()
     _ = btn controls (lit "Delete capture") "confirm" (linked "delete_capture" "capture_id" id)
     i += 1
 
-def routines root:i32 s:i32 -> ()
+pub def routines root:i32 s:i32 -> ()
   run = g s "routine_run"
   bar = box root (line (lit "Routines") (g run "routine_name"))
   if yes (g run "active")
@@ -168,7 +168,7 @@ def routines root:i32 s:i32 -> ()
     _ = btn row (lit "Delete routine") "confirm" (linked "delete_routine" "routine_id" (g r "id"))
     i += 1
 
-def device root:i32 s:i32 -> ()
+pub def device root:i32 s:i32 -> ()
   row = box root (line (lit "Device") (g s "connected_device_name"))
   read = yes (g s "read_only")
   _ = btn row (if read then lit "Enable chair control" else lit "Switch to read-only") "confirm" (linked "set_read_only" "read_only" (flag (not read)))
@@ -193,7 +193,7 @@ def device root:i32 s:i32 -> ()
   _ = label details "summary" "" (lit "Live telemetry, firmware and packets")
   attr (label details "pre" "" (stringify s)) "id" (lit "raw")
 
-def inspect title:i32 data:i32 -> ()
+pub def inspect title:i32 data:i32 -> ()
   sheet = el "sheet"
   clear sheet
   _ = btn sheet (lit "Close") "close" 0
@@ -201,7 +201,7 @@ def inspect title:i32 data:i32 -> ()
   _ = label sheet "pre" "" (stringify data)
   modal sheet true
 
-def editor r:i32 -> ()
+pub def editor r:i32 -> ()
   sheet = el "sheet"
   clear sheet
   _ = btn sheet (lit "Close") "close" 0
@@ -213,7 +213,7 @@ def editor r:i32 -> ()
   _ = btn sheet (lit "Save routine") "save" area
   modal sheet true
 
-def unique_id -> i32
+pub def unique_id -> i32
   items = g (load "snapshot") "routines"
   mut n:i32 = 1
   mut i:i32 = 0
@@ -225,7 +225,7 @@ def unique_id -> i32
       i += 1
   cat (lit "custom-") (intref n)
 
-def extra tag:i32 x:i32 -> ()
+pub def extra tag:i32 x:i32 -> ()
   if eq tag "connect" and yes (value x)
     api "/api/action" (linked "connect" "address" (value x)) "sent"
   elif eq tag "credentials"

@@ -25,53 +25,53 @@ pub const POLL_BOOST_CAPTURE: i64 = 1
 pub const POLL_BOOST_ROUTINE: i64 = 2
 pub const POLL_INTERVAL_IDLE_MS: i64 = 600
 pub const POLL_INTERVAL_CAPTURE_MS: i64 = 150
-const TELEMETRY_BROADCAST_MIN_MS: i64 = 450
-const LINK_SILENCE_LIMIT_MS: i64 = 15000
-const RECONNECT_CHECK_SECS: i64 = 5
-const RECONNECT_MAX_WAIT_SECS: i64 = 30
+pub const TELEMETRY_BROADCAST_MIN_MS: i64 = 450
+pub const LINK_SILENCE_LIMIT_MS: i64 = 15000
+pub const RECONNECT_CHECK_SECS: i64 = 5
+pub const RECONNECT_MAX_WAIT_SECS: i64 = 30
 
 pub struct TelemetryEvent
-  status: ChairStatus
-  payload: Array[u8]
+  pub status: ChairStatus
+  pub payload: Array[u8]
 
-struct ActiveConnection
-  device_path: String
-  write_char_path: String
-  notify_char_path: String
-  write_service_uuid: String
-  write_char_uuid: String
-  cancel: AtomicBool
+pub struct ActiveConnection
+  pub device_path: String
+  pub write_char_path: String
+  pub notify_char_path: String
+  pub write_service_uuid: String
+  pub write_char_uuid: String
+  pub cancel: AtomicBool
 
-struct BluezObjScan
-  adapter_path: String
-  devices: Array[BleDeviceInfo]
-  target_dev_path: String
-  target_name: String
-  target_rssi: Option[i16]
-  services_resolved: bool
-  write_char_path: String
-  notify_char_path: String
+pub struct BluezObjScan
+  pub adapter_path: String
+  pub devices: Array[BleDeviceInfo]
+  pub target_dev_path: String
+  pub target_name: String
+  pub target_rssi: Option[i16]
+  pub services_resolved: bool
+  pub write_char_path: String
+  pub notify_char_path: String
 
 pub struct ChairController
-  snapshot: Mutex[AppSnapshot]
-  snap_subs: Mutex[Array[Channel[AppSnapshot]]]
-  tel_subs: Mutex[Array[Channel[TelemetryEvent]]]
-  seq: AtomicUsize
-  active: Mutex[Option[ActiveConnection]]
-  write_lock: Mutex[()]
-  poll_boost: AtomicUsize
-  reconnect_target: Mutex[Option[String]]
-  connect_gate: Mutex[()]
-  connecting: AtomicBool
+  pub snapshot: Mutex[AppSnapshot]
+  pub snap_subs: Mutex[Array[Channel[AppSnapshot]]]
+  pub tel_subs: Mutex[Array[Channel[TelemetryEvent]]]
+  pub seq: AtomicUsize
+  pub active: Mutex[Option[ActiveConnection]]
+  pub write_lock: Mutex[()]
+  pub poll_boost: AtomicUsize
+  pub reconnect_target: Mutex[Option[String]]
+  pub connect_gate: Mutex[()]
+  pub connecting: AtomicBool
 
-def now_ms -> u64
+pub def now_ms -> u64
   pair = datetime.now_unix_secs_nanos
   if pair.length >= 2
     ms = (pair[0] * 1000) + (pair[1] / 1000000)
     return trunc_u64 ms
   trunc_u64 os_monotonic_ms
 
-def _now_ms_i64 -> i64
+pub def _now_ms_i64 -> i64
   pair = datetime.now_unix_secs_nanos
   if pair.length >= 2
     return (pair[0] * 1000) + (pair[1] / 1000000)
@@ -79,7 +79,7 @@ def _now_ms_i64 -> i64
 
 ## ── In-Process `libdbus-1.so.3` Private System Connection for BlueZ Notify ────
 
-def _dbus_get_private_system -> i64
+pub def _dbus_get_private_system -> i64
   unsafe
     h = ffi.dlopen "libdbus-1.so.3"
     if h == 0
@@ -102,7 +102,7 @@ def _dbus_get_private_system -> i64
       ffi.free ep
     conn
 
-def _dbus_close_private conn:i64 -> ()
+pub def _dbus_close_private conn:i64 -> ()
   if conn == 0
     return ()
   unsafe
@@ -116,7 +116,7 @@ def _dbus_close_private conn:i64 -> ()
     if fn_ur != 0
       _ = ffi.call1 fn_ur conn
 
-def _dbus_add_match conn:i64 rule:String -> bool
+pub def _dbus_add_match conn:i64 rule:String -> bool
   if conn == 0 or rule.is_empty
     return false
   unsafe
@@ -147,7 +147,7 @@ def _dbus_add_match conn:i64 rule:String -> bool
       ffi.free ep
     ok
 
-def _dbus_pop_signal_raw conn:i64 fn_rw:i64 fn_pop:i64 timeout_ms:i64 -> i64
+pub def _dbus_pop_signal_raw conn:i64 fn_rw:i64 fn_pop:i64 timeout_ms:i64 -> i64
   if conn == 0 or fn_rw == 0 or fn_pop == 0
     return -1
   unsafe
@@ -159,7 +159,7 @@ def _dbus_pop_signal_raw conn:i64 fn_rw:i64 fn_pop:i64 timeout_ms:i64 -> i64
       return -1
     0
 
-def _dbus_read_variant_string it:dbus.DbusIter -> String
+pub def _dbus_read_variant_string it:dbus.DbusIter -> String
   if (it.arg_type) != (dbus.TYPE_VARIANT)
     return it.read_any_as_string
   mut sub = it.recurse
@@ -167,7 +167,7 @@ def _dbus_read_variant_string it:dbus.DbusIter -> String
   sub.free
   res
 
-def _dbus_read_variant_bool it:dbus.DbusIter -> bool
+pub def _dbus_read_variant_bool it:dbus.DbusIter -> bool
   if (it.arg_type) != (dbus.TYPE_VARIANT)
     return it.read_bool
   mut sub = it.recurse
@@ -175,7 +175,7 @@ def _dbus_read_variant_bool it:dbus.DbusIter -> bool
   sub.free
   res
 
-def _dbus_read_variant_i16 it:dbus.DbusIter -> Option[i16]
+pub def _dbus_read_variant_i16 it:dbus.DbusIter -> Option[i16]
   if (it.arg_type) != (dbus.TYPE_VARIANT)
     return None
   mut sub = it.recurse
@@ -187,7 +187,7 @@ def _dbus_read_variant_i16 it:dbus.DbusIter -> Option[i16]
   sub.free
   out
 
-def _dbus_read_variant_string_array it:dbus.DbusIter -> Array[String]
+pub def _dbus_read_variant_string_array it:dbus.DbusIter -> Array[String]
   if (it.arg_type) != (dbus.TYPE_VARIANT)
     return []
   mut sub = it.recurse
@@ -195,7 +195,7 @@ def _dbus_read_variant_string_array it:dbus.DbusIter -> Array[String]
   sub.free
   arr
 
-def _dbus_read_variant_bytes it:dbus.DbusIter -> Array[u8]
+pub def _dbus_read_variant_bytes it:dbus.DbusIter -> Array[u8]
   if (it.arg_type) != (dbus.TYPE_VARIANT)
     return []
   mut sub = it.recurse
@@ -203,7 +203,7 @@ def _dbus_read_variant_bytes it:dbus.DbusIter -> Array[u8]
   sub.free
   bs
 
-def _dbus_check_mfg_rtmsg it:dbus.DbusIter -> bool
+pub def _dbus_check_mfg_rtmsg it:dbus.DbusIter -> bool
   if (it.arg_type) != (dbus.TYPE_VARIANT)
     return false
   mut sub = it.recurse
@@ -226,7 +226,7 @@ def _dbus_check_mfg_rtmsg it:dbus.DbusIter -> bool
   sub.free
   matched
 
-def _bluez_scan_managed target_upper:String -> Result[BluezObjScan, String]
+pub def _bluez_scan_managed target_upper:String -> Result[BluezObjScan, String]
   conn = dbus.connect (dbus.BUS_SYSTEM)
   if conn == 0
     return Err "No D-Bus system connection"
@@ -418,7 +418,7 @@ def _bluez_scan_managed target_upper:String -> Result[BluezObjScan, String]
     notify_char_path: notify_char_path
   })
 
-def _bluez_call_noarg path:String iface:String method:String timeout_ms:i64=5000 -> Result[(), String]
+pub def _bluez_call_noarg path:String iface:String method:String timeout_ms:i64=5000 -> Result[(), String]
   conn = dbus.connect (dbus.BUS_SYSTEM)
   if conn == 0
     return Err "No D-Bus system connection"
@@ -432,7 +432,7 @@ def _bluez_call_noarg path:String iface:String method:String timeout_ms:i64=5000
       Ok ()
     Err(e) -> Err e
 
-def _bluez_write_value char_path:String svc_uuid:String char_uuid:String pkt:Array[u8] -> Result[(), String]
+pub def _bluez_write_value char_path:String svc_uuid:String char_uuid:String pkt:Array[u8] -> Result[(), String]
   ## Double-check warranty safety guard at write boundary: NEVER write to 0xAE00 or unknown UUIDs.
   if (svc_uuid.to_ascii_lower != SERVICE_UUID.to_ascii_lower) or (svc_uuid.to_ascii_lower == FORBIDDEN_OTA_SERVICE_UUID.to_ascii_lower) or (char_uuid.to_ascii_lower != WRITE_CHAR_UUID.to_ascii_lower)
     return Err "Blocked BLE write to non-allowlisted characteristic"
@@ -458,7 +458,7 @@ def _bluez_write_value char_path:String svc_uuid:String char_uuid:String pkt:Arr
       Ok ()
     Err(e) -> Err "BLE write failed: $e"
 
-def _extract_properties_changed_value msg:dbus.DbusMessage -> Option[Array[u8]]
+pub def _extract_properties_changed_value msg:dbus.DbusMessage -> Option[Array[u8]]
   mut out: Option[Array[u8]] = None
   if let Some(root_it) = dbus.iter_init_read msg
     mut it = root_it
@@ -559,7 +559,7 @@ impl ChairController
     if pruned
       self.snap_subs.set alive
 
-  def next_seq self -> u8
+  pub def next_seq self -> u8
     v = self.seq.fetch_add 1
     mut b = v % 256
     if b == 0
@@ -670,7 +670,7 @@ impl ChairController
     else
       self.reconnect_target.set (Some trimmed)
 
-  def mark_link_lost self why:String -> ()
+  pub def mark_link_lost self why:String -> ()
     if let Some(conn) = self.active.get
       conn.cancel.store true
     mut changed = false
@@ -775,7 +775,7 @@ impl ChairController
     self.connecting.store false
     res
 
-  def _connect_locked self target_address:String -> Result[(), String]
+  pub def _connect_locked self target_address:String -> Result[(), String]
     target_upper = target_address.trim.to_ascii_upper
     self.reconnect_target.set (Some target_upper)
     self.drop_link
@@ -1038,7 +1038,7 @@ impl ChairController
     self.reconnect_target.set None
     self.drop_link
 
-  def drop_link self -> ()
+  pub def drop_link self -> ()
     if let Some(conn) = self.active.get
       conn.cancel.store true
       _ = _bluez_call_noarg conn.notify_char_path "org.bluez.GattCharacteristic1" "StopNotify" 1500

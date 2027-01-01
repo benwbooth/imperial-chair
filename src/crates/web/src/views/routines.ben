@@ -8,7 +8,7 @@ from imperial_protocol import (
   ULTRA_IMPERIAL_AUTO_PROGRAMS, auto_program_display_name, is_builtin_routine_id
 )
 
-def _tech_label t:MassageTechnique -> String
+pub def _tech_label t:MassageTechnique -> String
   match t
     MassageTechnique.Knead -> "Knead"
     MassageTechnique.Tap -> "Tap"
@@ -23,7 +23,7 @@ def _tech_label t:MassageTechnique -> String
     MassageTechnique.Tuina -> "Tuina"
     MassageTechnique.BoneRelax -> "Bone Relax"
 
-def _lower_tech_label lt:Option[LowerMechTechnique] -> String
+pub def _lower_tech_label lt:Option[LowerMechTechnique] -> String
   match lt
     Some(t) ->
       match t
@@ -33,19 +33,19 @@ def _lower_tech_label lt:Option[LowerMechTechnique] -> String
         LowerMechTechnique.Sync -> "Sync"
     None -> "Off"
 
-def _zone_label z:FocusZone -> String
+pub def _zone_label z:FocusZone -> String
   match z
     FocusZone.Whole -> "Whole Track"
     FocusZone.Partial -> "Partial Zone"
     FocusZone.Point -> "Point Focus"
 
-def _width_label w:MassageWidth -> String
+pub def _width_label w:MassageWidth -> String
   match w
     MassageWidth.Narrow -> "Narrow"
     MassageWidth.Medium -> "Medium"
     MassageWidth.Wide -> "Wide"
 
-def _build_viewer r:Routine -> ui.El
+pub def _build_viewer r:Routine -> ui.El
   is_b = is_builtin_routine_id r.id
   total = r.total_secs
   mut step_cards: Array[ui.El] = []
@@ -167,7 +167,7 @@ def _build_viewer r:Routine -> ui.El
     ui.Column spacing=12 anchors_fill="parent" children=body
   ]
 
-def _build_editor r:Routine is_new:bool focused_field:String -> ui.El
+pub def _build_editor r:Routine is_new:bool focused_field:String -> ui.El
   total_mins = ((r.total_secs as i64) + 59) / 60
   mut stage_cards: Array[ui.El] = []
   mut idx: i64 = 0

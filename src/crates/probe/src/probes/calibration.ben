@@ -14,7 +14,7 @@ from imperial_protocol import FocusZone
 from imperial_protocol import MassageTechnique
 from imperial_protocol import MechSelector
 
-def _ben_fmt_hex val:i64 width:i64 upper:bool -> String
+pub def _ben_fmt_hex val:i64 width:i64 upper:bool -> String
   digits = if upper == true then "0123456789ABCDEF" else "0123456789abcdef"
   if val == 0
     mut z = "0"

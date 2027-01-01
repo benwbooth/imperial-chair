@@ -25,7 +25,7 @@ from imperial_protocol import FocusZone
 from imperial_protocol import MechSelector
 from imperial_protocol import Routine
 
-def _ben_fmt_float val:f64 prec:i64 -> String
+pub def _ben_fmt_float val:f64 prec:i64 -> String
   mut neg = false
   mut v = val
   if v < 0.0
@@ -106,9 +106,9 @@ pub enum Start
 @derive(Debug, Default)
 pub struct Ending
   ## Actuators the probe drives: each gets its STOP key first.
-  stop_axes: Array[ActuatorAxis]
+  pub stop_axes: Array[ActuatorAxis]
   ## A temporary routine the probe runs: stopped, and deleted at the end.
-  routine_id: Option[String]
+  pub routine_id: Option[String]
 
 impl Ending
   pub def default -> Ending
@@ -121,9 +121,9 @@ impl Ending
 @derive(Debug)
 pub struct Files
   ## The folder the marks and a copy of the recording are written to.
-  probes: Path
+  pub probes: Path
   ## Where the server saves its recordings.
-  captures: Path
+  pub captures: Path
 
 impl Files
   ## Under the server's data folder.
@@ -132,8 +132,8 @@ impl Files
 
 
 pub struct Session
-  c: SimChair
-  marks: Option[Path]
+  pub c: SimChair
+  pub marks: Option[Path]
 
 impl Session
   pub def status inout self -> Res[ChairStatus]
@@ -282,7 +282,7 @@ impl Session
 
 ## The keys the first probes used for the upper mech (reverse knead and knead & rub were
 ## only measured later, by name).
-def upper_key code:u8 -> Option[MassageTechnique]
+pub def upper_key code:u8 -> Option[MassageTechnique]
   match code
     1 ->
       upper_technique code
@@ -397,26 +397,26 @@ pub def run_probe inout c:SimChair name:String files:Option[Files] start:Start e
   result
 
 pub struct SimChair
-  t: f64
-  snap: AppSnapshot
+  pub t: f64
+  pub snap: AppSnapshot
   ## Every action, as `"<seconds> <json>"`.
-  acts: Array[String]
+  pub acts: Array[String]
   ## Only the keys sent to the chair, as their wire JSON.
-  keys: Array[String]
-  logs: Array[String]
+  pub keys: Array[String]
+  pub logs: Array[String]
   ## Seconds a body scan takes (0: a built-in runs at once).
-  scan_s: f64
-  scan_until: Option[f64]
+  pub scan_s: f64
+  pub scan_until: Option[f64]
   ## Units per second each latched actuator moves, by axis: backrest, legrest.
-  latched: Array[i32]
-  pose: Array[f64]
+  pub latched: Array[i32]
+  pub pose: Array[f64]
   ## Routines saved on the "server", and the one running with its start time. The
   ## simulated sequencer steps through the stages on time and drives the recline to
   ## each stage's pose.
-  saved: Array[Routine]
-  running: Option[(Routine, f64)]
-  pinch_at: Option[f64]
-  outside_at: Option[f64]
+  pub saved: Array[Routine]
+  pub running: Option[(Routine, f64)]
+  pub pinch_at: Option[f64]
+  pub outside_at: Option[f64]
 
 impl SimChair
   ## The routines still saved on the "server".
@@ -440,7 +440,7 @@ impl SimChair
     snap.status.shoulder_adjust_countdown = 10
     SimChair { t: 0.0, snap: snap, acts: [], keys: [], logs: [], scan_s: 0.0, scan_until: None, latched: [0, 0], pose: [0.0, 0.0], saved: [], running: None, pinch_at: None, outside_at: None }
 
-  def key inout self command:ChairCommand -> ()
+  pub def key inout self command:ChairCommand -> ()
     assert (not self.snap.read_only)
     self.keys.push (command.to_json)
     match command
@@ -488,7 +488,7 @@ impl SimChair
           _ -> -10
         self.latched[i] = match_val
       _ -> ()
-  def advance inout self secs:f64 -> ()
+  pub def advance inout self secs:f64 -> ()
     self.t += secs
     mut target: Option[Array[f64]] = None
     if let Some((mut routine, mut t0)) = self.running
@@ -614,12 +614,12 @@ impl Chair for SimChair
   def log inout self msg:String -> ()
     self.logs.push msg
 
-def session inout c:SimChair -> Session
+pub def session inout c:SimChair -> Session
   c.snap.read_only = false
   Session { c: c, marks: None }
 
 @test
-def test_ensure_presses_the_key_of_the_running_technique_to_switch_it_off -> ()
+pub def test_ensure_presses_the_key_of_the_running_technique_to_switch_it_off -> ()
   mut c = SimChair.new
   mut s = session c
   (s.cmd (ChairCommand.Power { on: true })).unwrap
@@ -635,7 +635,7 @@ test "ensure_presses_the_key_of_the_running_technique_to_switch_it_off"
   test_ensure_presses_the_key_of_the_running_technique_to_switch_it_off
 
 @test
-def test_ensure_gives_up_after_three_tries -> ()
+pub def test_ensure_gives_up_after_three_tries -> ()
   mut c = SimChair.new
   mut s = session c
   (s.cmd (ChairCommand.Power { on: true })).unwrap
@@ -647,7 +647,7 @@ test "ensure_gives_up_after_three_tries"
   test_ensure_gives_up_after_three_tries
 
 @test
-def test_a_hold_ends_at_once_with_hands_off_when_a_pinch_sensor_triggers -> ()
+pub def test_a_hold_ends_at_once_with_hands_off_when_a_pinch_sensor_triggers -> ()
   mut c = SimChair.new
   c.pinch_at = Some 5.0
   mut s = session c
@@ -659,7 +659,7 @@ test "a_hold_ends_at_once_with_hands_off_when_a_pinch_sensor_triggers"
   test_a_hold_ends_at_once_with_hands_off_when_a_pinch_sensor_triggers
 
 @test
-def test_a_probe_starts_recording_and_tidies_up_in_order -> ()
+pub def test_a_probe_starts_recording_and_tidies_up_in_order -> ()
   mut c = SimChair.new
   mut ending = Ending { stop_axes: [ActuatorAxis.LegExtension], routine_id: Some "zz" }
   mut r = run_probe c "x-probe" None Start.Fresh ending fn (s)
@@ -678,7 +678,7 @@ test "a_probe_starts_recording_and_tidies_up_in_order"
   test_a_probe_starts_recording_and_tidies_up_in_order
 
 @test
-def test_a_probe_refuses_a_chair_that_is_on_or_busy_and_sends_nothing -> ()
+pub def test_a_probe_refuses_a_chair_that_is_on_or_busy_and_sends_nothing -> ()
   mut c = SimChair.new
   c.snap.status.powered_on = true
   mut r = run_probe c "x" None Start.Fresh Ending.default_val (fn (_) = Ok ())
@@ -734,7 +734,7 @@ test "a_probe_refuses_a_chair_that_is_on_or_busy_and_sends_nothing"
   test_a_probe_refuses_a_chair_that_is_on_or_busy_and_sends_nothing
 
 @test
-def test_after_a_pinch_every_actuator_is_stopped_but_the_chair_is_not_switched_off -> ()
+pub def test_after_a_pinch_every_actuator_is_stopped_but_the_chair_is_not_switched_off -> ()
   mut c = SimChair.new
   c.pinch_at = Some 4.0
   mut r = run_probe c "x" None Start.Fresh Ending.default_val fn (s)
@@ -762,7 +762,7 @@ test "after_a_pinch_every_actuator_is_stopped_but_the_chair_is_not_switched_off"
   test_after_a_pinch_every_actuator_is_stopped_but_the_chair_is_not_switched_off
 
 @test
-def test_a_stop_from_outside_still_switches_the_chair_off -> ()
+pub def test_a_stop_from_outside_still_switches_the_chair_off -> ()
   mut c = SimChair.new
   c.outside_at = Some 3.0
   mut r = run_probe c "x" None Start.Fresh Ending.default_val fn (s)
@@ -776,7 +776,7 @@ test "a_stop_from_outside_still_switches_the_chair_off"
   test_a_stop_from_outside_still_switches_the_chair_off
 
 @test
-def test_marks_and_a_copy_of_the_recording_land_next_to_each_other -> ()
+pub def test_marks_and_a_copy_of_the_recording_land_next_to_each_other -> ()
   mut dir = env.temp_dir.join "imperial-probe-session-${process.id}"
   _ = fs.remove_dir_all (dir.display)
   mut files = Files.under dir

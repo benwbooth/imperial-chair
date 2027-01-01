@@ -6,7 +6,7 @@ from recordings import most_common
 from recordings import round_half_even
 from recordings import Row
 
-def _ben_fmt_float val:f64 prec:i64 -> String
+pub def _ben_fmt_float val:f64 prec:i64 -> String
   mut neg = false
   mut v = val
   if v < 0.0
@@ -31,7 +31,7 @@ def _ben_fmt_float val:f64 prec:i64 -> String
   while fs.length < prec
     fs = "0$fs"
   "$sgn$w_out.$fs"
-def _ben_fmt_pad s:String width:i64 fill:String align:i64 -> String
+pub def _ben_fmt_pad s:String width:i64 fill:String align:i64 -> String
   if s.length >= width
     return s
   ch = if fill.is_empty == true then " " else fill[0:1]
@@ -63,7 +63,7 @@ def _ben_fmt_pad s:String width:i64 fill:String align:i64 -> String
     rp += ch
     ri += 1
   lp + s + rp
-def _ben_utf8_chars s:String -> Array[String]
+pub def _ben_utf8_chars s:String -> Array[String]
   mut out: Array[String] = []
   n = s.length
   mut i: i64 = 0
@@ -83,11 +83,11 @@ def _ben_utf8_chars s:String -> Array[String]
     i = end
   out
 ## Bits 7, 6, 5 of byte 72 (the lower mech's state flags, active-low): `_` where low.
-def lower_bits b:Array[u8] -> String
+pub def lower_bits b:Array[u8] -> String
   ([7, 6, 5].map (fn (i) = if (((b[72] >> i) & 1) == 0) == true then "_" else "1"))
 
 ## Signed change of a kneading angle (0..=80 per turn), shortest way round.
-def sdelta a:u8 b:u8 -> i32
+pub def sdelta a:u8 b:u8 -> i32
   mut d = ((((trunc_i32 b) - (trunc_i32 a)) % 81) + 81) % 81
   if d <= 40
     d
@@ -95,11 +95,11 @@ def sdelta a:u8 b:u8 -> i32
     d - 81
 
 ## Frames in massage with the scan behind them.
-def running rows:Array[Row] -> Array[Row]
+pub def running rows:Array[Row] -> Array[Row]
   rows.filter (fn (r:Row) = (((r.b[24] & 0x0F) == 3) and ((r.b[27] & 7) == 0)) and (r.b[6] == 0))
 
 ## The recordings in load order, each with its rows.
-def by_source rows:Array[Row] -> Array[(String, Array[Row])]
+pub def by_source rows:Array[Row] -> Array[(String, Array[Row])]
   mut by: Array[(String, Array[Row])] = []
   for r in rows
     match by.last_mut
@@ -109,9 +109,9 @@ def by_source rows:Array[Row] -> Array[(String, Array[Row])]
 
 ## Seconds each way, as two totals in milliseconds.
 @derive(Default)
-struct Turned
-  plus: u64
-  minus: u64
+pub struct Turned
+  pub plus: u64
+  pub minus: u64
 
 impl Turned
   pub def default -> Turned
@@ -121,17 +121,17 @@ impl Turned
   pub def default_val -> Turned = Turned.default
 
 impl Turned
-  def add inout self delta:i32 dt:u64 -> ()
+  pub def add inout self delta:i32 dt:u64 -> ()
     if delta > 0
       self.plus += dt
     else
       self.minus += dt
 
-  def any self -> bool
+  pub def any self -> bool
     (self.plus + self.minus) > 0
 
 
-def median x_in:Array[f64] -> f64
+pub def median x_in:Array[f64] -> f64
   mut x = x_in
   if x.is_empty
     return 0.0
@@ -205,7 +205,7 @@ pub def manual rows:Array[Row] -> String
   out
 
 ## The four sections about the built-in programs.
-def _abs_diff_u8 a:u8 b:u8 -> u8
+pub def _abs_diff_u8 a:u8 b:u8 -> u8
   if a >= b
     return a - b
   b - a
@@ -344,7 +344,7 @@ pub def builtins rows:Array[Row] -> String
   out
 
 @test
-def test_angle_changes_take_the_shortest_way_round -> ()
+pub def test_angle_changes_take_the_shortest_way_round -> ()
   assert_eq (sdelta 10 15) 5
   assert_eq (sdelta 15 10) -5
   assert_eq (sdelta 78 2) 5
@@ -356,7 +356,7 @@ test "angle_changes_take_the_shortest_way_round"
   test_angle_changes_take_the_shortest_way_round
 
 @test
-def test_the_lower_flags_read_low_as_an_underscore -> ()
+pub def test_the_lower_flags_read_low_as_an_underscore -> ()
   mut b = [0; 128]
   b[72] = 0b10100000
   assert_eq (lower_bits b) "1_1"
@@ -367,7 +367,7 @@ test "the_lower_flags_read_low_as_an_underscore"
   test_the_lower_flags_read_low_as_an_underscore
 
 @test
-def test_a_manual_step_reports_which_way_each_motor_turned_and_how_fast -> ()
+pub def test_a_manual_step_reports_which_way_each_motor_turned_and_how_fast -> ()
   mut rows: Array[Row] = (0..40).map fn (i)
     mut b = [0; 128]
     b[16] = 254

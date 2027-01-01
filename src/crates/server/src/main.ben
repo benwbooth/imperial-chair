@@ -22,29 +22,29 @@ from log import Debug, TraceField, TraceEvent, TraceContext, TraceMetadata, Trac
 from net import IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UnixStream, UnixListener, TcpStream, TcpListener
 
 @derive(Debug)
-struct Args
+pub struct Args
   ## Interface address to bind (0.0.0.0 allows phones on your LAN to connect).
-  bind: String
+  pub bind: String
   ## HTTP / WebSocket port.
-  port: u16
+  pub port: u16
   ## Optional BLE MAC address to auto-connect on startup (e.g. 5C:F8:38:42:A0:7D).
-  mac: Option[String]
+  pub mac: Option[String]
   ## Start in Read-Only Safety Mode (only polls telemetry; blocks all state-changing commands until unlocked in UI).
-  read_only: bool
+  pub read_only: bool
   ## Allow write commands immediately on startup (sets read_only = false).
-  control: bool
+  pub control: bool
   ## Run with an offline chair simulator instead of Bluetooth LE.
-  demo: bool
+  pub demo: bool
   ## Directory containing the compiled Leptos WASM web app.
-  static_dir: Path
+  pub static_dir: Path
   ## Directory where custom routines.json is persisted.
-  data_dir: Option[Path]
+  pub data_dir: Option[Path]
   ## Login username for the web UI and API.
-  username: String
+  pub username: String
   ## Login password for the web UI and API (defaults to "admin").
-  password: String
+  pub password: String
   ## Disable login authentication entirely (not recommended on shared networks).
-  no_auth: bool
+  pub no_auth: bool
 
 def main -> ()
   (log.fmt.with_env_filter ((log.EnvFilter.try_from_default_env) ?? "imperial_server=info,tower_http=info")).init

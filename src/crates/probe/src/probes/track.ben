@@ -15,11 +15,11 @@ from imperial_protocol import MechSelector
 @derive(Debug, Default)
 pub struct Options
   ## Leave out part A.
-  skip_actuators: bool
+  pub skip_actuators: bool
   ## Step the settings instead of the track steps.
-  settings: bool
+  pub settings: bool
   ## The session already running on the chair is used; nothing is powered on.
-  attach: bool
+  pub attach: bool
 
 impl Options
   pub def default -> Options
@@ -29,11 +29,11 @@ impl Options
       attach: false
   pub def default_val -> Options = Options.default
 
-def zone mech:MechSelector zone:FocusZone -> ChairCommand
+pub def zone mech:MechSelector zone:FocusZone -> ChairCommand
   ChairCommand.FocusZone { mech: mech, zone: zone }
 
 ## Upper mech on Point: step each setting so its status byte shows up.
-def settings_steps inout s:Session -> Res[()]
+pub def settings_steps inout s:Session -> Res[()]
   (s.ensure Mech.Lower 0)?
   (s.ensure Mech.Upper 1)?
   (s.cmd (zone MechSelector.Upper FocusZone.Point))?

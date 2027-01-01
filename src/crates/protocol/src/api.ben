@@ -11,11 +11,11 @@ from status import ChairStatus
 
 @derive(Debug, Eq, Json, FromJson)
 pub struct BleDeviceInfo
-  id: String
-  name: String
-  address: String
-  rssi: Option[i16]
-  is_rtmsg: bool
+  pub id: String
+  pub name: String
+  pub address: String
+  pub rssi: Option[i16]
+  pub is_rtmsg: bool
 
 @derive(Debug, Eq, Json, FromJson)
 @serde(rename_all = "snake_case")
@@ -34,25 +34,25 @@ impl BleConnectionState
 
 @derive(Debug, Eq, Json, FromJson)
 pub struct RawPacketEntry
-  timestamp_ms: u64
-  direction: String
-  summary: String
-  hex: String
+  pub timestamp_ms: u64
+  pub direction: String
+  pub summary: String
+  pub hex: String
 
 @derive(Debug, Eq, Json, FromJson)
 pub struct BleLinkQuality
   ## Last measured Bluetooth RSSI in dBm (e.g. -62 dBm).
-  rssi_dbm: Option[i16]
+  pub rssi_dbm: Option[i16]
   ## Latest round-trip latency (ms) from status poll TX to CRC-verified RX frame.
-  rtt_ms: Option[u32]
+  pub rtt_ms: Option[u32]
   ## Percentage (0..=100) of recent status polls answered with a valid CRC frame.
-  packet_success_pct: u8
+  pub packet_success_pct: u8
   ## Signal / link strength bars (0 = offline, 1 = weak, 2 = fair, 3 = good, 4 = excellent).
-  bars: u8
+  pub bars: u8
   ## Human-readable quality label ("Excellent", "Good", "Fair", "Weak", "Offline").
-  label: String
+  pub label: String
   ## Total valid status frames received in current connection.
-  rx_frames: u64
+  pub rx_frames: u64
 
 impl BleLinkQuality
   pub def default -> BleLinkQuality
@@ -104,26 +104,26 @@ impl BleLinkQuality
 
 @derive(Debug, Default, Eq, Json, FromJson)
 pub struct AppSnapshot
-  connection: BleConnectionState
-  demo_mode: bool
-  read_only: bool
-  connected_device_name: Option[String]
-  connected_address: Option[String]
-  link_quality: BleLinkQuality
-  last_error: Option[String]
-  hardware_info: Option[ChairHardwareInfo]
-  board_versions: Array[BoardVersion]
+  pub connection: BleConnectionState
+  pub demo_mode: bool
+  pub read_only: bool
+  pub connected_device_name: Option[String]
+  pub connected_address: Option[String]
+  pub link_quality: BleLinkQuality
+  pub last_error: Option[String]
+  pub hardware_info: Option[ChairHardwareInfo]
+  pub board_versions: Array[BoardVersion]
   ## Each board's own firmware description (version, board type, flash layout), filled in
   ## by [`ClientAction::QueryBoardFirmware`].
   @serde(default)
-  board_firmware: Array[BoardFirmwareInfo]
-  status: ChairStatus
-  discovered_devices: Array[BleDeviceInfo]
-  routines: Array[Routine]
-  routine_run: RoutineRunState
-  capture_run: CaptureRunState
-  captures: Array[CaptureSummary]
-  recent_packets: Array[RawPacketEntry]
+  pub board_firmware: Array[BoardFirmwareInfo]
+  pub status: ChairStatus
+  pub discovered_devices: Array[BleDeviceInfo]
+  pub routines: Array[Routine]
+  pub routine_run: RoutineRunState
+  pub capture_run: CaptureRunState
+  pub captures: Array[CaptureSummary]
+  pub recent_packets: Array[RawPacketEntry]
 
 impl AppSnapshot
   pub def default -> AppSnapshot

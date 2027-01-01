@@ -9,7 +9,7 @@ from imperial_protocol import ActuatorDirection
 from imperial_protocol import ChairCommand
 from imperial_protocol import MassageTechnique
 
-def _ben_fmt_float val:f64 prec:i64 -> String
+pub def _ben_fmt_float val:f64 prec:i64 -> String
   mut neg = false
   mut v = val
   if v < 0.0
@@ -34,53 +34,53 @@ def _ben_fmt_float val:f64 prec:i64 -> String
   while fs.length < prec
     fs = "0$fs"
   "$sgn$w_out.$fs"
-const BACK: ActuatorAxis = ActuatorAxis.Backrest
-const LEGS: ActuatorAxis = ActuatorAxis.Footrest
+pub const BACK: ActuatorAxis = ActuatorAxis.Backrest
+pub const LEGS: ActuatorAxis = ActuatorAxis.Footrest
 ## Backrest: 0x2E11 reclines, 0x2E10 brings it upright.
-const RECLINE: ActuatorDirection = ActuatorDirection.DownOrRetract
-const UPRIGHT: ActuatorDirection = ActuatorDirection.UpOrExtend
+pub const RECLINE: ActuatorDirection = ActuatorDirection.DownOrRetract
+pub const UPRIGHT: ActuatorDirection = ActuatorDirection.UpOrExtend
 ## Legrest: 0x2E20 raises, 0x2E21 lowers.
-const RAISE: ActuatorDirection = ActuatorDirection.UpOrExtend
-const LOWER: ActuatorDirection = ActuatorDirection.DownOrRetract
+pub const RAISE: ActuatorDirection = ActuatorDirection.UpOrExtend
+pub const LOWER: ActuatorDirection = ActuatorDirection.DownOrRetract
 ## Where the recline is and what its motors are doing.
 @derive(Debug, Eq)
 pub struct Pose
-  back: u8
-  legs: u8
-  back_dir: u8
-  legs_dir: u8
-  lead_in: bool
+  pub back: u8
+  pub legs: u8
+  pub back_dir: u8
+  pub legs_dir: u8
+  pub lead_in: bool
 
-def pose inout s:Session -> Res[Pose]
+pub def pose inout s:Session -> Res[Pose]
   mut st = s.status?
   if st.pinch.any_triggered
     return hands_off "a pinch sensor triggered"
   mut m = st.mechs
   Ok (Pose { back: m.backrest, legs: m.legrest, back_dir: m.backrest_dir, legs_dir: m.legrest_dir, lead_in: m.recline_lead_in })
 
-def key inout s:Session axis:ActuatorAxis direction:ActuatorDirection -> Res[()]
+pub def key inout s:Session axis:ActuatorAxis direction:ActuatorDirection -> Res[()]
   s.cmd_gap (ChairCommand.Actuator { axis: axis, direction: direction }) 0.15
 
-def stop_all inout s:Session -> Res[()]
+pub def stop_all inout s:Session -> Res[()]
   (key s BACK ActuatorDirection.Stop)?
   key s LEGS ActuatorDirection.Stop
 
 ## How a key press is watched.
-struct Watch
-  max_s: f64
+pub struct Watch
+  pub max_s: f64
   ## Stop watching once the pose (backrest, legrest) satisfies this.
-  done: fn (u8, u8) -> bool
+  pub done: fn (u8, u8) -> bool
   ## Stop watching once nothing has changed for this long.
-  quiet_s: f64
-  send_stop: bool
+  pub quiet_s: f64
+  pub send_stop: bool
 
 impl Watch
-  def secs max_s:f64 -> Watch
+  pub def secs max_s:f64 -> Watch
     Watch { max_s: max_s, done: fn (_, _) = false, quiet_s: 8.0, send_stop: true }
 
 
 ## Press `keys`, watch until done, quiet or out of time, and say where the chair went.
-def press inout s:Session label:String keys:Array[(ActuatorAxis, ActuatorDirection)] watch:Watch -> Res[(Pose, Pose)]
+pub def press inout s:Session label:String keys:Array[(ActuatorAxis, ActuatorDirection)] watch:Watch -> Res[(Pose, Pose)]
   (s.mark "$label start")?
   mut start = (pose s)?
   for (mut axis, mut direction) in keys
@@ -115,7 +115,7 @@ def press inout s:Session label:String keys:Array[(ActuatorAxis, ActuatorDirecti
   Ok (start, r_end)
 
 ## The keys one at a time and in pairs; `short` keeps every move to a few seconds.
-def key_tests inout s:Session p:String short:bool -> Res[()]
+pub def key_tests inout s:Session p:String short:bool -> Res[()]
   if (short and true)
     (press s "${p}1 backrest upright key 5 s" [(BACK, UPRIGHT)] (Watch.secs 5.0))?
     (press s "${p}2 backrest recline key 5 s" [(BACK, RECLINE)] (Watch.secs 5.0))?
@@ -167,7 +167,7 @@ pub def keys inout s:Session skip_session:bool -> Res[()]
   Ok ()
 
 ## Print the pose twice a second for `secs`.
-def watch inout s:Session label:String secs:f64 -> Res[()]
+pub def watch inout s:Session label:String secs:f64 -> Res[()]
   mut t0 = s.now
   while (s.now - t0) < secs
     mut p = (pose s)?
@@ -175,7 +175,7 @@ def watch inout s:Session label:String secs:f64 -> Res[()]
     (s.sleep 0.5)?
   Ok ()
 
-def settle inout s:Session label:String -> Res[()]
+pub def settle inout s:Session label:String -> Res[()]
   (stop_all s)?
   (s.sleep 1.5)?
   mut p = (pose s)?

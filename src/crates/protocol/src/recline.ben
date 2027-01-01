@@ -6,7 +6,7 @@ from commands import ActuatorDirection
 from commands import ChairCommand
 from status import ChairStatus
 
-def _ben_fmt_hex val:i64 width:i64 upper:bool -> String
+pub def _ben_fmt_hex val:i64 width:i64 upper:bool -> String
   digits = if upper == true then "0123456789ABCDEF" else "0123456789abcdef"
   if val == 0
     mut z = "0"
@@ -28,8 +28,8 @@ def _ben_fmt_hex val:i64 width:i64 upper:bool -> String
 ## to 200 (flat / legs raised).
 @derive(Debug, Eq, Json, FromJson)
 pub struct ReclinePose
-  backrest: u8
-  legrest: u8
+  pub backrest: u8
+  pub legrest: u8
 
 impl ReclinePose
   pub def MAX -> u8 = 200
@@ -56,7 +56,7 @@ impl ReclinePose
       trunc_u8 (((trunc_u16 (if (p < min_val_3) == true then p else min_val_3)) * (trunc_u16 ReclinePose.MAX)) / 100)
     ReclinePose.new arg_val arg_val_2
 
-  def to_pct raw:u8 -> u8
+  pub def to_pct raw:u8 -> u8
     min_val = ReclinePose.MAX
     trunc_u8 ((((trunc_u16 (if (raw < min_val) == true then raw else min_val)) * 100) + ((trunc_u16 ReclinePose.MAX) / 2)) / (trunc_u16 ReclinePose.MAX))
 
@@ -65,38 +65,38 @@ impl ReclinePose
 ## resting positions scatter by about 3.
 pub const RECLINE_TOLERANCE: i16 = 5
 ## After a stop the actuator coasts; nothing is judged until it has come to rest.
-const SETTLE_MS: u64 = 800
+pub const SETTLE_MS: u64 = 800
 ## Moves per target before an actuator is left alone (one move plus corrections).
-const MAX_ATTEMPTS: u8 = 3
+pub const MAX_ATTEMPTS: u8 = 3
 @derive(Debug, Eq)
-enum Dir
+pub enum Dir
   Increase
   Decrease
 
 ## One actuator being brought to its target.
 @derive(Debug)
-struct Axis
-  axis: ActuatorAxis
+pub struct Axis
+  pub axis: ActuatorAxis
   ## Stop this many units early: the distance covered between deciding and stopping.
-  lead: i16
+  pub lead: i16
   ## Give up when nothing has moved for this long while the key is held.
-  stall_ms: u64
+  pub stall_ms: u64
   ## Longest a key is ever held for one move.
-  max_ms: u64
-  target: Option[u8]
-  held: Option[Dir]
-  started_ms: u64
-  last_progress_ms: u64
-  last_pos: u8
-  released_ms: Option[u64]
-  attempts: u8
-  settled: bool
+  pub max_ms: u64
+  pub target: Option[u8]
+  pub held: Option[Dir]
+  pub started_ms: u64
+  pub last_progress_ms: u64
+  pub last_pos: u8
+  pub released_ms: Option[u64]
+  pub attempts: u8
+  pub settled: bool
 
 impl Axis
-  def new axis:ActuatorAxis lead:i16 stall_ms:u64 max_ms:u64 -> Axis
+  pub def new axis:ActuatorAxis lead:i16 stall_ms:u64 max_ms:u64 -> Axis
     Axis { axis: axis, lead: lead, stall_ms: stall_ms, max_ms: max_ms, target: None, held: None, started_ms: 0, last_progress_ms: 0, last_pos: 0, released_ms: None, attempts: 0, settled: false }
 
-  def key self dir:Dir -> ChairCommand
+  pub def key self dir:Dir -> ChairCommand
     mut direction = match (self.axis, dir)
       (ActuatorAxis.Backrest, Dir.Increase) -> ActuatorDirection.DownOrRetract
       (ActuatorAxis.Backrest, Dir.Decrease) | (_, Dir.Increase) -> ActuatorDirection.UpOrExtend
@@ -104,27 +104,27 @@ impl Axis
       _ -> panic "non-exhaustive match"
     ChairCommand.Actuator self.axis direction
 
-  def stop_cmd self -> ChairCommand
+  pub def stop_cmd self -> ChairCommand
     ChairCommand.Actuator self.axis ActuatorDirection.Stop
 
-  def set_target inout self target:Option[u8] -> ()
+  pub def set_target inout self target:Option[u8] -> ()
     if self.target != target
       self.target = target
       self.retry
 
-  def retry inout self -> ()
+  pub def retry inout self -> ()
     self.attempts = 0
     self.settled = false
 
   ## What this actuator is doing right now, as the key that says so.
-  def current_cmd self -> ChairCommand
+  pub def current_cmd self -> ChairCommand
     match self.held
       Some(mut dir) ->
         self.key dir
       None ->
         self.stop_cmd
 
-  def release inout self t_ms:u64 -> Option[ChairCommand]
+  pub def release inout self t_ms:u64 -> Option[ChairCommand]
     if self.held.is_some
       self.held = None
       self.released_ms = Some t_ms
@@ -132,12 +132,12 @@ impl Axis
     None
 
   ## Done with the current target: in place, given up on, or there is none.
-  def finished self -> bool
+  pub def finished self -> bool
     (self.target.is_none or self.settled) or (self.held.is_none and (self.attempts >= MAX_ATTEMPTS))
 
   ## `activity`: something else shows the chair is still acting on the held key (the
   ## backrest's lead-in), so the lack of movement on this actuator is not a stall yet.
-  def update inout self t_ms:u64 pos:u8 activity:bool may_start:bool -> Option[ChairCommand]
+  pub def update inout self t_ms:u64 pos:u8 activity:bool may_start:bool -> Option[ChairCommand]
     let Some(mut target) = self.target else
       return self.release t_ms
     mut err = (trunc_i16 target) - (trunc_i16 pos)
@@ -179,8 +179,8 @@ impl Axis
 ## whole routine: a stage with the same pose as the one before costs nothing.
 @derive(Debug)
 pub struct ReclineSteering
-  back: Axis
-  legs: Axis
+  pub back: Axis
+  pub legs: Axis
 
 impl ReclineSteering
   pub def default -> ReclineSteering
@@ -264,24 +264,24 @@ impl ReclineSteering
 
 
 ## A chair that answers the actuator keys the way the probes of 2026-12-01 show.
-struct Sim
-  back: f32
-  legs: f32
-  back_key: i8
+pub struct Sim
+  pub back: f32
+  pub legs: f32
+  pub back_key: i8
   ## What the legrest follows: its own last key, or the backrest key carrying it.
-  legs_own: Option[i8]
+  pub legs_own: Option[i8]
   ## Seconds of lead-in left before the backrest starts on its first recline.
-  lead_in: f32
+  pub lead_in: f32
   ## A backrest that cannot pass this position (the key's own limit, or an obstacle).
-  back_limit: f32
-  log: Array[u16]
-  legs_seen: (f32, f32)
+  pub back_limit: f32
+  pub log: Array[u16]
+  pub legs_seen: (f32, f32)
 
 impl Sim
-  def new back:f32 legs:f32 -> Sim
+  pub def new back:f32 legs:f32 -> Sim
     Sim { back: back, legs: legs, back_key: 0, legs_own: Some 0, lead_in: 0.0, back_limit: 200.0, log: [], legs_seen: (legs, legs) }
 
-  def apply inout self cmd:ChairCommand -> ()
+  pub def apply inout self cmd:ChairCommand -> ()
     mut code = cmd.to_key_code.unwrap
     self.log.push code
     match code
@@ -303,7 +303,7 @@ impl Sim
         mut other = code
         panic "unexpected key ${_ben_fmt_hex (other as i64) 4 false}"
 
-  def step inout self dt:f32 -> ChairStatus
+  pub def step inout self dt:f32 -> ChairStatus
     mut legs_dir = self.legs_own ?? self.back_key
     mut back_dir = self.back_key
     mut lead_in = false
@@ -350,7 +350,7 @@ impl Sim
     (ChairStatus.decode_standard_payload d).unwrap
 
   ## Run until the steering goes quiet (or `max_s` passes); returns seconds taken.
-  def run inout self inout steer:ReclineSteering t0_ms:u64 max_s:f32 -> f32
+  pub def run inout self inout steer:ReclineSteering t0_ms:u64 max_s:f32 -> f32
     mut dt = 0.16
     mut t = 0.0
     while t < max_s
@@ -362,15 +362,15 @@ impl Sim
         break
     t
 
-  def at_rest self -> bool
+  pub def at_rest self -> bool
     (self.back_key == 0) and (self.legs_own == (Some 0))
 
 
-def near a:f32 b:u8 -> bool
+pub def near a:f32 b:u8 -> bool
   (math_fabs (a - ((trunc_i64 b) as f32))) <= (((trunc_i64 RECLINE_TOLERANCE) as f32) + 0.5)
 
 @test
-def test_both_actuators_travel_together_to_the_pose -> ()
+pub def test_both_actuators_travel_together_to_the_pose -> ()
   mut sim = Sim.new 70.0 200.0
   mut steer = ReclineSteering.new
   assert (steer.set_target 0 (Some (ReclinePose.new 200 5))).is_empty
@@ -385,7 +385,7 @@ test "both_actuators_travel_together_to_the_pose"
   test_both_actuators_travel_together_to_the_pose
 
 @test
-def test_a_pose_already_held_sends_nothing -> ()
+pub def test_a_pose_already_held_sends_nothing -> ()
   mut sim = Sim.new 71.0 198.0
   mut steer = ReclineSteering.new
   steer.set_target 0 (Some (ReclinePose.new 69 200))
@@ -398,7 +398,7 @@ test "a_pose_already_held_sends_nothing"
   test_a_pose_already_held_sends_nothing
 
 @test
-def test_legrest_stays_put_while_only_the_backrest_moves -> ()
+pub def test_legrest_stays_put_while_only_the_backrest_moves -> ()
   mut sim = Sim.new 130.0 97.0
   mut steer = ReclineSteering.new
   steer.set_target 0 (Some (ReclinePose.new 179 97))
@@ -412,7 +412,7 @@ test "legrest_stays_put_while_only_the_backrest_moves"
   test_legrest_stays_put_while_only_the_backrest_moves
 
 @test
-def test_the_lead_in_is_waited_out_and_the_legrest_is_not_carried_past_its_target -> ()
+pub def test_the_lead_in_is_waited_out_and_the_legrest_is_not_carried_past_its_target -> ()
   mut sim = Sim.new 0.0 0.0
   sim.lead_in = 24.0
   mut steer = ReclineSteering.new
@@ -427,7 +427,7 @@ test "the_lead_in_is_waited_out_and_the_legrest_is_not_carried_past_its_target"
   test_the_lead_in_is_waited_out_and_the_legrest_is_not_carried_past_its_target
 
 @test
-def test_a_backrest_that_stops_short_is_released_and_left_alone -> ()
+pub def test_a_backrest_that_stops_short_is_released_and_left_alone -> ()
   mut sim = Sim.new 70.0 200.0
   sim.back_limit = 130.0
   mut steer = ReclineSteering.new
@@ -444,7 +444,7 @@ test "a_backrest_that_stops_short_is_released_and_left_alone"
   test_a_backrest_that_stops_short_is_released_and_left_alone
 
 @test
-def test_pause_pinch_and_clearing_the_target_release_the_keys -> ()
+pub def test_pause_pinch_and_clearing_the_target_release_the_keys -> ()
   for case in 0..3
     mut sim = Sim.new 70.0 200.0
     mut steer = ReclineSteering.new
@@ -469,7 +469,7 @@ test "pause_pinch_and_clearing_the_target_release_the_keys"
   test_pause_pinch_and_clearing_the_target_release_the_keys
 
 @test
-def test_nothing_is_sent_while_the_chair_is_still_scanning -> ()
+pub def test_nothing_is_sent_while_the_chair_is_still_scanning -> ()
   mut sim = Sim.new 130.0 158.0
   mut steer = ReclineSteering.new
   steer.set_target 0 (Some (ReclinePose.new 70 200))
@@ -486,7 +486,7 @@ test "nothing_is_sent_while_the_chair_is_still_scanning"
   test_nothing_is_sent_while_the_chair_is_still_scanning
 
 @test
-def test_a_new_pose_mid_move_turns_the_actuator_round -> ()
+pub def test_a_new_pose_mid_move_turns_the_actuator_round -> ()
   mut sim = Sim.new 70.0 200.0
   mut steer = ReclineSteering.new
   steer.set_target 0 (Some (ReclinePose.new 200 200))
@@ -507,7 +507,7 @@ test "a_new_pose_mid_move_turns_the_actuator_round"
   test_a_new_pose_mid_move_turns_the_actuator_round
 
 @test
-def test_percentages_round_trip -> ()
+pub def test_percentages_round_trip -> ()
   assert_eq (ReclinePose.new 69 200).pct (35, 100)
   assert_eq (ReclinePose.from_pct 35 100) (ReclinePose.new 70 200)
   assert_eq (ReclinePose.new 250 250) (ReclinePose.new 200 200)

@@ -1,35 +1,35 @@
-def notice msg:i32 -> ()
+pub def notice msg:i32 -> ()
   if yes (g (el "sheet") "open") and yes (el "editorError")
     text (el "editorError") msg
     return ()
   text (el "status") msg
   hide (el "status") (not yes msg)
 
-def line a:i32 b:i32 -> i32
+pub def line a:i32 b:i32 -> i32
   if not yes a
     return b
   if not yes b
     return a
   cat (cat a (lit " · ")) b
 
-def api path:String data:i32 reply:String -> ()
+pub def api path:String data:i32 reply:String -> ()
   if yes data
     fetch_json "POST" (lit path) data reply (load "session")
   else
     fetch_json "GET" (lit path) 0 reply (load "session")
 
-def action name:String -> i32
+pub def action name:String -> i32
   pair "action" (lit name)
 
-def command kind:String -> i32
+pub def command kind:String -> i32
   pair "type" (lit kind)
 
-def send cmd:i32 -> ()
+pub def send cmd:i32 -> ()
   req = action "send_command"
   set_field req "command" cmd
   api "/api/action" req "sent"
 
-def release -> ()
+pub def release -> ()
   held = load "held"
   if yes held
     save "held" 0
@@ -39,7 +39,7 @@ def release -> ()
     send stop
     later "release" (-1) "release" 0
 
-def login -> ()
+pub def login -> ()
   release
   save "session" obj
   save "snapshot" 0
@@ -52,11 +52,11 @@ def login -> ()
   reset (el "login")
   set_field (el "submit") "disabled" (flag false)
 
-def allowed -> bool
+pub def allowed -> bool
   s = load "snapshot"
   yes s and not yes (g s "read_only") and not yes (load "blocked") and (eq (g s "connection") "connected" or yes (g s "demo_mode"))
 
-def snapshot s:i32 -> ()
+pub def snapshot s:i32 -> ()
   prev = load "snapshot"
   save "snapshot" s
   st = g s "status"
@@ -82,7 +82,7 @@ def snapshot s:i32 -> ()
   if not yes prev or not yes (load "view") or not same (g s "read_only") (g prev "read_only") or not same (g s "connection") (g prev "connection")
     render
 
-def render -> ()
+pub def render -> ()
   release
   root = el "content"
   clear root

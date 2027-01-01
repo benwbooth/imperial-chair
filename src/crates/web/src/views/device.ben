@@ -4,7 +4,7 @@ import ui
 import views.home as home
 from imperial_protocol import AppSnapshot, BleConnectionState
 
-def _mask_pw s:String -> String
+pub def _mask_pw s:String -> String
   mut out = ""
   mut i: i64 = 0
   while i < s.length

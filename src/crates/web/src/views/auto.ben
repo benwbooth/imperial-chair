@@ -42,7 +42,7 @@ pub def estimate_batch_minutes ids:Array[u8] per_mins:i64 cooldown_mins:i64 -> i
   cool_total = (if ids.length > 1 then (ids.length - 1) else 0) * cooldown_mins
   run_mins + cool_total + 3
 
-def _format_hours_mins total_mins:i64 -> String
+pub def _format_hours_mins total_mins:i64 -> String
   h = total_mins / 60
   m = total_mins % 60
   if h == 0
@@ -51,7 +51,7 @@ def _format_hours_mins total_mins:i64 -> String
     return "${h}h"
   "${h}h ${m}m"
 
-def _hex4 val:i64 -> String
+pub def _hex4 val:i64 -> String
   digits = "0123456789ABCDEF"
   d3 = (val >> 12) & 15
   d2 = (val >> 8) & 15
@@ -59,7 +59,7 @@ def _hex4 val:i64 -> String
   d0 = val & 15
   "0x" + digits[d3:(d3 + 1)] + digits[d2:(d2 + 1)] + digits[d1:(d1 + 1)] + digits[d0:(d0 + 1)]
 
-def _progress_bar pct:i64 fill_col:ui.Color height:i64=8 -> ui.El
+pub def _progress_bar pct:i64 fill_col:ui.Color height:i64=8 -> ui.El
   cl = if pct < 0 then 0 else (if pct > 100 then 100 else pct)
   mut fill_w_px = cl * 4
   if fill_w_px < 4 and cl > 0
@@ -71,7 +71,7 @@ def _progress_bar pct:i64 fill_col:ui.Color height:i64=8 -> ui.El
     ]
   ]
 
-def _build_capture_timeline_view snap:AppSnapshot capture_id:String -> ui.El
+pub def _build_capture_timeline_view snap:AppSnapshot capture_id:String -> ui.El
   for cap in snap.captures
     if cap.id == capture_id
       mut offs_parts: Array[String] = []

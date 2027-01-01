@@ -15,8 +15,8 @@ from status import LiveMechs
 ## mech (~65 at the neck end .. 250), byte 9 for the lower (0 at the top .. ~119).
 @derive(Debug, Eq, Json, FromJson)
 pub struct TrackRange
-  min: u8
-  max: u8
+  pub min: u8
+  pub max: u8
 
 impl TrackRange
   pub def new a:u8 b:u8 -> TrackRange
@@ -66,11 +66,11 @@ impl TrackRange
 ## keeps its own pressure. Shoulder includes the arm bags.
 @derive(Debug, Default, Eq, Json, FromJson)
 pub struct AirbagLevels
-  shoulder: u8
-  back: u8
-  hips: u8
-  calf_leg: u8
-  foot: u8
+  pub shoulder: u8
+  pub back: u8
+  pub hips: u8
+  pub calf_leg: u8
+  pub foot: u8
 
 impl AirbagLevels
   pub def default -> AirbagLevels
@@ -140,37 +140,37 @@ pub enum StepMode
 
 @derive(Debug, Eq, Json, FromJson)
 pub struct RoutineStep
-  title: String
-  duration_secs: u32
-  mode: StepMode
-  zero_gravity: u8
-  heat_back: u8
-  heat_foot: u8
-  air_all: u8
-  foot_rollers: u8
-  calf_rollers: u8
+  pub title: String
+  pub duration_secs: u32
+  pub mode: StepMode
+  pub zero_gravity: u8
+  pub heat_back: u8
+  pub heat_foot: u8
+  pub air_all: u8
+  pub foot_rollers: u8
+  pub calf_rollers: u8
   ## Per-zone airbags. When set it replaces `air_all` for this stage.
   @serde(default, skip_serializing_if = "Option::is_none")
-  airbags: Option[AirbagLevels]
+  pub airbags: Option[AirbagLevels]
   ## Where the upper / lower mech should work during this stage. When set, the sequencer
   ## steers that mech there instead of using the stage's focus zone.
   @serde(default, skip_serializing_if = "Option::is_none")
-  upper_range: Option[TrackRange]
+  pub upper_range: Option[TrackRange]
   @serde(default, skip_serializing_if = "Option::is_none")
-  lower_range: Option[TrackRange]
+  pub lower_range: Option[TrackRange]
   ## The recline pose to hold during this stage. When set, the sequencer steers the
   ## backrest and legrest there and the zero-gravity preset is not sent (the preset key
   ## would drive the chair to its own posture, upright for preset 0).
   @serde(default, skip_serializing_if = "Option::is_none")
-  recline: Option[ReclinePose]
+  pub recline: Option[ReclinePose]
   ## The lower mech's speed (1–5) when it is to differ from the stage's speed, which
   ## otherwise applies to both mechs.
   @serde(default, skip_serializing_if = "Option::is_none")
-  lower_speed: Option[u8]
+  pub lower_speed: Option[u8]
   ## The upper mech rests during this stage: only the lower mech works (or neither, for a
   ## pause). The stage's upper technique is then ignored.
   @serde(default, skip_serializing_if = "std::ops::Not::not")
-  upper_off: bool
+  pub upper_off: bool
 
 impl RoutineStep
   ## Expand a stage into an ordered list of warranty-safe runtime commands.
@@ -233,11 +233,11 @@ impl RoutineStep
 
 @derive(Debug, Eq, Json, FromJson)
 pub struct Routine
-  id: String
-  name: String
-  description: String
-  power_off_at_end: bool
-  steps: Array[RoutineStep]
+  pub id: String
+  pub name: String
+  pub description: String
+  pub power_off_at_end: bool
+  pub steps: Array[RoutineStep]
 
 impl Routine
   pub def total_secs self -> u32
@@ -246,15 +246,15 @@ impl Routine
 
 @derive(Debug, Default, Eq, Json, FromJson)
 pub struct RoutineRunState
-  active: bool
-  paused: bool
-  routine_id: Option[String]
-  routine_name: Option[String]
-  step_index: u32
-  total_steps: u32
-  step_title: String
-  step_remaining_secs: u32
-  total_remaining_secs: u32
+  pub active: bool
+  pub paused: bool
+  pub routine_id: Option[String]
+  pub routine_name: Option[String]
+  pub step_index: u32
+  pub total_steps: u32
+  pub step_title: String
+  pub step_remaining_secs: u32
+  pub total_remaining_secs: u32
 
 impl RoutineRunState
   pub def default -> RoutineRunState
@@ -270,10 +270,10 @@ impl RoutineRunState
       total_remaining_secs: 0
   pub def default_val -> RoutineRunState = RoutineRunState.default
 
-def manual_step title:String mins:u32 upper_technique:MassageTechnique lower_technique:Option[LowerMechTechnique] focus_zone:FocusZone width:MassageWidth speed:u8 strength_4d:u8 zero_gravity:u8 heat_back:u8 heat_foot:u8 air_all:u8 foot_rollers:u8 calf_rollers:u8 -> RoutineStep
+pub def manual_step title:String mins:u32 upper_technique:MassageTechnique lower_technique:Option[LowerMechTechnique] focus_zone:FocusZone width:MassageWidth speed:u8 strength_4d:u8 zero_gravity:u8 heat_back:u8 heat_foot:u8 air_all:u8 foot_rollers:u8 calf_rollers:u8 -> RoutineStep
   RoutineStep { title: title, duration_secs: mins * 60, mode: StepMode.Manual upper_technique lower_technique focus_zone width speed strength_4d, zero_gravity: zero_gravity, heat_back: heat_back, heat_foot: heat_foot, air_all: air_all, foot_rollers: foot_rollers, calf_rollers: calf_rollers, airbags: None, upper_range: None, lower_range: None, recline: None, lower_speed: None, upper_off: false }
 
-def auto_step title:String mins:u32 program_id:u8 zero_gravity:u8 heat_back:u8 heat_foot:u8 air_all:u8 foot_rollers:u8 calf_rollers:u8 -> RoutineStep
+pub def auto_step title:String mins:u32 program_id:u8 zero_gravity:u8 heat_back:u8 heat_foot:u8 air_all:u8 foot_rollers:u8 calf_rollers:u8 -> RoutineStep
   RoutineStep { title: title, duration_secs: mins * 60, mode: StepMode.Auto program_id, zero_gravity: zero_gravity, heat_back: heat_back, heat_foot: heat_foot, air_all: air_all, foot_rollers: foot_rollers, calf_rollers: calf_rollers, airbags: None, upper_range: None, lower_range: None, recline: None, lower_speed: None, upper_off: false }
 
 ## Built-in 30-minute example routines:
@@ -366,7 +366,7 @@ pub def scale_step_durations_to_minutes inout steps:Array[RoutineStep] target_to
     si += 1
 
 @test
-def test_all_builtin_routines_are_30_minutes_and_unique -> ()
+pub def test_all_builtin_routines_are_30_minutes_and_unique -> ()
   mut starters = default_starter_routines
   assert_eq starters.length 14
   mut ids = Set {}
@@ -379,7 +379,7 @@ test "all_builtin_routines_are_30_minutes_and_unique"
   test_all_builtin_routines_are_30_minutes_and_unique
 
 @test
-def test_builtin_routines_are_protected_and_preserved -> ()
+pub def test_builtin_routines_are_protected_and_preserved -> ()
   assert (is_builtin_routine_id "neck-back-recovery")
   assert (is_builtin_routine_id "post-workout-stretch")
   assert (is_builtin_routine_id "evening-wind-down")
@@ -401,7 +401,7 @@ test "builtin_routines_are_protected_and_preserved"
   test_builtin_routines_are_protected_and_preserved
 
 @test
-def test_auto_program_template_builds_valid_routine -> ()
+pub def test_auto_program_template_builds_valid_routine -> ()
   mut r = (routine_from_auto_program 4).expect "Extension auto program"
   assert (not (is_builtin_routine_id r.id))
   assert_eq r.steps.length 1
@@ -412,7 +412,7 @@ test "auto_program_template_builds_valid_routine"
   test_auto_program_template_builds_valid_routine
 
 @test
-def test_proportional_scaling_hits_exact_window -> ()
+pub def test_proportional_scaling_hits_exact_window -> ()
   mut r = default_starter_routines.remove 0
   scale_step_durations_to_minutes r.steps 20
   mut mins: Array[u32] = r.steps.map (fn (s) = s.duration_secs / 60)
@@ -436,11 +436,11 @@ def test_proportional_scaling_hits_exact_window -> ()
 test "proportional_scaling_hits_exact_window"
   test_proportional_scaling_hits_exact_window
 
-def _test_blank_step n:u32 -> RoutineStep
+pub def _test_blank_step n:u32 -> RoutineStep
   RoutineStep { title: "Stage $n", duration_secs: 240, mode: StepMode.Manual MassageTechnique.Knead (Some LowerMechTechnique.Knead) FocusZone.Whole MassageWidth.Medium 3 3, zero_gravity: 1, heat_back: 2, heat_foot: 1, air_all: 3, foot_rollers: 2, calf_rollers: 2, airbags: None, upper_range: None, lower_range: None, recline: None, lower_speed: None, upper_off: false }
 
 @test
-def test_a_stage_without_airbags_switches_the_zones_off -> ()
+pub def test_a_stage_without_airbags_switches_the_zones_off -> ()
   mut step = _test_blank_step 1
   step.air_all = 0
   mut codes: Array[u16] = step.to_commands.filter_map (fn (c) = c.to_key_code)
@@ -454,7 +454,7 @@ test "a_stage_without_airbags_switches_the_zones_off"
   test_a_stage_without_airbags_switches_the_zones_off
 
 @test
-def test_an_upper_mech_that_rests_gets_no_technique_and_no_steering -> ()
+pub def test_an_upper_mech_that_rests_gets_no_technique_and_no_steering -> ()
   mut step = _test_blank_step 1
   step.upper_off = true
   step.upper_range = Some (TrackRange.new 100 104)
@@ -485,7 +485,7 @@ test "an_upper_mech_that_rests_gets_no_technique_and_no_steering"
   test_an_upper_mech_that_rests_gets_no_technique_and_no_steering
 
 @test
-def test_per_zone_airbags_clear_then_add_each_zone -> ()
+pub def test_per_zone_airbags_clear_then_add_each_zone -> ()
   mut step = (routine_from_auto_program 3).unwrap.steps[0]
   step.airbags = Some (AirbagLevels { shoulder: 5, back: 0, hips: 2, calf_leg: 0, foot: 0 })
   mut air: Array[ChairCommand] = step.to_commands.filter fn (c)

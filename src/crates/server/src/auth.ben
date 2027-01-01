@@ -16,28 +16,28 @@ from sync import Mutex
 
 pub const SESSION_COOKIE_NAME: String = "imperial_session"
 pub const SESSION_TTL_SECS: u64 = 2592000
-const HASH_ROUNDS: i64 = 100000
+pub const HASH_ROUNDS: i64 = 100000
 
 @derive(Debug, Json, FromJson)
-struct StoredCredentials
-  username: String
-  salt: String
-  password_hash: String
+pub struct StoredCredentials
+  pub username: String
+  pub salt: String
+  pub password_hash: String
 
 @derive(Debug, Json, FromJson)
-struct SessionRecord
-  token: String
-  username: String
-  expires_at: u64
+pub struct SessionRecord
+  pub token: String
+  pub username: String
+  pub expires_at: u64
 
 pub struct AuthState
-  creds: Option[StoredCredentials]
-  sessions: Array[SessionRecord]
+  pub creds: Option[StoredCredentials]
+  pub sessions: Array[SessionRecord]
 
 pub struct AuthManager
-  inner: Mutex[AuthState]
+  pub inner: Mutex[AuthState]
 
-def _trim_crlf s:String -> String
+pub def _trim_crlf s:String -> String
   mut end = s.length
   while end > 0
     b = str_byte_at s (end - 1)
@@ -47,18 +47,18 @@ def _trim_crlf s:String -> String
       break
   s[0:end]
 
-def _now_unix -> u64
+pub def _now_unix -> u64
   pair = datetime.now_unix_secs_nanos
   if pair.length > 0
     return pair[0] as u64
   0
 
-def _random_hex_128 -> String
+pub def _random_hex_128 -> String
   match crypto.random_bytes 16
     Ok(bs) -> crypto.hex_encode bs
     Err(_) -> crypto.uuid_v4.replace "-" ""
 
-def hash_password salt:String password:String -> String
+pub def hash_password salt:String password:String -> String
   salt_bytes = libc.string_to_bytes salt
   pass_bytes = libc.string_to_bytes password
   mut init_buf: Array[u8] = []
@@ -80,10 +80,10 @@ def hash_password salt:String password:String -> String
     round += 1
   crypto.hex_encode digest
 
-def ct_eq a:Array[u8] b:Array[u8] -> bool
+pub def ct_eq a:Array[u8] b:Array[u8] -> bool
   crypto.constant_time_eq a b
 
-def _load_credentials -> Option[StoredCredentials]
+pub def _load_credentials -> Option[StoredCredentials]
   fpath = storage.auth_file_path
   if not (fs.path_exists (fpath.display))
     return None
@@ -102,7 +102,7 @@ def _load_credentials -> Option[StoredCredentials]
           log.warn "Failed to parse ${fpath.display}: $e"
           None
 
-def _persist_credentials creds:StoredCredentials -> ()
+pub def _persist_credentials creds:StoredCredentials -> ()
   fpath = storage.auth_file_path
   parent = fpath.parent.display
   if not parent.is_empty
@@ -113,7 +113,7 @@ def _persist_credentials creds:StoredCredentials -> ()
     return ()
   _ = fs.chmod (fpath.display) 384
 
-def _load_sessions -> Array[SessionRecord]
+pub def _load_sessions -> Array[SessionRecord]
   fpath = storage.sessions_file_path
   if not (fs.path_exists (fpath.display))
     return []
@@ -143,7 +143,7 @@ def _load_sessions -> Array[SessionRecord]
         log.warn "Failed to parse ${fpath.display}"
       out
 
-def _persist_sessions sessions:Array[SessionRecord] -> ()
+pub def _persist_sessions sessions:Array[SessionRecord] -> ()
   fpath = storage.sessions_file_path
   parent = fpath.parent.display
   if not parent.is_empty

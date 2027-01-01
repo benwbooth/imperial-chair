@@ -18,18 +18,18 @@ from chair import Stop
 ## The measurements made on the chair, one module each. Every one starts from a chair that
 ## is off and EMPTY, records every frame, and marks its steps (see [`crate::session`]).
 ## What each found is written up in docs/status-frame.md.
-const POWER_OFF: String = "{\"type\":\"power\",\"on\":false}"
-def _abs_diff_u8 a:u8 b:u8 -> u8
+pub const POWER_OFF: String = "{\"type\":\"power\",\"on\":false}"
+pub def _abs_diff_u8 a:u8 b:u8 -> u8
   if a >= b then a - b else b - a
 
-def finished_tidily c:SimChair -> ()
+pub def finished_tidily c:SimChair -> ()
   assert_eq (c.keys.last.map (fn (_s:String) = _s)) (Some POWER_OFF)
   assert (((c.snap.read_only and (not c.snap.capture_run.active)) and (not c.snap.status.powered_on)) and (not c.snap.routine_run.active))
   assert c.saved_routines.is_empty
   assert_eq c.marks.last (Some "end")
 
 @test
-def test_the_track_probe_walks_through_its_steps_after_a_real_length_scan -> ()
+pub def test_the_track_probe_walks_through_its_steps_after_a_real_length_scan -> ()
   mut c = SimChair.new
   c.scan_s = 110.0
   (run_probe c "track-probe" None Start.Fresh Ending.default_val (fn (s) = track.run s track.Options.default_val)).unwrap
@@ -45,7 +45,7 @@ test "the_track_probe_walks_through_its_steps_after_a_real_length_scan"
   test_the_track_probe_walks_through_its_steps_after_a_real_length_scan
 
 @test
-def test_the_settings_variant_steps_the_settings_instead -> ()
+pub def test_the_settings_variant_steps_the_settings_instead -> ()
   mut c = SimChair.new
   mut opt = track.Options { skip_actuators: true, settings: true, attach: false }
   (run_probe c "settings-probe" None Start.Fresh Ending.default_val (fn (s) = track.run s opt)).unwrap
@@ -60,7 +60,7 @@ test "the_settings_variant_steps_the_settings_instead"
   test_the_settings_variant_steps_the_settings_instead
 
 @test
-def test_the_calibration_runs_each_speed_and_technique_and_ends_with_the_leg_keys -> ()
+pub def test_the_calibration_runs_each_speed_and_technique_and_ends_with_the_leg_keys -> ()
   mut c = SimChair.new
   mut ending = Ending { stop_axes: [ActuatorAxis.LegExtension], routine_id: None }
   (run_probe c "calibration-probe" None Start.Fresh ending calibration.run).unwrap
@@ -76,7 +76,7 @@ test "the_calibration_runs_each_speed_and_technique_and_ends_with_the_leg_keys"
   test_the_calibration_runs_each_speed_and_technique_and_ends_with_the_leg_keys
 
 @test
-def test_the_handoff_probe_falls_back_to_the_technique_key_when_the_zone_keys_change_nothing -> ()
+pub def test_the_handoff_probe_falls_back_to_the_technique_key_when_the_zone_keys_change_nothing -> ()
   mut c = SimChair.new
   (run_probe c "handoff-probe" None Start.Fresh Ending.default_val (fn (s) = handoff.run s 10)).unwrap
   finished_tidily c
@@ -90,7 +90,7 @@ test "the_handoff_probe_falls_back_to_the_technique_key_when_the_zone_keys_chang
   test_the_handoff_probe_falls_back_to_the_technique_key_when_the_zone_keys_change_nothing
 
 @test
-def test_the_position_probe_gets_through_every_step -> ()
+pub def test_the_position_probe_gets_through_every_step -> ()
   mut c = SimChair.new
   (run_probe c "position-probe" None Start.Fresh Ending.default_val position.run).unwrap
   finished_tidily c
@@ -105,7 +105,7 @@ test "the_position_probe_gets_through_every_step"
   test_the_position_probe_gets_through_every_step
 
 @test
-def test_the_recline_keys_are_held_to_the_limit_and_the_chair_is_left_upright -> ()
+pub def test_the_recline_keys_are_held_to_the_limit_and_the_chair_is_left_upright -> ()
   mut c = SimChair.new
   mut ending = Ending { stop_axes: [ActuatorAxis.Backrest, ActuatorAxis.Footrest], routine_id: None }
   (run_probe c "recline-probe" None Start.Fresh ending (fn (s) = recline.keys s false)).unwrap
@@ -142,7 +142,7 @@ test "the_recline_keys_are_held_to_the_limit_and_the_chair_is_left_upright"
   test_the_recline_keys_are_held_to_the_limit_and_the_chair_is_left_upright
 
 @test
-def test_the_coupling_probe_runs_its_three_cases -> ()
+pub def test_the_coupling_probe_runs_its_three_cases -> ()
   mut c = SimChair.new
   mut ending = Ending { stop_axes: [ActuatorAxis.Backrest, ActuatorAxis.Footrest], routine_id: None }
   (run_probe c "recline-probe2" None Start.Fresh ending recline.coupling).unwrap
@@ -155,7 +155,7 @@ test "the_coupling_probe_runs_its_three_cases"
   test_the_coupling_probe_runs_its_three_cases
 
 @test
-def test_the_steering_check_marks_each_stage_of_its_routine_and_deletes_it -> ()
+pub def test_the_steering_check_marks_each_stage_of_its_routine_and_deletes_it -> ()
   mut c = SimChair.new
   mut ending = Ending { stop_axes: [], routine_id: Some checks.STEERING_ROUTINE }
   (run_probe c "steering-check" None Start.Fresh ending checks.steering).unwrap
@@ -169,7 +169,7 @@ test "the_steering_check_marks_each_stage_of_its_routine_and_deletes_it"
   test_the_steering_check_marks_each_stage_of_its_routine_and_deletes_it
 
 @test
-def test_the_recline_check_reports_how_long_each_pose_took -> ()
+pub def test_the_recline_check_reports_how_long_each_pose_took -> ()
   mut c = SimChair.new
   mut ending = Ending { stop_axes: [ActuatorAxis.Backrest, ActuatorAxis.Footrest], routine_id: Some checks.RECLINE_ROUTINE }
   empty_reached: Array[checks.Reached] = []
@@ -197,7 +197,7 @@ test "the_recline_check_reports_how_long_each_pose_took"
   test_the_recline_check_reports_how_long_each_pose_took
 
 @test
-def test_a_check_stopped_from_outside_still_stops_and_deletes_its_routine -> ()
+pub def test_a_check_stopped_from_outside_still_stops_and_deletes_its_routine -> ()
   mut c = SimChair.new
   c.outside_at = Some 60.0
   mut ending = Ending { stop_axes: [ActuatorAxis.Backrest, ActuatorAxis.Footrest], routine_id: Some checks.RECLINE_ROUTINE }

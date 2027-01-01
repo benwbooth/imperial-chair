@@ -24,7 +24,7 @@ from path import Path
 from crates.server.src.routes import AppState
 from crates.server.src.sequencer import RoutineSequencer
 
-def _print_help -> ()
+pub def _print_help -> ()
   print "Warranty-safe cross-platform BLE controller & web server for Infinity Ultra Imperial (RT8801A)"
   print ""
   print "Usage: imperial-server [OPTIONS] [probe <SUBCOMMAND>...]"
@@ -49,11 +49,11 @@ def _print_help -> ()
   print "  -h, --help                   Print help"
   print "  -V, --version                Print version"
 
-def _env_truthy key:String -> bool
+pub def _env_truthy key:String -> bool
   v = (env.get key ?? "").trim.to_ascii_lower
   v == "1" or v == "true" or v == "yes" or v == "on"
 
-def _run_self_test -> i64
+pub def _run_self_test -> i64
   tmp_dir = Path "/tmp/imperial_self_test_data"
   _ = fs.remove_tree (tmp_dir.display)
   storage.init_data_dir (Some tmp_dir)
@@ -103,13 +103,13 @@ def _run_self_test -> i64
   _ = fs.remove_tree (tmp_dir.display)
   0
 
-def _hit_center tree:ui.UiTree action:String -> (i64, i64)
+pub def _hit_center tree:ui.UiTree action:String -> (i64, i64)
   for n in tree.nodes
     if n.action == action and n.rect.w > 0 and n.rect.h > 0
       return (n.rect.x + n.rect.w / 2, n.rect.y + n.rect.h / 2)
   (-1, -1)
 
-def _run_ui_tests -> i64
+pub def _run_ui_tests -> i64
   tmp_dir = Path "/tmp/imperial_ui_test_data"
   _ = fs.remove_tree (tmp_dir.display)
   storage.init_data_dir (Some tmp_dir)
@@ -207,7 +207,7 @@ def _run_ui_tests -> i64
   print "ui_interactive: ok"
   0
 
-def _run_benui_gui demo_mode:bool read_only:bool initial_tab:String -> i64
+pub def _run_benui_gui demo_mode:bool read_only:bool initial_tab:String -> i64
   tmp_dir = Path "/tmp/imperial_gui_state"
   _ = fs.create_dir_all (tmp_dir.display)
   storage.init_data_dir (Some tmp_dir)

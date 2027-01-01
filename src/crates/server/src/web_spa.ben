@@ -27,7 +27,7 @@ pub def read_binary_file path:String -> Option[Array[u8]]
         _ = ffi.call3 fn_fseek fp 0 2
         sz = ffi.call1 fn_ftell fp
         _ = ffi.call3 fn_fseek fp 0 0
-        if sz > 0 and sz < 8388608
+        if sz > 0 and sz < 33554432
           buf = ffi.alloc sz
           if buf != 0
             got = ffi.call4 fn_fread buf 1 sz fp

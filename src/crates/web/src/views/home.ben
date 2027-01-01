@@ -91,7 +91,7 @@ pub def action_btn_el label:String icon:String="" active:bool=false variant:Stri
     ui.Row spacing=7 pad=0 anchors_center_in="parent" align_v="center" children=ch
   ]
 
-def _active_mode_label st:imperial_protocol.ChairStatus -> String
+pub def _active_mode_label st:imperial_protocol.ChairStatus -> String
   if not st.powered_on
     return "Standby"
   if st.paused

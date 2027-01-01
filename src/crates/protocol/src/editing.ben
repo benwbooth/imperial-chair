@@ -9,7 +9,7 @@ from routine import Routine
 from routine import RoutineStep
 from routine import StepMode
 
-def _ben_trim_end_matches s:String pat:String -> String
+pub def _ben_trim_end_matches s:String pat:String -> String
   if pat.is_empty
     return s
   mut cur = s

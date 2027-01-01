@@ -7,7 +7,7 @@ from commands import MassageTechnique
 from commands import MassageWidth
 from commands import ULTRA_IMPERIAL_AUTO_PROGRAMS
 
-def _ben_fmt_dec val:i64 width:i64 -> String
+pub def _ben_fmt_dec val:i64 width:i64 -> String
   mut neg = false
   mut v = val
   if v < 0
@@ -67,14 +67,14 @@ pub def format_mmss secs:u32 -> String
 ## A built-in program, for lists (AutoProgramMeta with owned strings).
 @derive(Debug, Eq)
 pub struct AutoProgram
-  id: u8
-  name: String
-  subtitle: String
-  category: String
-  target_zones: String
-  techniques: String
-  intensity: String
-  default_mins: u8
+  pub id: u8
+  pub name: String
+  pub subtitle: String
+  pub category: String
+  pub target_zones: String
+  pub techniques: String
+  pub intensity: String
+  pub default_mins: u8
 
 ## The chair's built-in programs, in the owner's manual's order.
 pub def auto_programs -> Array[AutoProgram]

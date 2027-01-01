@@ -10,29 +10,29 @@ from imperial_protocol import FocusZone
 from imperial_protocol import MassageTechnique
 from imperial_protocol import MechSelector
 
-def _abs_diff_u8 a:u8 b:u8 -> u8
+pub def _abs_diff_u8 a:u8 b:u8 -> u8
   if a >= b then a - b else b - a
 
 ## Wire codes: 0x21F0 raises status byte 8 (mech moves toward the low back), 0x21F1 lowers it.
-const KEY_21F0: ActuatorDirection = ActuatorDirection.DownOrRetract
-const KEY_21F1: ActuatorDirection = ActuatorDirection.UpOrExtend
-def line inout s:Session label:String -> Res[()]
+pub const KEY_21F0: ActuatorDirection = ActuatorDirection.DownOrRetract
+pub const KEY_21F1: ActuatorDirection = ActuatorDirection.UpOrExtend
+pub def line inout s:Session label:String -> Res[()]
   mut st = s.status?
   s.say "$label: upper=${st.upper_manual_mode} lower=${st.lower_manual_mode} zones=${st.upper_focus_zone}/${st.lower_focus_zone} upper_track=${st.mechs.upper_track} lower_track=${st.mechs.lower_track}"
   Ok ()
 
-def hold inout s:Session label:String secs:f64 -> Res[()]
+pub def hold inout s:Session label:String secs:f64 -> Res[()]
   (s.hold label secs)?
   line s "  end of $label"
 
-def key inout s:Session direction:ActuatorDirection -> Res[()]
+pub def key inout s:Session direction:ActuatorDirection -> Res[()]
   s.cmd_gap (ChairCommand.Actuator { axis: ActuatorAxis.MechPosition, direction: direction }) 0.3
 
-def zone inout s:Session mech:MechSelector zone:FocusZone -> Res[()]
+pub def zone inout s:Session mech:MechSelector zone:FocusZone -> Res[()]
   s.cmd (ChairCommand.FocusZone { mech: mech, zone: zone })
 
 ## Lower on Whole; switch it to Point as it passes `target`. Returns where it stopped.
-def catch_lower inout s:Session target:u8 timeout:f64 -> Res[u8]
+pub def catch_lower inout s:Session target:u8 timeout:f64 -> Res[u8]
   (zone s MechSelector.Lower FocusZone.Whole)?
   (s.mark "P catch lower at $target: travelling")?
   mut t0 = s.now

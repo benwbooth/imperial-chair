@@ -22,7 +22,7 @@ from imperial_protocol import ClientAction
 from chair import snapshot_of
 from imperial_protocol import AppSnapshot
 
-def _ben_fmt_float val:f64 prec:i64 -> String
+pub def _ben_fmt_float val:f64 prec:i64 -> String
   mut neg = false
   mut v = val
   if v < 0.0
@@ -47,7 +47,7 @@ def _ben_fmt_float val:f64 prec:i64 -> String
   while fs.length < prec
     fs = "0$fs"
   "$sgn$w_out.$fs"
-def _ben_fmt_dec val:i64 width:i64 -> String
+pub def _ben_fmt_dec val:i64 width:i64 -> String
   mut neg = false
   mut v = val
   if v < 0
@@ -60,7 +60,7 @@ def _ben_fmt_dec val:i64 width:i64 -> String
   if neg
     return "-$s"
   s
-def _ben_fmt_hex val:i64 width:i64 upper:bool -> String
+pub def _ben_fmt_hex val:i64 width:i64 upper:bool -> String
   digits = if upper == true then "0123456789ABCDEF" else "0123456789abcdef"
   if val == 0
     mut z = "0"
@@ -78,7 +78,7 @@ def _ben_fmt_hex val:i64 width:i64 upper:bool -> String
   while out.length < width
     out = "0$out"
   out
-def _ben_from_str_radix_i64 s:String radix:i64 -> Result[i64, String]
+pub def _ben_from_str_radix_i64 s:String radix:i64 -> Result[i64, String]
   if s.is_empty
     return Err "empty"
   mut acc: i64 = 0
@@ -98,13 +98,13 @@ def _ben_from_str_radix_i64 s:String radix:i64 -> Result[i64, String]
     i += 1
   Ok acc
 
-def _ben_from_str_radix_u8 s:String radix:i64 -> Result[u8, String]
+pub def _ben_from_str_radix_u8 s:String radix:i64 -> Result[u8, String]
   r = _ben_from_str_radix_i64 s radix
   if r.is_err
     return Err "invalid"
   Ok (trunc_u8 r.unwrap)
 
-def _ben_from_str_radix_u32 s:String radix:i64 -> Result[u32, String]
+pub def _ben_from_str_radix_u32 s:String radix:i64 -> Result[u32, String]
   r = _ben_from_str_radix_i64 s radix
   if r.is_err
     return Err "invalid"
@@ -114,16 +114,16 @@ pub const PROGRAMS: Array[u8] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
 ## What the chair's timer key accepts, in minutes.
 pub const TIMERS: Array[u8] = [10, 15, 20, 25, 30]
 ## After power off: the chair returns upright and the motors rest.
-const REST_BETWEEN_S: f64 = 90.0
+pub const REST_BETWEEN_S: f64 = 90.0
 ## A running program whose timer has not moved for this long is stuck.
-const STALL_S: f64 = 180.0
+pub const STALL_S: f64 = 180.0
 ## Give up on a program after this long without the Bluetooth link.
-const LINK_LOST_S: f64 = 300.0
+pub const LINK_LOST_S: f64 = 300.0
 ## One program's outcome.
 @derive(Debug, Eq)
 pub struct Outcome
-  ok: bool
-  note: String
+  pub ok: bool
+  pub note: String
 
 ## Watch the program until the chair ends it. Returns what went wrong, or `None`.
 pub def follow inout c:Chair pid:u8 minutes:u8 -> Res[Option[String]]
@@ -230,12 +230,12 @@ pub def tidy_up inout c:Chair hands_off:bool -> ()
 @derive(Debug, Eq)
 pub struct Measured
   ## Minutes the program ran; gaps over 10 s are holes and do not count.
-  ran_min: f64
+  pub ran_min: f64
   ## Median time between frames.
-  gap_ms: u64
-  longest_gap_s: f64
+  pub gap_ms: u64
+  pub longest_gap_s: f64
   ## Distinct track positions of the two mechs.
-  positions: i64
+  pub positions: i64
 
 ## `[(t_ms, 128 bytes)]` from a saved recording's `raw_frames`.
 ## 
@@ -379,12 +379,12 @@ pub def check_recording captures:Path keep:Path pid:u8 since_s:u64 minutes:u8 tr
   out
 
 pub struct Plan
-  programs: Array[u8]
-  minutes: u8
+  pub programs: Array[u8]
+  pub minutes: u8
   ## Where the server saves its recordings.
-  captures: Path
+  pub captures: Path
   ## Where copies of this run's recordings are kept.
-  keep: Path
+  pub keep: Path
 
 impl Plan
   ## Checks the programs and timer; the message says what is wrong.

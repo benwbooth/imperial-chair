@@ -19,16 +19,16 @@ from imperial_protocol import TrackRange
 pub const STEERING_ROUTINE: String = "zz-steering-check"
 pub const RECLINE_ROUTINE: String = "zz-recline-check"
 
-def _abs_diff_u8 a:u8 b:u8 -> u8
+pub def _abs_diff_u8 a:u8 b:u8 -> u8
   if a >= b then a - b else b - a
 
-def _range_json r:Option[TrackRange] -> String
+pub def _range_json r:Option[TrackRange] -> String
   match r
     Some(tr) -> "{\"max\":${tr.max},\"min\":${tr.min}}"
     None -> "null"
 
 ## A manual stage as the web app would save it.
-def stage title:String secs:u32 lower_on:bool -> RoutineStep
+pub def stage title:String secs:u32 lower_on:bool -> RoutineStep
   lt = if lower_on then Some LowerMechTechnique.Knead else None
   RoutineStep {
     title: title,
@@ -48,19 +48,19 @@ def stage title:String secs:u32 lower_on:bool -> RoutineStep
     upper_off: false,
   }
 
-def steering_stage title:String secs:u32 upper:(u8, u8) lower:Option[(u8, u8)] -> RoutineStep
+pub def steering_stage title:String secs:u32 upper:(u8, u8) lower:Option[(u8, u8)] -> RoutineStep
   mut step = stage title secs lower.is_some
   step.upper_range = Some (TrackRange.new upper.0 upper.1)
   if let Some(lo) = lower
     step.lower_range = Some (TrackRange.new lo.0 lo.1)
   step
 
-def recline_stage title:String secs:u32 back:u8 legs:u8 -> RoutineStep
+pub def recline_stage title:String secs:u32 back:u8 legs:u8 -> RoutineStep
   mut step = stage title secs false
   step.recline = Some (ReclinePose.new back legs)
   step
 
-def routine id:String name:String steps:Array[RoutineStep] -> Routine
+pub def routine id:String name:String steps:Array[RoutineStep] -> Routine
   Routine { id: id, name: name, description: "temporary", power_off_at_end: false, steps: steps }
 
 pub def steering_routine -> Routine
@@ -71,7 +71,7 @@ pub def recline_routine -> Routine
   routine RECLINE_ROUTINE "zz recline check" [recline_stage "massage posture 70/200" 45 70 200, recline_stage "stretch posture 200/5" 70 200 5, recline_stage "mid 130/97" 50 130 97, recline_stage "massage posture again 70/200" 55 70 200]
 
 ## Save and start `routine`; the caller follows it stage by stage.
-def start inout s:Session tag:String routine:Routine -> Res[()]
+pub def start inout s:Session tag:String routine:Routine -> Res[()]
   (s.power_on_and_scan tag 1)?
   (s.sleep 3.0)?
   rid = routine.id
@@ -104,12 +104,12 @@ pub def steering inout s:Session -> Res[()]
 ## One stage of the recline check.
 @derive(Debug, Eq)
 pub struct Reached
-  stage: String
-  want: (u8, u8)
-  start: (u8, u8)
+  pub stage: String
+  pub want: (u8, u8)
+  pub start: (u8, u8)
   ## Seconds until the chair was within 6 units of the pose with both motors at rest.
-  arrived_s: Option[f64]
-  r_end: (u8, u8)
+  pub arrived_s: Option[f64]
+  pub r_end: (u8, u8)
 
 pub def recline inout s:Session -> Res[Array[Reached]]
   mut routine = recline_routine
