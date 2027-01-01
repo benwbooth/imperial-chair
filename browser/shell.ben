@@ -1,0 +1,13 @@
+import ui
+def main -> ()
+  login = ui.Column id="login" children=[
+    ui.Label "Ultra Imperial" id="brand",ui.Label "Sign in to control your massage chair" id="hint",
+    ui.TextField id="username" placeholder="Username", ui.TextField id="password" placeholder="Password",
+    ui.Button "Sign in" id="submit"
+  ]
+  nav = ui.Row id="nav" children=[
+    ui.Button "Home" id="home",ui.Button "Auto" id="auto",ui.Button "Manual" id="manual",
+    ui.Button "Routines" id="routines",ui.Button "Device" id="device"
+  ]
+  win = ui.Window title="Ultra Imperial" children=[login,nav,ui.Button "" id="control"]
+  print (ui.render_html (ui.build win 1024 768) "Ultra Imperial")

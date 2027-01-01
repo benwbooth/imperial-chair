@@ -1,0 +1,235 @@
+def notice msg:i32 -> ()
+  if yes (g (el "sheet") "open") and yes (el "editorError")
+    text (el "editorError") msg
+    return ()
+  text (el "status") msg
+  hide (el "status") (not yes msg)
+
+def line a:i32 b:i32 -> i32
+  if not yes a
+    return b
+  if not yes b
+    return a
+  cat (cat a (lit " · ")) b
+
+def api path:String data:i32 reply:String -> ()
+  if yes data
+    fetch_json "POST" (lit path) data reply (load "session")
+  else
+    fetch_json "GET" (lit path) 0 reply (load "session")
+
+def action name:String -> i32
+  pair "action" (lit name)
+
+def command kind:String -> i32
+  pair "type" (lit kind)
+
+def send cmd:i32 -> ()
+  req = action "send_command"
+  set_field req "command" cmd
+  api "/api/action" req "sent"
+
+def release -> ()
+  held = load "held"
+  if yes held
+    save "held" 0
+    stop = command "actuator"
+    set_field stop "axis" (g held "axis")
+    set_field stop "direction" (lit "stop")
+    send stop
+    later "release" (-1) "release" 0
+
+def login -> ()
+  release
+  save "session" obj
+  save "snapshot" 0
+  save "view" 0
+  clear (el "content")
+  clear (el "sheet")
+  modal (el "sheet") false
+  hide (el "auth") false
+  hide (el "app") true
+  reset (el "login")
+  set_field (el "submit") "disabled" (flag false)
+
+def allowed -> bool
+  s = load "snapshot"
+  yes s and not yes (g s "read_only") and not yes (load "blocked") and (eq (g s "connection") "connected" or yes (g s "demo_mode"))
+
+def snapshot s:i32 -> ()
+  prev = load "snapshot"
+  save "snapshot" s
+  st = g s "status"
+  danger = g st "pinch"
+  fields = keys (fallback danger obj)
+  mut i:i32 = 0
+  mut warning = g s "last_error"
+  save "blocked" 0
+  while i < size_of fields
+    k = at fields i
+    if yes (lookup danger k)
+      warning = line warning (cat (lit "Pinch sensor: ") k)
+      save "blocked" obj
+    i += 1
+  if not allowed
+    release
+  text (el "warning") warning
+  text (el "connection") (line (if yes (g s "demo_mode") then lit "Simulator" else g s "connection") (if yes (g s "read_only") then lit "Read-only" else lit "Control enabled"))
+  mode = if not yes (g st "powered_on") then lit "Standby" else if yes (g st "paused") then lit "Paused" else lit "Power on"
+  text (el "telemetry") (line (line mode (cat (g st "remain_seconds") (lit " s remaining"))) (g (g s "routine_run") "step_title"))
+  if yes (el "raw")
+    text (el "raw") (stringify s)
+  if not yes prev or not yes (load "view") or not same (g s "read_only") (g prev "read_only") or not same (g s "connection") (g prev "connection")
+    render
+
+def render -> ()
+  release
+  root = el "content"
+  clear root
+  tab = fallback hash (lit "home")
+  save "view" tab
+  buttons = all (el "nav") "button"
+  mut i:i32 = 0
+  while i < size_of buttons
+    b = at buttons i
+    toggle b "active" (same tab (g b "id"))
+    i += 1
+  s = load "snapshot"
+  if not yes s
+    return ()
+  if eq tab "auto"
+    programs root s
+  elif eq tab "manual"
+    manual root s
+  elif eq tab "device"
+    device root s
+  elif eq tab "routines"
+    routines root s
+  else
+    home root s
+
+pub def start -> ()
+  save "session" obj
+  save "programs" (parse_json (g (el "programs") "textContent"))
+  save "mech" (lit "upper")
+  bind (el "login") "submit" "login" 0
+  bind (el "stop") "click" "emergency" 0
+  bind 0 "pointerup" "release" 0
+  bind 0 "pointercancel" "release" 0
+  bind 0 "blur" "release" 0
+  bind 0 "pagehide" "release" 0
+  bind 0 "hashchange" "render" 0
+  buttons = all (el "nav") "button"
+  mut i:i32 = 0
+  while i < size_of buttons
+    b = at buttons i
+    bind b "click" "tab" (g b "id")
+    i += 1
+  api "/api/auth/me" 0 "me"
+
+pub def dispatch tag:i32 x:i32 node:i32 e:i32 -> bool
+  if eq tag "login"
+    body = pair "username" (value (el "username"))
+    set_field body "password" (value (el "password"))
+    set_field (el "submit") "disabled" (flag true)
+    api "/api/auth/login" body "signed"
+    return true
+  if eq tag "release"
+    release
+    return false
+  if eq tag "poll"
+    if same x (load "session")
+      api "/api/snapshot" 0 "snapshot"
+    return false
+  if not yes (load "snapshot")
+    return false
+  s = load "snapshot"
+  st = g s "status"
+  if eq tag "tab"
+    navigate x
+  elif eq tag "render"
+    render
+  elif eq tag "emergency"
+    release
+    api "/api/action" (action "emergency_stop") "sent"
+  elif eq tag "logout"
+    release
+    api "/api/auth/logout" obj "logout"
+  elif eq tag "mech"
+    save "mech" x
+    render
+  elif eq tag "close"
+    modal (el "sheet") false
+  elif eq tag "hold" or eq tag "command" or eq tag "switch"
+    if not allowed
+      notice (lit "Check connection, read-only mode and sensors before using controls.")
+      return true
+    if eq tag "hold"
+      if not yes (load "held") and num (g e "button") == 0.0
+        save "held" x
+        fetch_json "POST" (lit "/api/action") (linked "send_command" "command" x) "held" x
+        later "release" 1500 "release" 0
+      return true
+    elif eq tag "switch"
+      cmd = pair "type" (g x "kind")
+      assign cmd (g x "key") (flag (not yes (lookup st (g x "field"))))
+      send cmd
+    else
+      send x
+  elif eq tag "act" or eq tag "confirm" or eq tag "run"
+    if eq tag "run" and not allowed
+      notice (lit "The chair is not ready for control.")
+    elif eq tag "act" or confirm_text (cat (g node "textContent") (lit "?"))
+      api "/api/action" x "sent"
+  else
+    extra tag x
+  false
+
+pub def receive tag:i32 status:i32 data:i32 ctx:i32 -> ()
+  if not eq tag "held" and not same ctx (load "session")
+    return ()
+  n = (num status) as i32
+  if n < 200 or n >= 300
+    if n == 401
+      login
+    elif eq tag "snapshot"
+      release
+      save "snapshot" 0
+      clear (el "content")
+      later "poll" 2000 "poll" ctx
+    set_field (el "submit") "disabled" (flag false)
+    notice (fallback (g data "error") (lit "Request failed. Check the connection."))
+    return ()
+  if eq tag "me"
+    notice 0
+    if yes (g data "auth_enabled") and not yes (g data "authenticated")
+      login
+    else
+      save "account" (g data "username")
+      reset (el "login")
+      hide (el "auth") true
+      hide (el "app") false
+      api "/api/snapshot" 0 "snapshot"
+  elif eq tag "signed"
+    api "/api/auth/me" 0 "me"
+  elif eq tag "logout"
+    login
+    notice 0
+  elif eq tag "snapshot" or eq tag "updated"
+    snapshot data
+    if eq tag "updated" and not yes (load "held")
+      render
+    later "poll" 900 "poll" ctx
+  elif eq tag "capture"
+    inspect (lit "Capture details") data
+  elif eq tag "held"
+    if not same ctx (load "held")
+      stop = command "actuator"
+      set_field stop "axis" (g ctx "axis")
+      set_field stop "direction" (lit "stop")
+      send stop
+  elif eq tag "sent" or eq tag "saved"
+    notice 0
+    if eq tag "saved"
+      modal (el "sheet") false
+    api "/api/snapshot" 0 "updated"

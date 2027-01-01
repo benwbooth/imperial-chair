@@ -1,0 +1,273 @@
+def box root:i32 title:i32 -> i32
+  section = create root "section" "card"
+  _ = label section "h2" "card-title" title
+  create section "div" "flow"
+
+def btn row:i32 caption:i32 tag:String data:i32 -> i32
+  b = button row caption tag data
+  toggle b "btn" true
+  b
+
+def binary row:i32 caption:String kind:String field:String key:String -> ()
+  x = pair "kind" (lit kind)
+  set_field x "field" (lit field)
+  set_field x "key" (lit key)
+  b = btn row (lit caption) "switch" x
+  toggle b "active" (yes (g (g (load "snapshot") "status") field))
+
+def levels root:i32 title:i32 kind:String key:String extra:i32 field:String levels:String -> ()
+  row = box root title
+  options = split (lit levels) " "
+  mut i:i32 = 0
+  while i < size_of options
+    cmd = command kind
+    if yes extra
+      set_field cmd field extra
+    option_value = at options i
+    set_field cmd key (realref (num option_value))
+    _ = btn row option_value "command" cmd
+    i += 1
+
+def motion row:i32 axis:String up:String down:String -> ()
+  mut i:i32 = 0
+  while i < 2
+    cmd = command "actuator"
+    set_field cmd "axis" (lit axis)
+    set_field cmd "direction" (if i == 0 then lit "up_or_extend" else lit "down_or_retract")
+    b = btn row (if i == 0 then lit up else lit down) "noop" 0
+    bind b "pointerdown" "hold" cmd
+    bind b "pointerleave" "release" 0
+    toggle b "hold" true
+    i += 1
+
+def home root:i32 s:i32 -> ()
+  row = box root (lit "Session")
+  binary row "Power" "power" "powered_on" "on"
+  binary row "Pause / resume" "pause" "paused" "paused"
+  levels root (lit "Timer · minutes") "session_timer" "minutes" 0 "" "10 20 30"
+  levels root (lit "Zero gravity · 0 is upright") "zero_gravity" "position" 0 "" "0 1 2"
+  adjust = box root (lit "Hold to move · release to stop")
+  motion adjust "backrest" "Backrest up" "Recline"
+  motion adjust "footrest" "Footrest up" "Footrest down"
+  motion adjust "leg_extension" "Extend legs" "Retract legs"
+  levels root (lit "Back heat") "heat" "level" (lit "back") "zone" "0 1 2 3"
+  levels root (lit "Foot heat") "heat" "level" (lit "foot") "zone" "0 1 2 3"
+  levels root (lit "Volume") "volume" "level" 0 "" "0 1 2 3 4 5 6 7 8 9"
+  extras = box root (lit "Options")
+  binary extras "Lights" "led_lights" "led_on" "on"
+  binary extras "Sleep" "sleep_mode" "sleep_mode" "on"
+  binary extras "Voice" "voice_control" "voice_control" "on"
+  binary extras "Rocking" "rocking_chair" "rocking_chair" "on"
+
+def choice root:i32 caption:String kind:String key:String mech:i32 options:String -> ()
+  row = box root (lit caption)
+  values = split (lit options) " "
+  mut i:i32 = 0
+  while i < size_of values
+    v = at values i
+    cmd = command kind
+    set_field cmd key v
+    if yes mech
+      set_field cmd "mech" mech
+    _ = btn row (join (split v "_") " ") "command" cmd
+    i += 1
+
+def manual root:i32 s:i32 -> ()
+  row = box root (lit "Mechanism")
+  mech = load "mech"
+  toggle (btn row (lit "Upper") "mech" (lit "upper")) "active" (eq mech "upper")
+  toggle (btn row (lit "Lower") "mech" (lit "lower")) "active" (eq mech "lower")
+  toggle (btn row (lit "Both") "mech" (lit "both")) "active" (eq mech "both")
+  if not eq mech "lower"
+    choice root "Upper technique" "upper_technique" "technique" 0 "knead tap knock shiatsu sync shiatsu4_d knead_reverse knead_rub tapping_rhythm tapping_variable tuina bone_relax"
+  if not eq mech "upper"
+    choice root "Lower technique" "lower_technique" "technique" 0 "knead tap knock sync"
+  choice root "Focus" "focus_zone" "zone" mech "whole partial point"
+  motion (box root (lit "Hold to move")) "mech_position" "Move up" "Move down"
+  choice root "Width" "width" "width" 0 "narrow medium wide"
+  levels root (lit "Speed") "speed" "level" mech "mech" "1 2 3 4 5"
+  levels root (lit "4D strength") "strength4_d" "level" 0 "" "0 1 2 3 4 5"
+  zones = split (lit "all shoulder arm back hips calf_leg foot") " "
+  off = command "airbag_toggle"
+  set_field off "zone" (lit "all")
+  set_field off "on" (flag false)
+  _ = btn root (lit "Turn all airbags off") "command" off
+  mut i:i32 = 0
+  while i < size_of zones
+    z = at zones i
+    levels root (cat (lit "Airbags · ") (join (split z "_") " ")) "airbag_strength" "level" z "zone" "0 1 2 3"
+    i += 1
+  levels root (lit "Foot rollers") "foot_rollers" "speed" 0 "" "0 1 2 3"
+  levels root (lit "Calf rollers") "calf_rollers" "speed" 0 "" "0 1 2 3"
+
+def field row:i32 title:String kind:String v:i32 -> i32
+  ctl = create (label row "label" "" (lit title)) "input" ""
+  attr ctl "type" (lit kind)
+  set_field ctl "value" v
+  ctl
+
+def linked name:String key:String v:i32 -> i32
+  req = action name
+  set_field req key v
+  req
+
+def programs root:i32 s:i32 -> ()
+  cr = g s "capture_run"
+  bar = box root (line (lit "Capture") (g cr "mode"))
+  _ = btn bar (if yes (g cr "auto_passive") then lit "Disable auto capture" else lit "Enable auto capture") "act" (linked "set_auto_capture" "enabled" (flag (not yes (g cr "auto_passive"))))
+  _ = btn bar (lit "Record") "act" (action "start_passive_capture")
+  _ = btn bar (lit "Stop recording") "act" (action "stop_capture")
+  _ = btn bar (lit "Telemetry probe") "confirm" (action "start_telemetry_probe")
+  batch = pair "mins" (field bar "Minutes per program" "number" (intref 10))
+  set_field batch "cool" (field bar "Cooldown minutes" "number" (intref 5))
+  _ = btn bar (lit "Run selected programs") "batch" batch
+  items = load "programs"
+  mut i:i32 = 0
+  while i < size_of items
+    p = at items i
+    row = box root (line (g p "name") (g p "category"))
+    _ = label row "p" "" (line (g p "subtitle") (g p "target_zones"))
+    _ = field row "Include in batch" "checkbox" (g p "id")
+    cmd = command "auto_program"
+    set_field cmd "program_id" (g p "id")
+    _ = btn row (lit "Start program") "run" (linked "send_command" "command" cmd)
+    _ = btn row (lit "Details") "inspect" p
+    _ = btn row (lit "Customize") "custom" p
+    i += 1
+  caps = g s "captures"
+  i = 0
+  while i < size_of caps
+    cap = at caps i
+    id = g cap "id"
+    controls = box root (fallback (g cap "program_name") id)
+    _ = btn controls (lit "Inspect capture") "capture" id
+    _ = btn controls (lit "Rebuild routine") "confirm" (linked "transform_capture" "capture_id" id)
+    _ = btn controls (lit "Delete capture") "confirm" (linked "delete_capture" "capture_id" id)
+    i += 1
+
+def routines root:i32 s:i32 -> ()
+  run = g s "routine_run"
+  bar = box root (line (lit "Routines") (g run "routine_name"))
+  if yes (g run "active")
+    if yes (g run "paused")
+      _ = btn bar (lit "Resume") "run" (action "resume_routine")
+    else
+      _ = btn bar (lit "Pause") "act" (action "pause_routine")
+    _ = btn bar (lit "Next step") "run" (action "next_routine_step")
+    _ = btn bar (lit "Stop routine") "act" (action "stop_routine")
+  _ = btn bar (lit "New routine") "custom" 0
+  items = g s "routines"
+  mut i:i32 = 0
+  while i < size_of items
+    r = at items i
+    row = box root (g r "name")
+    _ = label row "p" "" (g r "description")
+    _ = btn row (lit "Start routine") "run" (linked "start_routine" "routine_id" (g r "id"))
+    _ = btn row (lit "Edit") "edit" r
+    _ = btn row (lit "Duplicate") "clone" r
+    _ = btn row (lit "Delete routine") "confirm" (linked "delete_routine" "routine_id" (g r "id"))
+    i += 1
+
+def device root:i32 s:i32 -> ()
+  row = box root (line (lit "Device") (g s "connected_device_name"))
+  read = yes (g s "read_only")
+  _ = btn row (if read then lit "Enable chair control" else lit "Switch to read-only") "confirm" (linked "set_read_only" "read_only" (flag (not read)))
+  _ = btn row (lit "Scan") "act" (action "scan")
+  _ = btn row (lit "Disconnect") "confirm" (action "disconnect")
+  _ = btn row (lit "Query firmware") "act" (action "query_board_firmware")
+  address = field row "Bluetooth address" "text" (g s "connected_address")
+  _ = btn row (lit "Connect") "connect" address
+  devices = g s "discovered_devices"
+  mut i:i32 = 0
+  while i < size_of devices
+    d = at devices i
+    _ = btn row (line (g d "name") (g d "address")) "confirm" (linked "connect" "address" (g d "address"))
+    i += 1
+  account = box root (lit "Account")
+  fields = pair "user" (field account "Username" "text" (load "account"))
+  set_field fields "current" (field account "Current password" "password" 0)
+  set_field fields "new" (field account "New password" "password" 0)
+  _ = btn account (lit "Update credentials") "credentials" fields
+  _ = btn account (lit "Sign out") "logout" 0
+  details = create root "details" "card"
+  _ = label details "summary" "" (lit "Live telemetry, firmware and packets")
+  attr (label details "pre" "" (stringify s)) "id" (lit "raw")
+
+def inspect title:i32 data:i32 -> ()
+  sheet = el "sheet"
+  clear sheet
+  _ = btn sheet (lit "Close") "close" 0
+  _ = label sheet "h2" "" title
+  _ = label sheet "pre" "" (stringify data)
+  modal sheet true
+
+def editor r:i32 -> ()
+  sheet = el "sheet"
+  clear sheet
+  _ = btn sheet (lit "Close") "close" 0
+  _ = label sheet "h2" "" (lit "Edit routine")
+  attr (create sheet "p" "") "id" (lit "editorError")
+  area = create sheet "textarea" ""
+  attr area "aria-label" (lit "Routine JSON")
+  set_field area "value" (stringify r)
+  _ = btn sheet (lit "Save routine") "save" area
+  modal sheet true
+
+def unique_id -> i32
+  items = g (load "snapshot") "routines"
+  mut n:i32 = 1
+  mut i:i32 = 0
+  while i < size_of items
+    if same (g (at items i) "id") (cat (lit "custom-") (intref n))
+      n += 1
+      i = 0
+    else
+      i += 1
+  cat (lit "custom-") (intref n)
+
+def extra tag:i32 x:i32 -> ()
+  if eq tag "connect" and yes (value x)
+    api "/api/action" (linked "connect" "address" (value x)) "sent"
+  elif eq tag "credentials"
+    body = pair "new_username" (value (g x "user"))
+    set_field body "current_password" (value (g x "current"))
+    set_field body "new_password" (fallback (value (g x "new")) 0)
+    api "/api/auth/credentials" body "signed"
+  elif eq tag "capture"
+    fetch_json "GET" (cat (lit "/api/captures/") (encode x)) 0 "capture" (load "session")
+  elif eq tag "inspect"
+    inspect (g x "name") x
+  elif eq tag "edit"
+    editor x
+  elif eq tag "clone"
+    r = parse_json (stringify x)
+    set_field r "id" unique_id
+    set_field r "name" (cat (g x "name") (lit " (copy)"))
+    editor r
+  elif eq tag "custom"
+    r = parse_json (lit "{\"name\":\"Custom routine\",\"description\":\"\",\"power_off_at_end\":false,\"steps\":[{\"title\":\"Stage 1\",\"duration_secs\":240,\"mode\":{\"kind\":\"manual\",\"upper_technique\":\"knead\",\"lower_technique\":\"knead\",\"focus_zone\":\"whole\",\"width\":\"medium\",\"speed\":3,\"strength_4d\":3},\"zero_gravity\":1,\"heat_back\":0,\"heat_foot\":0,\"air_all\":0,\"foot_rollers\":0,\"calf_rollers\":0,\"upper_off\":false}]}")
+    set_field r "id" unique_id
+    if yes x
+      set_field r "name" (cat (g x "name") (lit " (custom)"))
+      mode = pair "kind" (lit "auto")
+      set_field mode "program_id" (g x "id")
+      set_field (at (g r "steps") 0) "mode" mode
+    editor r
+  elif eq tag "save"
+    r = parse_json (value x)
+    if yes (g r "id") and yes (g r "name") and size_of (g r "steps") > 0
+      api "/api/action" (linked "save_routine" "routine" r) "saved"
+    else
+      notice (lit "Enter a routine with an id, name and steps.")
+  elif eq tag "batch"
+    selected = all (el "content") "input:checked"
+    ids = list
+    mut i:i32 = 0
+    while i < size_of selected
+      append ids (realref (num (value (at selected i))))
+      i += 1
+    if i > 0 and allowed and confirm_text (cat (lit "Start a batch on the chair with this many programs: ") (intref i))
+      body = linked "start_batch_capture" "program_ids" ids
+      set_field body "per_program_mins" (realref (num (value (g x "mins"))))
+      set_field body "cooldown_mins" (realref (num (value (g x "cool"))))
+      api "/api/action" body "sent"

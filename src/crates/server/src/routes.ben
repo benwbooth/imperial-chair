@@ -511,6 +511,11 @@ pub def handle_http_request req:HttpRequest state:AppState -> HttpResponse
         sync.sleep_ms 300
         return _json_err 400 e
 
+  ## Prefer the matched BenUI bundle. Keep API and authentication routes above it.
+  if m == "GET" and (p == "/" or p == "/index.html")
+    if fs.path_exists "${state.static_dir}/benui.html" and fs.path_exists "${state.static_dir}/benui.js" and fs.path_exists "${state.static_dir}/imperial.ben.wasm"
+      return _serve_asset state "benui.html" "text/html; charset=utf-8"
+
   ## Static files inside static_dir or pure-BenLang SPA HTML fallback
   if m == "GET" and p.length > 1 and (not (p.contains ".."))
     rel = p[1:]

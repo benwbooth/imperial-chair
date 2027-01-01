@@ -1,0 +1,148 @@
+[hidden] {
+  display: none !important;
+}
+body {
+  overflow: auto;
+  height: auto;
+}
+#auth {
+  display: grid;
+  min-height: 100dvh;
+  place-items: center;
+  padding: 18px;
+}
+#brand {
+  font-size: 26px;
+  font-weight: 800;
+}
+#login {
+  width: min(390px, 100%);
+  display: grid;
+  gap: 14px;
+}
+#app,
+#status {
+  max-width: 1120px;
+  margin: auto;
+  padding: 14px;
+}
+#status {
+  position: fixed;
+  bottom: 10px;
+  left: 1em;
+  right: 1em;
+  background: #1a2940;
+  color: #fff;
+  z-index: 30;
+  border-radius: 12px;
+}
+header,
+#nav,
+.flow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 9px;
+}
+header {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background: #0b1220;
+  padding: 10px 0;
+}
+header strong {
+  flex: 1;
+}
+#nav {
+  margin: 12px 0;
+}
+#nav button {
+  padding: 10px;
+  min-width: 0;
+  flex: 1;
+  flex-direction: row;
+  justify-content: center;
+}
+#content {
+  display: grid;
+  gap: 12px;
+}
+.card {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.flow button {
+  width: auto;
+  min-height: 42px;
+}
+input,
+select,
+textarea,
+#submit {
+  font: inherit;
+  background: #18273c;
+  color: #fff;
+  padding: 12px;
+  border: 1px solid #37506b;
+  border-radius: 10px;
+  max-width: 100%;
+  min-width: 0;
+}
+#submit {
+  background: #2765be;
+}
+#telemetry,
+#warning {
+  margin: 12px 0;
+}
+#warning {
+  color: #ffbd71;
+}
+#content label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+#content pre,
+#sheet pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#sheet {
+  width: min(720px, 93vw);
+  max-height: 85vh;
+  background: #0b1220;
+  border: 1px solid #37506b;
+  border-radius: 16px;
+  color: white;
+}
+#sheet::backdrop {
+  background: #000b;
+}
+#sheet textarea {
+  width: 100%;
+  min-height: 46vh;
+  font: 14px monospace;
+}
+.hold {
+  touch-action: none;
+  user-select: none;
+}
+button:disabled {
+  opacity: 0.48;
+}
+@media (max-width: 540px) {
+  #nav {
+    gap: 2px;
+  }
+  #nav button {
+    font-size: 12px;
+    padding: 9px 3px;
+  }
+  #connection {
+    font-size: 12px;
+  }
+}
