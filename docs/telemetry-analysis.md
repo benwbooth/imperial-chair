@@ -51,3 +51,20 @@ nix develop -c cargo run -q -p imperial-protocol --example export_captures -- \
 ## Verification and deployment
 
 All 17 protocol/server tests passed. The existing devloop deployment built the updated server and web frontend and confirmed the container runs that build. The authenticated HTTPS snapshot confirmed all 12 new Telemetry routines exactly match the reviewed export, all 26 previously saved routines are unchanged, Bluetooth is connected, and no error is reported. Neither a routine nor a capture was started during verification. The pre-import routines file was backed up under the private application data directory. Physical replay of these generated copies remains unverified.
+
+## Offline review of saved copies
+
+Run `python3 scripts/audit_telemetry.py ~/.config/imperial-chair` from the
+repository root. The script only reads files. It checks the 12 reviewed IDs
+against the inventory and the local saved routines, ignoring later captures.
+It recomputes historical stage totals from the stored frame timestamps and
+checks frame sizes, active states, counts and saved durations.
+
+Exit code 0 means the reviewed hashes and saved routines match. Code 2
+flags differences such as reserialized capture files, missing backlinks or
+edited stages. Code 1 signals an audit error such as a duplicate routine ID
+or a duration mismatch. Review changes before considering a new conversion.
+Matching timing alone cannot establish that every sample was recorded or
+that the chair would reproduce the original motion.
+
+Run `python3 -B scripts/test_audit_telemetry.py` for synthetic offline tests.
